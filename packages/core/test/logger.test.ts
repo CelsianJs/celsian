@@ -54,6 +54,8 @@ describe("Logger", () => {
     const nested = child.child({ scope: "handler" });
 
     logger.level = "error";
+    child.level = "info";
+    nested.level = "trace";
     for (const current of [logger, child, nested]) {
       expect(current.level).toBe("error");
       current.debug("suppressed");

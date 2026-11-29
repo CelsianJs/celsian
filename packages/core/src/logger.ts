@@ -10,6 +10,7 @@ export interface Logger {
   error(msg: string, data?: Record<string, unknown>): void;
   fatal(msg: string, data?: Record<string, unknown>): void;
   child(bindings: Record<string, unknown>): Logger;
+  /** Set the threshold on the root logger. Children inherit it and ignore direct assignments. */
   level: LogLevel;
 }
 

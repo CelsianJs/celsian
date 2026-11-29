@@ -813,6 +813,13 @@ describe('RPC', () => {
 });
 `,
 
+  ".dockerignore": `node_modules/
+dist/
+.git/
+.env
+.env.*
+`,
+
   // ─── Dockerfile ───
   Dockerfile: `# syntax=docker/dockerfile:1
 
@@ -1111,18 +1118,27 @@ const body = await res.json();
 
 ### Docker
 
+This example runs behind one trusted reverse proxy on the Docker host. Configure the proxy to overwrite X-Forwarded-For with the connecting client address. Only the proxy should accept public traffic. Run npm install once to create package-lock.json.
+
+Generate the signing secret once and keep it in your deployment secret store for subsequent starts.
+
 \`\`\`bash
+export JWT_SECRET="$(openssl rand -hex 32)"
 docker build -t {{name}} .
-docker run -p 3000:3000 --env-file .env {{name}}
+docker run -p 127.0.0.1:3000:3000 -e JWT_SECRET -e TRUST_PROXY=true -e TRUSTED_PROXY_HOPS=1 {{name}}
 \`\`\`
 
 ### Fly.io
 
 \`\`\`bash
-fly launch
-fly secrets set JWT_SECRET="$(openssl rand -hex 32)"
+fly launch --no-deploy --internal-port 3000
+fly secrets set --stage JWT_SECRET="$(openssl rand -hex 32)" TRUST_PROXY=true TRUSTED_PROXY_HOPS=2
 fly deploy
 \`\`\`
+
+This configuration assumes clients connect directly through Fly Proxy. Fly appends the app IP at the right of X-Forwarded-For, so the client is the second entry from the right. Review this setting if adding another proxy. [Fly request headers](https://docs.fly.io/networking/request-headers)
+
+After deployment, GET /health should return 200 and GET /auth/token should return 404. For a browser client on a separate origin, set CORS_ORIGIN to its exact HTTPS origin.
 
 ### Railway
 
