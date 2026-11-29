@@ -11,7 +11,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260901.1",
-    "vitest": "^3.0.0"
+    "vitest": "^3.2.7"
   },
   "engines": {
     "node": ">=20"
