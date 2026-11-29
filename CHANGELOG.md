@@ -14,6 +14,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > notices. `pnpm check:root-changelog` now fails CI when this file's newest entry is
 > behind `packages/core/package.json`, so the third time cannot happen quietly.
 
+## [0.6.8] - Unreleased
+
+### Security
+
+- The Node adapter now uses core’s confined static-file reader. Symlinks that
+  point outside `staticDir` fall through to application routes. Core exports
+  `readConfinedFile` and its `ConfinedRead` and `SendFileOptions` types.
+- RPC sanitizes unexpected errors in production, including errors with a
+  `statusCode` property. Procedures that need to return a specific client
+  error should throw `HttpError` from `@celsian/core`.
+
+### Fixed
+
+- The Node server sends header changes made after a response was built.
+- A synchronous exception in a cron job is logged and the other due jobs run.
+- The default core error handler logs 5xx errors to the console when the app
+  has no configured logger.
+- The Lambda adapter preserves compressed response bytes using base64.
+- Generated OpenAPI and JSON Schema retain validation constraints on Zod 4.6
+  and later.
+
 ## [0.6.7] - 2026-10-13
 
 ### Fixed
