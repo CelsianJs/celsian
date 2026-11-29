@@ -49,6 +49,9 @@ export async function startBenchServer(port: number): Promise<{ close: () => Pro
     return reply.json(req.parsedBody);
   });
 
+  // Match the explicit JSON error handlers used by the other benchmark servers.
+  app.setErrorHandler((error, _req, reply) => reply.status(500).json({ error: error.message }));
+
   // Scenario 5: Error handling
   app.get("/error", () => {
     throw new Error("Intentional benchmark error");

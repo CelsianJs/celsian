@@ -45,22 +45,51 @@ interface Scenario {
   path: string;
   body?: string;
   headers?: Record<string, string>;
-  /** true when every response is expected to be non-2xx (the error scenario) */
-  expectNon2xx?: boolean;
+  expectedStatus: 200 | 500;
+  expectedBody: string;
+  expectedHeaders?: Record<string, string>;
 }
 
+const echoBody = JSON.stringify({ name: "benchmark", value: 12345, tags: ["perf", "test"], nested: { ok: true } });
 const scenarios: Scenario[] = [
-  { name: "JSON response", method: "GET", path: "/json" },
-  { name: "Route params", method: "GET", path: "/user/42" },
-  { name: "Middleware chain (5)", method: "GET", path: "/middleware" },
+  {
+    name: "JSON response",
+    method: "GET",
+    path: "/json",
+    expectedStatus: 200,
+    expectedBody: '{"message":"Hello, World!"}',
+  },
+  {
+    name: "Route params",
+    method: "GET",
+    path: "/user/42",
+    expectedStatus: 200,
+    expectedBody: '{"id":"42","name":"User 42","email":"user42@test.com"}',
+  },
+  {
+    name: "Middleware chain (5)",
+    method: "GET",
+    path: "/middleware",
+    expectedStatus: 200,
+    expectedBody: '{"middleware":"ok"}',
+    expectedHeaders: { "x-mw-1": "true", "x-mw-2": "true", "x-mw-3": "true", "x-mw-4": "true", "x-mw-5": "true" },
+  },
   {
     name: "JSON body parsing",
     method: "POST",
     path: "/echo",
-    body: JSON.stringify({ name: "benchmark", value: 12345, tags: ["perf", "test"], nested: { ok: true } }),
+    body: echoBody,
     headers: { "content-type": "application/json" },
+    expectedStatus: 200,
+    expectedBody: echoBody,
   },
-  { name: "Error handling", method: "GET", path: "/error", expectNon2xx: true },
+  {
+    name: "Error handling",
+    method: "GET",
+    path: "/error",
+    expectedStatus: 500,
+    expectedBody: '{"error":"Intentional benchmark error"}',
+  },
 ];
 
 // --- Statistics ---
@@ -201,7 +230,7 @@ async function startServerProcess(fw: FrameworkDef, port: number): Promise<Child
 
   let stderr = "";
   child.stderr?.on("data", (chunk) => {
-    stderr += String(chunk);
+    stderr = (stderr + String(chunk)).slice(-8192);
   });
 
   let exited = false;
@@ -279,21 +308,16 @@ function acOptions(baseUrl: string, s: Scenario, duration: number): autocannon.O
 
 function checkResult(fw: FrameworkDef, s: Scenario, rep: number, r: autocannon.Result): void {
   const total = r.requests.total;
-  const non2xx = r.non2xx ?? 0;
-  const ok2xx = (r as unknown as Record<string, number>)["2xx"] ?? 0;
   const problems: string[] = [];
 
   if (total === 0) problems.push("zero requests completed");
   if (r.errors > 0) problems.push(`errors=${r.errors}`);
   if (r.timeouts > 0) problems.push(`timeouts=${r.timeouts}`);
 
-  if (s.expectNon2xx) {
-    // Every response must be the intentional 500. A 2xx here means the server
-    // is not exercising its error path.
-    if (ok2xx > 0) problems.push(`expected only non-2xx, saw 2xx=${ok2xx}`);
-    if (non2xx !== total) problems.push(`expected non2xx=${total}, got ${non2xx}`);
-  } else if (non2xx > 0) {
-    problems.push(`non2xx=${non2xx}`);
+  if (r.statusCodeStats?.[`${s.expectedStatus}`]?.count !== total) {
+    problems.push(
+      `expected ${total} responses with HTTP ${s.expectedStatus}, got ${JSON.stringify(r.statusCodeStats)}`,
+    );
   }
 
   if (problems.length > 0) {
@@ -302,6 +326,24 @@ function checkResult(fw: FrameworkDef, s: Scenario, rep: number, r: autocannon.R
 }
 
 async function measure(fw: FrameworkDef, baseUrl: string, s: Scenario, rep: number): Promise<Sample> {
+  const probe = await fetch(baseUrl + s.path, {
+    method: s.method,
+    body: s.body,
+    headers: s.headers,
+    signal: AbortSignal.timeout(5000),
+    redirect: "manual",
+  });
+  if (
+    probe.status !== s.expectedStatus ||
+    (await probe.text()) !== s.expectedBody ||
+    probe.headers.get("content-type")?.split(";")[0] !== "application/json"
+  ) {
+    throw new Error(`${fw.label} ${s.name}: unexpected probe status, content type or body (HTTP ${probe.status})`);
+  }
+  for (const [name, value] of Object.entries(s.expectedHeaders ?? {})) {
+    if (probe.headers.get(name) !== value) throw new Error(`${fw.label} ${s.name}: expected ${name}=${value}`);
+  }
+
   // Discarded warmup pass on the exact endpoint we are about to measure.
   if (WARMUP > 0) await autocannon(acOptions(baseUrl, s, WARMUP));
 
