@@ -6,18 +6,16 @@
 // reads, and whether a directory appeared on disk.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../../..");
-const TSX = join(REPO_ROOT, "node_modules/.bin/tsx");
-const BIN = resolve(HERE, "../src/index.ts");
-
-// Spawning tsx twice costs real process startup, well past a unit test.
-const TIMEOUT_MS = 120_000;
+// Exercise both published entry points after the workspace build.
+const BIN = resolve(HERE, "../dist/index.js");
+const CLI_BIN = resolve(HERE, "../../cli/dist/index.js");
 
 let workRoot: string;
 
@@ -36,9 +34,14 @@ interface RunResult {
   stderr: string;
 }
 
-function runBin(args: string[]): RunResult {
+function runBin(args: string[], cwd = workRoot, bin = BIN): RunResult {
   try {
-    const stdout = execFileSync(TSX, [BIN, ...args], { cwd: workRoot, encoding: "utf8", stdio: "pipe" });
+    const stdout = execFileSync(process.execPath, [bin, ...args], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, npm_config_user_agent: "npm" },
+      stdio: "pipe",
+    });
     return { status: 0, stdout, stderr: "" };
   } catch (err) {
     const e = err as { status?: number; stdout?: string; stderr?: string };
@@ -47,33 +50,62 @@ function runBin(args: string[]): RunResult {
 }
 
 describe("create-celsian bin", () => {
-  it(
-    "scaffolds the template that was asked for when the flag survives",
-    () => {
-      const result = runBin(["ok-basic", "--template", "basic"]);
+  it("scaffolds the template that was asked for when the flag survives", () => {
+    const result = runBin(["ok-basic", "--template", "basic"]);
 
-      expect(result.status).toBe(0);
-      expect(result.stdout).toContain("Template: basic");
-      expect(existsSync(join(workRoot, "ok-basic/src/index.ts"))).toBe(true);
-      // `basic` is the minimal template: no Dockerfile, no auth plugin.
-      expect(existsSync(join(workRoot, "ok-basic/Dockerfile"))).toBe(false);
-    },
-    TIMEOUT_MS,
-  );
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Template: basic");
+    expect(result.stdout).toContain("  cd ok-basic\n");
+    expect(existsSync(join(workRoot, "ok-basic/src/index.ts"))).toBe(true);
+    expect(existsSync(join(workRoot, "ok-basic/Dockerfile"))).toBe(false);
+  });
 
-  it(
-    "refuses the argv `npm create celsian@latest x --template basic` produces, and writes nothing",
-    () => {
-      // npm swallows --template and hands the bin a bare `basic` positional.
-      const result = runBin(["flag-basic", "basic"]);
+  it("refuses the argv `npm create celsian@latest x --template basic` produces, and writes nothing", () => {
+    // npm swallows --template and hands the bin a bare `basic` positional.
+    const result = runBin(["flag-basic", "basic"]);
 
-      expect(result.status).toBe(1);
-      // Never the old behaviour: silently scaffolding `full`.
-      expect(result.stdout).not.toContain("Template: full");
-      expect(result.stderr).toContain("npm create celsian@latest flag-basic -- --template basic");
-      // The previous test proves this harness CAN create a directory here.
-      expect(existsSync(join(workRoot, "flag-basic"))).toBe(false);
-    },
-    TIMEOUT_MS,
-  );
+    expect(result.status).toBe(1);
+    expect(result.stdout).not.toContain("Template: full");
+    expect(result.stderr).toContain("npm create celsian@latest flag-basic -- --template basic");
+    expect(existsSync(join(workRoot, "flag-basic"))).toBe(false);
+  });
+});
+
+describe.each([
+  { name: "create-celsian", bin: BIN, args: [] },
+  { name: "celsian-create", bin: CLI_BIN, args: ["create"] },
+])("$name destination guidance", ({ name, bin, args }) => {
+  it("scaffolds in the current directory and prints commands that can run there", () => {
+    const cwd = join(workRoot, name);
+    mkdirSync(cwd);
+
+    const result = runBin([...args, ".", "--template", "basic"], cwd, bin);
+
+    expect(result.status).toBe(0);
+    expect(JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")).name).toBe(name);
+    expect(result.stdout).not.toMatch(/^\s+cd /m);
+    expect(result.stdout).toContain("  npm install\n  npm run dev\n");
+
+    const retry = runBin([...args, ".", "--template", "basic"], cwd, bin);
+    expect(retry.status).toBe(1);
+    expect(retry.stderr).toContain("already exists and is not empty");
+  });
+
+  it("prints the full relative path to a nested project", () => {
+    const target = `${name}-workspace/my-api`;
+    const result = runBin([...args, target, "--template", "basic"], workRoot, bin);
+
+    expect(result.status).toBe(0);
+    expect(existsSync(join(workRoot, target, "package.json"))).toBe(true);
+    expect(result.stdout).toContain(`  cd ${target}\n`);
+  });
+
+  it("gives directory guidance when the parent path contains a space", () => {
+    const target = `${name} workspace/my-api`;
+    const result = runBin([...args, target, "--template", "basic"], workRoot, bin);
+
+    expect(result.status).toBe(0);
+    expect(existsSync(join(workRoot, target, "package.json"))).toBe(true);
+    expect(result.stdout).toContain(`Change to the project directory (${target})`);
+  });
 });

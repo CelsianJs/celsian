@@ -41,7 +41,15 @@ npx create-celsian@latest my-api --template basic      # also correct
 npm create celsian@latest my-api --template basic      # error: npm ate --template
 ```
 
-`<name>` must be a valid npm package name: lowercase, no spaces, not starting with `.` or `_`. The project is created in `./<name>` and the name is substituted into `package.json` and the README.
+Pass a directory name or a nested path such as `apps/my-api`. To initialize an empty current directory, pass `.`:
+
+```bash
+npm create celsian@latest . -- --template basic
+npm install
+npm run dev
+```
+
+The target directory's basename becomes the package name in `package.json` and the README. Use a lowercase basename with no spaces or leading `.` or `_`. A non-empty target requires `--force`, which can overwrite files supplied by the template.
 
 ## Templates
 
@@ -93,7 +101,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
 It refuses to boot with `NODE_ENV=production` when it is still insecure by default:
 
-- `JWT_SECRET` left at a scaffold placeholder value.
+- `JWT_SECRET` contains a scaffold placeholder or fewer than 32 bytes after trimming whitespace. Generate a random value for each deployment.
 - `TRUST_PROXY` unset, which would put every client in a single shared rate-limit bucket. Set `TRUST_PROXY=true` (and `TRUSTED_PROXY_HOPS` if more than one proxy sits in front of the app) so the limiter keys on the real client IP, or replace the `keyGenerator` in `src/plugins/security.ts`.
 
 The dev-only `GET /auth/token` route is not registered in production either.

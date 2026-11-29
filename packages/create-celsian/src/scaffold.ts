@@ -3,7 +3,7 @@
 // Zero external dependencies.
 
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { basicTemplate } from "./templates/basic.js";
 import { fullTemplate } from "./templates/full.js";
 import { restApiTemplate } from "./templates/rest-api.js";
@@ -94,10 +94,11 @@ export interface ScaffoldResult {
 export function scaffold(name: string, template: string, options: ScaffoldOptions = {}): ScaffoldResult {
   const log = options.log ?? ((msg: string) => console.log(msg));
 
-  const files = templates[template];
-  if (!files) {
+  if (!Object.hasOwn(templates, template)) {
     throw new ScaffoldError(`Unknown template: ${template}. Available: ${Object.keys(templates).join(", ")}`);
   }
+
+  const files = templates[template];
 
   // Sanitize: reject names containing path traversal
   if (name.includes("..")) {
@@ -105,15 +106,15 @@ export function scaffold(name: string, template: string, options: ScaffoldOption
   }
 
   const cwd = process.cwd();
-  const dir = isAbsolute(name) ? name : join(cwd, name);
-  const resolved = resolve(dir);
+  const resolved = resolve(cwd, name);
 
-  // Ensure the resolved path is a child of cwd
-  if (!resolved.startsWith(`${cwd}/`) && resolved !== cwd) {
+  // Accept the current directory and its descendants on each platform.
+  const target = relative(cwd, resolved);
+  if (target === ".." || target.startsWith(`..${sep}`) || isAbsolute(target)) {
     throw new ScaffoldError("Invalid project name: resolved path must be inside the current directory.");
   }
 
-  const projectName = basename(dir);
+  const projectName = basename(resolved);
 
   // The directory basename becomes the npm package name: enforce npm rules.
   const nameError = validateProjectName(projectName);
@@ -135,7 +136,7 @@ export function scaffold(name: string, template: string, options: ScaffoldOption
 
   const written: string[] = [];
   for (const [filePath, content] of Object.entries(files)) {
-    const fullPath = join(dir, filePath);
+    const fullPath = join(resolved, filePath);
     const fileDir = dirname(fullPath);
     mkdirSync(fileDir, { recursive: true });
     writeFileSync(fullPath, content.replace(/\{\{name\}\}/g, projectName));
@@ -157,13 +158,23 @@ export function detectPackageManager(): string {
 
 /**
  * The "Done! Next steps" block printed after scaffolding, shared so
- * create-celsian and `celsian create` give identical guidance.
+ * create-celsian and `celsian create` give identical guidance. The directory
+ * can be absolute (from scaffold()) or relative to the current directory.
  */
-export function nextStepsLines(projectName: string, template: string, pm: string): string[] {
+export function nextStepsLines(dir: string, template: string, pm: string): string[] {
   const install = pm === "npm" ? "npm install" : `${pm} install`;
   const dev = pm === "npm" ? "npm run dev" : `${pm} run dev`;
 
-  const lines = [`\n  Done! Next steps:\n`, `  cd ${projectName}`, `  ${install}`];
+  const lines = ["\n  Done! Next steps:\n"];
+  const target = relative(process.cwd(), dir).split(sep).join("/");
+  if (target) {
+    if (/^[a-z0-9_.][a-z0-9_./~-]*$/i.test(target)) {
+      lines.push(`  cd ${target}`);
+    } else {
+      lines.push(`  Change to the project directory (${target}) before running the commands below.`);
+    }
+  }
+  lines.push(`  ${install}`);
   if (template === "full") {
     lines.push("  # Review .env (PORT, JWT_SECRET), it was created from .env.example");
   }

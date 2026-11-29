@@ -23,7 +23,7 @@ interface StandardSchema<Input, Output> {
 
 `validate()` never throws on invalid input; it returns `success: false` with `issues` (each `{ message, path? }`). `toJsonSchema()` is what feeds the OpenAPI spec.
 
-> **JSON Schema output is TypeBox-only today.** TypeBox schemas *are* JSON Schema, so they convert losslessly. The Zod adapter only forwards to a `toJsonSchema()` method on the schema itself (which Zod does not provide), and the Valibot adapter does not convert at all, so both currently return a bare `{ type: 'object' }` with no `properties`. Validation works fully for all three; it is only the OpenAPI/JSON-Schema *output* that degrades. Use TypeBox if you want a detailed generated spec.
+TypeBox schemas already use JSON Schema. The Zod and Valibot adapters convert supported types and constraints, including object properties. Custom validation functions can enforce rules that JSON Schema cannot express. Check the generated document when clients depend on those rules.
 
 ## Auto-detection
 
@@ -37,10 +37,10 @@ const schema = fromSchema<{ name: string }>(z.object({ name: z.string() }));
 
 schema.validate({ name: 'Ada' });  // { success: true,  data: { name: 'Ada' } }
 schema.validate({ name: 42 });     // { success: false, issues: [ { message, path } ] }
-schema.toJsonSchema();             // { type: 'object' }  (see the note above)
+schema.toJsonSchema().properties;   // { name: { type: 'string' } }
 ```
 
-With TypeBox you get the full shape:
+The equivalent TypeBox schema also describes the required property.
 
 ```ts
 import { fromSchema } from '@celsian/schema';
@@ -67,7 +67,7 @@ const b = fromTypeBox<{ id: number }>(Type.Object({ id: Type.Number() }));
 const c = fromValibot<{ id: number }>(v.object({ id: v.number() }));
 ```
 
-All three produce the same `StandardSchema` shape and validate equivalently. Only `fromTypeBox` emits a detailed `toJsonSchema()`.
+All three produce the same `StandardSchema` shape and validate equivalently. Each exposes `toJsonSchema()` for the supported schema types.
 
 ## Query-string coercion
 

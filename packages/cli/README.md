@@ -50,15 +50,15 @@ npx celsian dev --env-file .env.local
 
 ### `celsian create <name>`
 
-Scaffolds a project into `./<name>`. Same generator as [`create-celsian`](https://www.npmjs.com/package/create-celsian).
+Scaffolds a project into the named directory using the same generator as [`create-celsian`](https://www.npmjs.com/package/create-celsian). Pass `.` to scaffold into the current directory or a path such as `apps/my-api` to scaffold into a nested directory. The final directory name becomes the npm package name.
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--template`, `-t <id>` | `full` | `full`, `basic`, `rest-api`, or `rpc-api` |
-| `--force` | off | Allow scaffolding into a non-empty directory |
+| `--force` | off | Allow scaffolding into a non-empty directory, overwriting files supplied by the template |
 
 ```bash
-npx celsian create my-api --template rest-api
+npx @celsian/cli create my-api --template rest-api
 cd my-api && npm install && npm run dev
 ```
 

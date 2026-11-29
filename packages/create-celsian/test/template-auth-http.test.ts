@@ -80,6 +80,21 @@ afterAll(async () => {
 });
 
 describe("full scaffold auth documentation matches HTTP enforcement", () => {
+  it("requires a non-placeholder signing secret of at least 32 bytes in production", () => {
+    function loadAuth(secret: string) {
+      return execFileSync(process.execPath, ["--import", "tsx", "src/plugins/auth.ts"], {
+        cwd: join(scratch, "app"),
+        env: { ...process.env, NODE_ENV: "production", JWT_SECRET: secret },
+        stdio: "pipe",
+      });
+    }
+
+    for (const secret of ["", "short", " ".repeat(32), "change-me-to-a-real-secret-at-least-32-chars"]) {
+      expect(() => loadAuth(secret)).toThrow(/JWT_SECRET must contain at least 32 bytes/);
+    }
+    expect(() => loadAuth("ab".repeat(16))).not.toThrow();
+  });
+
   it("documents Bearer auth only on protected routes and CSRF on every users mutation", async () => {
     const response = await fetch(`${base}/docs/openapi.json`);
     expect(response.status).toBe(200);

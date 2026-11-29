@@ -185,10 +185,11 @@ const INSECURE_SECRETS = new Set([
   'change-me-to-a-real-secret-at-least-32-chars',
 ]);
 
-// Refuse to start in production with a known scaffold placeholder secret
-if (process.env.NODE_ENV === 'production' && INSECURE_SECRETS.has(JWT_SECRET)) {
+// HS256 requires a key of at least 32 bytes. Reject placeholders even when long enough.
+if (process.env.NODE_ENV === 'production' &&
+    (INSECURE_SECRETS.has(JWT_SECRET.trim()) || Buffer.byteLength(JWT_SECRET.trim(), 'utf8') < 32)) {
   throw new Error(
-    '[celsian] FATAL: JWT_SECRET is still set to a scaffold placeholder value. ' +
+    '[celsian] FATAL: JWT_SECRET must contain at least 32 bytes and must differ from the scaffold placeholders. ' +
     'Set a strong, unique JWT_SECRET environment variable before running in production. ' +
     'Generate one with: node -e "console.log(require(\\'crypto\\').randomBytes(32).toString(\\'base64\\'))"'
   );
@@ -1119,7 +1120,7 @@ docker run -p 3000:3000 --env-file .env {{name}}
 
 \`\`\`bash
 fly launch
-fly secrets set JWT_SECRET=your-secret
+fly secrets set JWT_SECRET="$(openssl rand -hex 32)"
 fly deploy
 \`\`\`
 

@@ -16,7 +16,17 @@ npm install
 npm run dev
 ```
 
-The scaffolder creates a project with routing, a health check, and a dev server with hot reload.
+The scaffolder creates a project with routing, a health check, and a dev server with hot reload. Visit `http://localhost:3000/health` to verify it started.
+
+To start with a minimal API in an empty directory you already opened, pass `.` and select the `basic` template:
+
+```bash
+npm create celsian@latest . -- --template basic
+npm install
+npm run dev
+```
+
+Use a directory name that is a valid npm package name. The scaffolder uses it for `package.json`.
 
 ## Manual Setup
 
