@@ -37,6 +37,25 @@ describe("Body Parsing Edge Cases", () => {
     expect(body.received).toBeNull();
   });
 
+  it("removes decoded blocked keys at every level while preserving JSON values", async () => {
+    const app = createApp();
+    let parsedBody: unknown;
+    app.post("/data", (req, reply) => {
+      parsedBody = req.parsedBody;
+      return reply.status(204).send(null);
+    });
+
+    const request = new Request("http://localhost/data", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: String.raw`[{"safe":1,"__pr\u006fto__":{},"nested":[{"constructor":0,"prototype":null,"Constructor":2}]},false,null]`,
+    });
+
+    const response = await app.handle(request);
+    expect(response.status).toBe(204);
+    expect(parsedBody).toStrictEqual([{ safe: 1, nested: [{ Constructor: 2 }] }, false, null]);
+  });
+
   it("should parse text/plain bodies as text", async () => {
     const app = createApp();
     app.post("/data", (req, reply) => reply.json({ received: req.parsedBody }));

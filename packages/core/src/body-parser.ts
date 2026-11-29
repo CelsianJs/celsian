@@ -20,23 +20,19 @@ function payloadTooLarge(limit: number, actual?: number): HttpError {
 }
 
 /**
- * Recursively strip dangerous keys (`__proto__`, `constructor`, `prototype`)
- * from a parsed JSON value to prevent prototype pollution. Returns a sanitized
- * copy: plain objects are rebuilt with a null prototype, arrays are mapped.
+ * Strip blocked keys from the private tree returned by JSON.parse, including
+ * objects nested inside arrays. Work in place to avoid copying the whole body.
  */
-function scrubPrototypePollution(value: unknown): unknown {
+function scrubPrototypePollution(value: unknown): void {
   if (Array.isArray(value)) {
-    return value.map(scrubPrototypePollution);
-  }
-  if (value !== null && typeof value === "object") {
-    const clean: Record<string, unknown> = {};
-    for (const key of Object.keys(value as Record<string, unknown>)) {
-      if (BLOCKED_KEYS.has(key)) continue;
-      clean[key] = scrubPrototypePollution((value as Record<string, unknown>)[key]);
+    for (const item of value) scrubPrototypePollution(item);
+  } else if (value !== null && typeof value === "object") {
+    const object = value as Record<string, unknown>;
+    for (const key of Object.keys(object)) {
+      if (BLOCKED_KEYS.has(key)) delete object[key];
+      else scrubPrototypePollution(object[key]);
     }
-    return clean;
   }
-  return value;
 }
 
 /**
@@ -44,12 +40,14 @@ function scrubPrototypePollution(value: unknown): unknown {
  * Rejects with 413 if the body exceeds the limit before reading completes.
  */
 export async function readBodyText(request: Request, limit: number): Promise<string> {
+  if (limit <= 0) return request.text();
+
   const contentLength = request.headers.get("content-length");
   if (contentLength && parseInt(contentLength, 10) > limit) {
     throw payloadTooLarge(limit, parseInt(contentLength, 10));
   }
 
-  if (!request.body || limit <= 0) {
+  if (!request.body) {
     return request.text();
   }
 
@@ -197,7 +195,9 @@ export async function parseBody(
       try {
         const text = await readBodyText(request, bodyLimit);
         if (!text.trim()) return;
-        request.parsedBody = scrubPrototypePollution(JSON.parse(text));
+        const parsed: unknown = JSON.parse(text);
+        scrubPrototypePollution(parsed);
+        request.parsedBody = parsed;
       } catch (parseErr) {
         if (parseErr instanceof HttpError) throw parseErr;
         throw new HttpError(400, `Invalid JSON (content-type: ${contentType}): ${(parseErr as Error).message}`, {

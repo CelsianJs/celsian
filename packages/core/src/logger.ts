@@ -31,114 +31,37 @@ export interface LoggerOptions {
 }
 
 export function createLogger(options: LoggerOptions = {}): Logger {
-  const minLevel = LEVEL_VALUES[options.level ?? "info"];
-  const write =
-    options.destination ??
-    ((line: string) => {
-      // Use console.log for cross-runtime compatibility (Edge, Node, Bun, Deno)
-      console.log(line);
-    });
-  const baseBindings = options.bindings ?? {};
+  let level = options.level ?? "info";
+  let minLevel = LEVEL_VALUES[level];
+  const write = options.destination ?? ((line: string) => console.log(line));
 
-  function log(level: LogLevel, msg: string, data?: Record<string, unknown>): void {
-    if (LEVEL_VALUES[level] < minLevel) return;
-
-    const entry: Record<string, unknown> = {
-      level,
-      time: Date.now(),
-      ...baseBindings,
-      msg,
-    };
-
-    if (data) {
-      for (const [key, value] of Object.entries(data)) {
-        entry[key] = value;
-      }
+  function withBindings(bindings: Record<string, unknown>, root: boolean): Logger {
+    function log(severity: LogLevel, msg: string, data?: Record<string, unknown>): void {
+      if (LEVEL_VALUES[severity] < minLevel) return;
+      write(JSON.stringify({ level: severity, time: Date.now(), ...bindings, msg, ...data }));
     }
 
-    write(JSON.stringify(entry));
+    return {
+      get level() {
+        return level;
+      },
+      set level(next: LogLevel) {
+        if (root) {
+          level = next;
+          minLevel = LEVEL_VALUES[next];
+        }
+      },
+      trace: (msg, data) => log("trace", msg, data),
+      debug: (msg, data) => log("debug", msg, data),
+      info: (msg, data) => log("info", msg, data),
+      warn: (msg, data) => log("warn", msg, data),
+      error: (msg, data) => log("error", msg, data),
+      fatal: (msg, data) => log("fatal", msg, data),
+      child: (extra) => withBindings({ ...bindings, ...extra }, false),
+    };
   }
 
-  const logger: Logger = {
-    get level() {
-      return options.level ?? "info";
-    },
-    set level(l: LogLevel) {
-      options.level = l;
-    },
-
-    trace(msg, data) {
-      log("trace", msg, data);
-    },
-    debug(msg, data) {
-      log("debug", msg, data);
-    },
-    info(msg, data) {
-      log("info", msg, data);
-    },
-    warn(msg, data) {
-      log("warn", msg, data);
-    },
-    error(msg, data) {
-      log("error", msg, data);
-    },
-    fatal(msg, data) {
-      log("fatal", msg, data);
-    },
-
-    child(bindings: Record<string, unknown>): Logger {
-      // Lightweight child -- reuse parent's log function and write destination
-      const childBindings = { ...baseBindings, ...bindings };
-      const childLogger: Logger = {
-        get level() {
-          return options.level ?? "info";
-        },
-        set level(_l: LogLevel) {
-          /* No-op: child loggers inherit the parent's level. Set level on the root logger instead. */
-        },
-        trace(msg, data) {
-          if (LEVEL_VALUES.trace >= minLevel) {
-            write(JSON.stringify({ level: "trace", time: Date.now(), ...childBindings, msg, ...data }));
-          }
-        },
-        debug(msg, data) {
-          if (LEVEL_VALUES.debug >= minLevel) {
-            write(JSON.stringify({ level: "debug", time: Date.now(), ...childBindings, msg, ...data }));
-          }
-        },
-        info(msg, data) {
-          if (LEVEL_VALUES.info >= minLevel) {
-            write(JSON.stringify({ level: "info", time: Date.now(), ...childBindings, msg, ...data }));
-          }
-        },
-        warn(msg, data) {
-          if (LEVEL_VALUES.warn >= minLevel) {
-            write(JSON.stringify({ level: "warn", time: Date.now(), ...childBindings, msg, ...data }));
-          }
-        },
-        error(msg, data) {
-          if (LEVEL_VALUES.error >= minLevel) {
-            write(JSON.stringify({ level: "error", time: Date.now(), ...childBindings, msg, ...data }));
-          }
-        },
-        fatal(msg, data) {
-          if (LEVEL_VALUES.fatal >= minLevel) {
-            write(JSON.stringify({ level: "fatal", time: Date.now(), ...childBindings, msg, ...data }));
-          }
-        },
-        child(b) {
-          return createLogger({
-            level: options.level ?? "info",
-            destination: write,
-            bindings: { ...childBindings, ...b },
-          });
-        },
-      };
-      return childLogger;
-    },
-  };
-
-  return logger;
+  return withBindings(options.bindings ?? {}, true);
 }
 
 let _idCounter = 0;
