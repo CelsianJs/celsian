@@ -14,7 +14,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > notices. `pnpm check:root-changelog` now fails CI when this file's newest entry is
 > behind `packages/core/package.json`, so the third time cannot happen quietly.
 
-## [0.6.8] - Unreleased
+## [0.6.9]
+
+### Deployment
+
+- Existing full-starter applications should update their deployment configuration.
+  For Docker behind a trusted host reverse proxy, keep the image's production
+  environment, pass a generated JWT signing secret, and publish the app port
+  on loopback. Loading the generated development environment can enable the
+  development token endpoint. For direct Fly Proxy ingress, stage the signing
+  secret, enable proxy trust, and set the trusted hop count to two before the
+  first deploy. See the [full starter's deployment instructions](packages/create-celsian/src/templates/full.ts).
+  After deploying, verify that `/health` returns 200 and `/auth/token` returns 404.
+- Newly generated full starters reject placeholder signing secrets and secrets
+  shorter than 32 bytes in production.
+
+### Fixed
+
+- Both scaffold commands now give usable next steps for current and nested
+  directories. The manual quickstart runs as a standalone Node.js program.
+- Existing request loggers follow changes to the root log level. CORS preflight
+  responses vary by the requested header list when reflecting those headers.
+  An explicitly disabled body limit also applies to JSON and text requests
+  with a Content-Length header.
+- The schema package README describes JSON Schema output for Zod and Valibot.
+
+### Performance
+
+- Static route lookup avoids redundant path processing. JSON body parsing
+  removes blocked keys in place, reducing allocations for nested payloads.
+
+## [0.6.8] - 2026-11-29
 
 ### Security
 
