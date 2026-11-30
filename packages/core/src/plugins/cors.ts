@@ -82,6 +82,8 @@ export function cors(options: CORSOptions = {}): PluginFunction {
         if (opts.allowedHeaders.length > 0) {
           headers["access-control-allow-headers"] = opts.allowedHeaders.join(", ");
         } else {
+          // The response depends on this field even when the request omits it.
+          headers.vary = varyByOrigin ? "Origin, Access-Control-Request-Headers" : "Access-Control-Request-Headers";
           const requestedHeaders = request.headers.get("access-control-request-headers");
           if (requestedHeaders) {
             headers["access-control-allow-headers"] = requestedHeaders;

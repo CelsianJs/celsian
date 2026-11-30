@@ -6,7 +6,9 @@
 **Config:** 10 connections, 5s measured per pass, 2s discarded warmup, n=5 repetitions
 **Frameworks:** CelsianJS (workspace), Express 5.x, Fastify 5.x, Hono 4.x
 
-> Reproduce: `pnpm bench` (throughput) and
+The July run predates checks of the decoded response text, JSON media type and selected middleware headers before load and the common JSON error response. The current harness also verifies the exact status throughout the timed pass. Rerun before using these historical numbers to compare current releases.
+
+> Run the current benchmark: `pnpm bench` (throughput) and
 > `for fw in celsian express fastify hono; do NODE_OPTIONS=--expose-gc npx tsx benchmarks/mem.ts $fw; done` (memory).
 
 ---

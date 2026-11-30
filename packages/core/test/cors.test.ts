@@ -89,6 +89,20 @@ describe("CORS Plugin", () => {
     expect(response.headers.get("access-control-allow-credentials")).toBe("true");
   });
 
+  it("varies allowed preflight headers only when they are reflected", async () => {
+    for (const allowedHeaders of [[], ["x-fixed"]]) {
+      const app = createApp();
+      await app.register(cors({ origin: "https://example.com", allowedHeaders }));
+      const res = await app.inject({
+        method: "OPTIONS",
+        url: "/resource",
+        headers: { origin: "https://example.com", "access-control-request-headers": "x-requested" },
+      });
+      expect(res.headers.get("access-control-allow-headers")).toBe(allowedHeaders[0] ?? "x-requested");
+      expect(res.headers.get("vary")).toBe(allowedHeaders.length ? "Origin" : "Origin, Access-Control-Request-Headers");
+    }
+  });
+
   it("should include max-age on preflight", async () => {
     const app = createApp();
     await app.register(cors({ maxAge: 3600 }));
@@ -224,6 +238,6 @@ describe("CORS Vary: Origin (CORE-05)", () => {
       url: "/api/data",
       headers: { origin: "http://anyone.com" },
     });
-    expect(preflight.headers.get("vary")).toBeNull();
+    expect(preflight.headers.get("vary")).toBe("Access-Control-Request-Headers");
   });
 });

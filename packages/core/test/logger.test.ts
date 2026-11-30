@@ -47,6 +47,26 @@ describe("Logger", () => {
     expect(JSON.parse(lines[1]).level).toBe("error");
   });
 
+  it("applies root level changes to existing request and nested loggers", () => {
+    const lines: string[] = [];
+    const logger = createLogger({ level: "debug", destination: (line) => lines.push(line) });
+    const child = logger.child({ requestId: "123" });
+    const nested = child.child({ scope: "handler" });
+
+    logger.level = "error";
+    child.level = "info";
+    nested.level = "trace";
+    for (const current of [logger, child, nested]) {
+      expect(current.level).toBe("error");
+      current.debug("suppressed");
+    }
+    expect(lines).toHaveLength(0);
+
+    logger.level = "trace";
+    nested.trace("visible");
+    expect(JSON.parse(lines[0])).toMatchObject({ level: "trace", requestId: "123", scope: "handler" });
+  });
+
   it("should create child loggers with merged bindings", () => {
     const lines: string[] = [];
     const logger = createLogger({

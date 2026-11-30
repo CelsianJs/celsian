@@ -2,7 +2,7 @@
 // Delegates to create-celsian's scaffolder so `celsian create` and
 // `npm create celsian` produce identical projects (all 4 templates).
 
-import { detectPackageManager, nextStepsLines, ScaffoldError, scaffold, templates } from "create-celsian";
+import { detectPackageManager, nextStepsLines, ScaffoldError, scaffold } from "create-celsian";
 import { logger } from "../utils/logger.js";
 
 export type Template = "full" | "basic" | "rest-api" | "rpc-api";
@@ -17,16 +17,11 @@ export async function createCommand(
   template: Template = "full",
   options: CreateOptions = {},
 ): Promise<void> {
-  if (!(template in templates)) {
-    logger.error(`Unknown template: ${template}. Available: ${Object.keys(templates).join(", ")}`);
-    process.exit(1);
-  }
-
   try {
     const result = scaffold(name, template, { force: options.force, log: (msg) => console.log(msg) });
     const pm = detectPackageManager();
-    logger.success(`Project created at ./${result.projectName}`);
-    for (const line of nextStepsLines(result.projectName, template, pm)) {
+    logger.success(`Project created at ${result.dir}`);
+    for (const line of nextStepsLines(result.dir, template, pm)) {
       console.log(line);
     }
   } catch (error) {

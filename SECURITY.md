@@ -4,6 +4,7 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
+| 0.6.x   | Yes                |
 | 0.5.x   | Yes                |
 | < 0.5   | No                 |
 
@@ -37,12 +38,14 @@ We will credit reporters in the release notes unless they prefer to remain anony
 
 ## Scope
 
-This policy covers all packages in the `@celsian/*` namespace published to npm.
+This policy covers the public `celsian` and `create-celsian` packages and all public packages in the `@celsian/*` namespace.
 
 ## Security Best Practices for Users
 
 - Keep CelsianJS and its dependencies up to date
-- Use the built-in `security()` plugin for HTTP security headers
-- Enable CSRF protection for state-changing routes
+- Use the built-in `security()` plugin for HTTP security headers. Hooks that return a response early skip `onSend`, so set the required headers on those responses as well.
+- For cookie-authenticated apps, enable CSRF protection on state-changing routes. Bind tokens to the session with `getSessionId` and configure the same CSRF secret across production instances.
 - Never expose `.env` files or secrets in client bundles
 - Use the `cors()` plugin with explicit origin allowlists in production
+
+Applications using the optional Zod peer should use Zod 4.6.6 or newer when validating untrusted input. Older versions have a published memory exhaustion advisory. [Zod security advisory](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)

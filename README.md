@@ -9,7 +9,7 @@ The batteries-included TypeScript backend that goes serverless without leaving i
 - **Durable jobs that cross the serverless boundary** -- Background tasks with retries and cron, built in. Run them in-process on a long-lived server, or back them with `@celsian/queue-redis` so a serverless producer and a hot-server worker share one queue. No separate BullMQ worker process to stand up.
 - **Built-in everything** -- Background tasks, cron, WebSocket, CORS, CSRF protection, security headers, DB analytics, rate limiting, JWT, caching, compression, OpenAPI docs. No plugin scavenger hunt.
 - **Multi-runtime** -- Write once, deploy to any JavaScript runtime. Built on `Request`/`Response`, not `req`/`res`.
-- **Fastify-style plugin encapsulation** -- A plugin registered with a `prefix` is encapsulated: its decorations and all four hook types stay inside that prefix. A plugin registered without a prefix is app-wide, which is what makes `app.register(cors())` work as middleware. See [Plugin Encapsulation](#plugin-encapsulation).
+- **Fastify-style plugin encapsulation** -- A plugin registered with a `prefix` is encapsulated: its scoped decorations and lifecycle hooks stay inside that prefix. A plugin registered without a prefix is app-wide, which is what makes `app.register(cors())` work as middleware. See [Plugin Encapsulation](#plugin-encapsulation).
 - **Schema-agnostic validation** -- Auto-detects Zod, TypeBox, or Valibot. No config, no adapters.
 
 > **On performance:** Celsian is **not** the fastest option, and a previous claim here that it
@@ -27,55 +27,27 @@ npm install
 npm run dev
 ```
 
-Or manually:
+To start from an empty directory with Node.js 20 or newer, install the core package.
 
 ```bash
+npm init -y
 npm install @celsian/core
-npm pkg set type=module   # CelsianJS is ESM-only
 ```
 
-> **CelsianJS is ESM-only.** Set `"type": "module"` in your `package.json` (the command above does this). Without it, Node treats your files as CommonJS and `@celsian/schema` fails to load with `Top-level await is currently not supported with the "cjs" output format`.
+Save this as `server.mjs`.
 
-```typescript
+```javascript
 import { createApp, serve } from '@celsian/core';
 
-const app = createApp({ logger: true });
+const app = createApp();
+app.get('/users/:id', (req, reply) => reply.json({ id: req.params.id }));
 
-// ─── Background tasks with retries ───
-app.task({
-  name: 'sendWelcomeEmail',
-  retries: 3,
-  async handler(input: { to: string }) {
-    await sendEmail(input.to, 'Welcome!');
-  },
-});
-
-// ─── Cron job: clean up expired sessions every night ───
-app.cron('cleanup', '0 3 * * *', async () => {
-  await db.query('DELETE FROM sessions WHERE expires_at < NOW()');
-});
-
-// ─── API routes ───
-app.post('/users', async (req, reply) => {
-  const body = req.parsedBody as { name: string; email: string };
-  const user = await db.createUser(body);
-  await app.enqueue('sendWelcomeEmail', { to: body.email });
-  return reply.status(201).json(user);
-});
-
-app.get('/users/:id', (req, reply) => {
-  return reply.json({ id: req.params.id, name: 'Alice' });
-});
-
-serve(app, { port: 3000 });
+await serve(app, { host: '127.0.0.1', port: 3000 });
 ```
 
-Tasks, cron, and API routes in one file -- no separate worker process needed. On Bun or Deno, `serve()` auto-detects the runtime. No code changes needed.
-
-```bash
-bun run server.ts   # Uses Bun.serve() automatically
-deno run server.ts  # Uses Deno.serve() automatically
-```
+Run `node server.mjs`. In a second terminal, `curl http://127.0.0.1:3000/users/42`
+returns `{"id":"42"}`. The `.mjs` extension selects ES modules. For a project
+using `.js` files, set `"type": "module"` in `package.json`.
 
 ## Why CelsianJS
 
@@ -110,9 +82,8 @@ dedicated, idle hardware.
 Full data, methodology and the trustworthiness assessment are in
 [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md). Reproduce with `pnpm bench`.
 
-The one clean, reproducible deficit worth acting on: **error handling runs at about 0.58x
-Express**, with a tight spread on both sides. The error path is not fast-pathed, and that is
-a known gap.
+The historical error-handling comparison predates the current benchmark configuration.
+All four servers now return the same error response and omit per-error logging during the measurement.
 
 **Speed is not the reason to choose CelsianJS.** If raw throughput is your only concern, use
 Fastify. CelsianJS trades throughput for multi-runtime portability and for application

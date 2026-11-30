@@ -379,7 +379,7 @@ Being honest about trade-offs:
 
 ## What Celsian Adds
 
-- **Zero runtime dependencies** in core -- no supply chain risk.
+- **Small dependency surface.** Core depends on the first-party `@celsian/schema` package. Apps choose their own optional schema validators.
 - **Multi-runtime:** Deploy the same app to Node.js, Bun, Deno, Cloudflare Workers, Lambda, Vercel.
 - **StandardSchema validation:** Use Zod, TypeBox, or Valibot with full TypeScript inference. No JSON Schema boilerplate.
 - **Built-in features:** Security headers, CORS, CSRF, SSE, WebSocket, task queues, cron -- all included without third-party plugins.

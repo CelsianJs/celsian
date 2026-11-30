@@ -1,7 +1,7 @@
 // @celsian/create-celsian -- generated app documentation and auth over real HTTP
 
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -80,6 +80,59 @@ afterAll(async () => {
 });
 
 describe("full scaffold auth documentation matches HTTP enforcement", () => {
+  it.each(["Docker", "Fly.io"])("boots with the documented %s production settings", (target) => {
+    const project = join(scratch, "app");
+    const readme = readFileSync(join(project, "README.md"), "utf8");
+    const section = readme.split(`### ${target}\n`)[1].split("\n### ")[0];
+    const command = section
+      .split("\n")
+      .find((line) => line.startsWith(target === "Docker" ? "docker run " : "fly secrets set "))!;
+    expect(command).toContain("JWT_SECRET");
+    expect(command).not.toContain("--env-file");
+    expect(readFileSync(join(project, "Dockerfile"), "utf8")).toContain("ENV NODE_ENV=production");
+    const proxyEnv = Object.fromEntries(
+      Array.from(command.matchAll(/\b(TRUST_PROXY|TRUSTED_PROXY_HOPS)=(\w+)/g), (m) => [m[1], m[2]]),
+    );
+    expect(proxyEnv.TRUSTED_PROXY_HOPS).toBe(target === "Docker" ? "1" : "2");
+
+    execFileSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `
+      import assert from "node:assert/strict";
+      import { app } from "./src/index.ts";
+      assert.equal((await app.inject({ url: "/health" })).status, 200);
+      assert.equal((await app.inject({ url: "/auth/token" })).status, 404);
+    `,
+      ],
+      {
+        cwd: project,
+        env: { ...process.env, NODE_ENV: "production", JWT_SECRET: "ab".repeat(32), TRUST_PROXY: "", ...proxyEnv },
+        stdio: "pipe",
+        timeout: 10_000,
+      },
+    );
+  });
+
+  it("requires a non-placeholder signing secret of at least 32 bytes in production", () => {
+    function loadAuth(secret: string) {
+      return execFileSync(process.execPath, ["--import", "tsx", "src/plugins/auth.ts"], {
+        cwd: join(scratch, "app"),
+        env: { ...process.env, NODE_ENV: "production", JWT_SECRET: secret },
+        stdio: "pipe",
+      });
+    }
+
+    for (const secret of ["", "short", " ".repeat(32), "change-me-to-a-real-secret-at-least-32-chars"]) {
+      expect(() => loadAuth(secret)).toThrow(/JWT_SECRET must contain at least 32 bytes/);
+    }
+    expect(() => loadAuth("ab".repeat(16))).not.toThrow();
+  });
+
   it("documents Bearer auth only on protected routes and CSRF on every users mutation", async () => {
     const response = await fetch(`${base}/docs/openapi.json`);
     expect(response.status).toBe(200);

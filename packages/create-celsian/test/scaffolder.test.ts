@@ -470,9 +470,9 @@ describe("scaffold() filesystem behavior", () => {
     expect(pkg.scripts.start).toContain("--env-file=.env");
   });
 
-  it("rejects an unknown template", () => {
-    expect(() => scaffold("my-app", "fullstack", { log: noop })).toThrow(ScaffoldError);
-    expect(() => scaffold("my-app", "fullstack", { log: noop })).toThrow(/Unknown template/);
+  it.each(["fullstack", "constructor", "toString"])("rejects an unknown template %s", (template) => {
+    expect(() => scaffold("my-app", template, { log: noop })).toThrow(ScaffoldError);
+    expect(() => scaffold("my-app", template, { log: noop })).toThrow(/Unknown template/);
   });
 
   it("rejects npm-invalid project names", () => {

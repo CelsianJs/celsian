@@ -185,10 +185,11 @@ const INSECURE_SECRETS = new Set([
   'change-me-to-a-real-secret-at-least-32-chars',
 ]);
 
-// Refuse to start in production with a known scaffold placeholder secret
-if (process.env.NODE_ENV === 'production' && INSECURE_SECRETS.has(JWT_SECRET)) {
+// HS256 requires a key of at least 32 bytes. Reject placeholders even when long enough.
+if (process.env.NODE_ENV === 'production' &&
+    (INSECURE_SECRETS.has(JWT_SECRET.trim()) || Buffer.byteLength(JWT_SECRET.trim(), 'utf8') < 32)) {
   throw new Error(
-    '[celsian] FATAL: JWT_SECRET is still set to a scaffold placeholder value. ' +
+    '[celsian] FATAL: JWT_SECRET must contain at least 32 bytes and must differ from the scaffold placeholders. ' +
     'Set a strong, unique JWT_SECRET environment variable before running in production. ' +
     'Generate one with: node -e "console.log(require(\\'crypto\\').randomBytes(32).toString(\\'base64\\'))"'
   );
@@ -812,6 +813,13 @@ describe('RPC', () => {
 });
 `,
 
+  ".dockerignore": `node_modules/
+dist/
+.git/
+.env
+.env.*
+`,
+
   // ─── Dockerfile ───
   Dockerfile: `# syntax=docker/dockerfile:1
 
@@ -1110,18 +1118,27 @@ const body = await res.json();
 
 ### Docker
 
+This example runs behind one trusted reverse proxy on the Docker host. Configure the proxy to overwrite X-Forwarded-For with the connecting client address. Only the proxy should accept public traffic. Run npm install once to create package-lock.json.
+
+Generate the signing secret once and keep it in your deployment secret store for subsequent starts.
+
 \`\`\`bash
+export JWT_SECRET="$(openssl rand -hex 32)"
 docker build -t {{name}} .
-docker run -p 3000:3000 --env-file .env {{name}}
+docker run -p 127.0.0.1:3000:3000 -e JWT_SECRET -e TRUST_PROXY=true -e TRUSTED_PROXY_HOPS=1 {{name}}
 \`\`\`
 
 ### Fly.io
 
 \`\`\`bash
-fly launch
-fly secrets set JWT_SECRET=your-secret
+fly launch --no-deploy --internal-port 3000
+fly secrets set --stage JWT_SECRET="$(openssl rand -hex 32)" TRUST_PROXY=true TRUSTED_PROXY_HOPS=2
 fly deploy
 \`\`\`
+
+This configuration assumes clients connect directly through Fly Proxy. Fly appends the app IP at the right of X-Forwarded-For, so the client is the second entry from the right. Review this setting if adding another proxy. [Fly request headers](https://docs.fly.io/networking/request-headers)
+
+After deployment, GET /health should return 200 and GET /auth/token should return 404. For a browser client on a separate origin, set CORS_ORIGIN to its exact HTTPS origin.
 
 ### Railway
 

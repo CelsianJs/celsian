@@ -65,7 +65,7 @@ async function interactiveMode(): Promise<{ name: string; template: string; pm: 
 function run(name: string, template: string, pm: string, force: boolean): void {
   try {
     const result = scaffold(name, template, { force });
-    for (const line of nextStepsLines(result.projectName, template, pm)) {
+    for (const line of nextStepsLines(result.dir, template, pm)) {
       console.log(line);
     }
   } catch (err) {
@@ -109,6 +109,7 @@ function printUsage(): void {
   console.log("    --template   Template to scaffold (also -t, or --template=<id>)");
   console.log("    --force      Scaffold into an existing non-empty directory");
   console.log("");
+  console.log("  Use . as the project name to scaffold into the current directory.");
   console.log("  Run without arguments for interactive mode.");
   console.log("");
   console.log("  With `npm create`, flags need a `--` separator or npm eats them:");

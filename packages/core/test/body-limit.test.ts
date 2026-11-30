@@ -54,6 +54,7 @@ describe("Body Size Limits", () => {
     const response = await app.inject({
       method: "POST",
       url: "/data",
+      headers: { "content-length": String(JSON.stringify({ message: "hello" }).length) },
       payload: { message: "hello" },
     });
     expect(response.status).toBe(200);

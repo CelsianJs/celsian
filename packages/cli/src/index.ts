@@ -46,6 +46,8 @@ async function main(): Promise<void> {
         console.log("  Options:");
         console.log("    --force     Scaffold into an existing non-empty directory");
         console.log("");
+        console.log("  Use . as the project name to scaffold into the current directory.");
+        console.log("");
         process.exit(name === "--help" || name === "-h" ? 0 : 1);
       }
       const template = (getFlag(args, "--template", "-t") ?? "full") as Template;
