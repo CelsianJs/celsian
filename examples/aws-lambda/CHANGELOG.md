@@ -1,5 +1,17 @@
 # example-aws-lambda
 
+## 1.0.18
+
+### Patch Changes
+
+- Updated dependencies [778ecf0]
+- Updated dependencies [778ecf0]
+- Updated dependencies [778ecf0]
+- Updated dependencies [860f5ba]
+  - @celsian/core@0.6.9
+  - @celsian/schema@0.6.9
+  - @celsian/adapter-lambda@0.6.9
+
 ## 1.0.17
 
 ### Patch Changes
