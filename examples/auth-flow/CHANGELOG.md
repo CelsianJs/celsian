@@ -1,5 +1,18 @@
 # celsian-auth-flow-example
 
+## 1.0.18
+
+### Patch Changes
+
+- Updated dependencies [778ecf0]
+- Updated dependencies [778ecf0]
+- Updated dependencies [778ecf0]
+- Updated dependencies [860f5ba]
+  - @celsian/core@0.6.9
+  - @celsian/schema@0.6.9
+  - @celsian/jwt@0.6.9
+  - @celsian/rate-limit@0.6.9
+
 ## 1.0.17
 
 ### Patch Changes

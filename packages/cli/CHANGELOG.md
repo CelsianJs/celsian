@@ -1,5 +1,24 @@
 # @celsian/cli
 
+## 0.6.9
+
+### Patch Changes
+
+- 778ecf0: Fix scaffolding instructions for current and nested directories. Both create commands now skip the `cd` step when scaffolding into `.` and show the full relative destination for nested projects.
+
+  The full starter now refuses short or placeholder JWT signing secrets in production. Unknown template names are rejected before creating project files.
+
+  The Docker and Fly deployment instructions now use production settings and configure rate limiting for the documented proxy topology.
+
+- Updated dependencies [778ecf0]
+- Updated dependencies [778ecf0]
+- Updated dependencies [778ecf0]
+- Updated dependencies [778ecf0]
+- Updated dependencies [860f5ba]
+  - @celsian/core@0.6.9
+  - create-celsian@0.6.9
+  - @celsian/schema@0.6.9
+
 ## 0.6.8
 
 ### Patch Changes

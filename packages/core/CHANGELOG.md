@@ -1,5 +1,18 @@
 # @celsian/core
 
+## 0.6.9
+
+### Patch Changes
+
+- 778ecf0: Reduce allocations when parsing JSON request bodies by removing blocked keys from the parsed value in place. Nested objects and arrays still receive the same prototype-pollution checks.
+- 778ecf0: Changing a root logger's level now updates filtering for existing child loggers, including request loggers. CORS preflight responses now include Access-Control-Request-Headers in Vary when they reflect the requested headers.
+
+  Setting bodyLimit to zero now also allows JSON and text requests that include a Content-Length header.
+
+- 860f5ba: Speed up exact static-route matches by looking up the request pathname before canonicalization. Parameter and wildcard lookups also avoid redundant path splitting.
+- Updated dependencies [778ecf0]
+  - @celsian/schema@0.6.9
+
 ## 0.6.8
 
 ### Patch Changes

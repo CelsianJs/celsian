@@ -1,5 +1,11 @@
 # @celsian/schema
 
+## 0.6.9
+
+### Patch Changes
+
+- 778ecf0: Correct the package README to describe JSON Schema output for Zod and Valibot.
+
 ## 0.6.8
 
 ### Patch Changes

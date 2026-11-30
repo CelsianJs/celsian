@@ -1,5 +1,12 @@
 # @celsian/rpc
 
+## 0.6.9
+
+### Patch Changes
+
+- Updated dependencies [778ecf0]
+  - @celsian/schema@0.6.9
+
 ## 0.6.8
 
 ### Patch Changes

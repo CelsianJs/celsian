@@ -1,5 +1,14 @@
 # @celsian/adapter-node
 
+## 0.6.9
+
+### Patch Changes
+
+- Updated dependencies [778ecf0]
+- Updated dependencies [778ecf0]
+- Updated dependencies [860f5ba]
+  - @celsian/core@0.6.9
+
 ## 0.6.8
 
 ### Patch Changes
