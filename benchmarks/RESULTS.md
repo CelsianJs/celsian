@@ -6,7 +6,7 @@
 **Config:** 10 connections, 5s measured per pass, 2s discarded warmup, n=5 repetitions
 **Frameworks:** CelsianJS (workspace), Express 5.x, Fastify 5.x, Hono 4.x
 
-The July run predates checks of the decoded response text, JSON media type and selected middleware headers before load and the common JSON error response. The current harness also verifies the exact status throughout the timed pass. Rerun before using these historical numbers to compare current releases.
+The July run predates the current response contract. Since 2026-12-04 the harness checks the status and body of every response in the warmup and timed passes, and it checks headers and framing before and after each pass. It also fails any fixture that writes output under load. The Express fixture no longer computes an ETag or sends X-Powered-By, which it alone did. The July numbers are not comparable with current runs. Rerun before comparing current releases.
 
 > Run the current benchmark: `pnpm bench` (throughput) and
 > `for fw in celsian express fastify hono; do NODE_OPTIONS=--expose-gc npx tsx benchmarks/mem.ts $fw; done` (memory).
@@ -62,10 +62,35 @@ when they can be defended.
   nearest 100, which is already finer than this harness can resolve.
 - **Randomized order.** The framework order is reshuffled at the start of every repetition, so no
   framework systematically absorbs thermal or warm-up bias.
-- **Hard failure on bad HTTP.** Any autocannon result with non-zero `errors` or `timeouts`, or with
-  unexpected status codes, is recorded as a violation and the process exits non-zero. The error
-  scenario inverts the check: it requires that *every* response was non-2xx, so a framework cannot
-  win that scenario by failing to run its error path.
+- **Hard failure on bad HTTP.** Any warmup or measured pass with non-zero `errors`, `timeouts`,
+  `resets` or body mismatches, or with any status other than the scenario's, is recorded as a
+  violation and the process exits non-zero. autocannon compares every response body
+  (`expectBody`), so a server cannot pass on status codes alone. The error scenario requires that
+  *every* response was the expected 500 with the expected JSON body, so a framework cannot win
+  that scenario by skipping its error path.
+- **One response contract for every fixture** (`benchmarks/harness.ts`). One probe before each
+  pass and one after must return the exact status and body, `application/json` (charset absent or
+  UTF-8, since JSON is UTF-8 by definition), a correct `Content-Length` (no chunking, no
+  compression) and the scenario's `x-mw-*` headers. Besides those, only `Content-Type`,
+  `Content-Length`, `Date`, `Connection` and `Keep-Alive` are allowed. Any other header (an ETag,
+  `X-Powered-By`, a request id) is extra per-response work only one framework pays, and fails the
+  run. Express's ETag and `X-Powered-By` are disabled in its fixture for this reason. Fastify's
+  `Keep-Alive: timeout=72` differs from the others' `timeout=5`. That only matters for idle
+  connections, and none are idle under sustained load.
+- **Equal error logging: none.** Every fixture handles `/error` with an explicit JSON error handler
+  that does not log. The harness counts every byte a fixture writes to stdout or stderr after it
+  reports ready. Any output during a scenario fails the run, because it means one framework is
+  logging while the others are not. The harness retains only a bounded tail of each stream (8 KiB)
+  for the error message.
+- **Readiness the child proves.** A fixture is ready only after it prints `ready <port>` from its
+  own listen callback, and `GET /json` then answers. An HTTP poll alone could be answered by
+  another process that took the port.
+- **Invalid settings fail.** Non-integer or out-of-range `BENCH_*` values and unknown
+  `--frameworks` ids exit with an error. Previously `BENCH_REPS=0` ran nothing and reported a clean
+  run.
+- **Self-tests.** `benchmarks/test/harness.test.ts` runs in `pnpm test`. It holds all four real
+  fixtures to the contract under a short fixed-count load, and it checks that broken servers the
+  old harness passed are now rejected. It records no timings.
 - **No memory numbers.** `run.ts` does not report memory at all. See the memory section.
 
 Configurable via `BENCH_REPS`, `BENCH_DURATION`, `BENCH_WARMUP`, `BENCH_CONNECTIONS`, and

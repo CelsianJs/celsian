@@ -6,6 +6,13 @@ import express from "express";
 export async function startExpressServer(port: number): Promise<{ close: () => Promise<void> }> {
   const app = express();
 
+  // Express is the only fixture that computes a weak ETag (a SHA-1 of every
+  // body) and adds X-Powered-By by default. No other fixture does either, so
+  // both are off to keep the per-response work and bytes like-for-like.
+  // run.ts rejects any response header outside the shared contract.
+  app.disable("etag");
+  app.disable("x-powered-by");
+
   app.use(express.json());
 
   // Scenario 1: JSON hello

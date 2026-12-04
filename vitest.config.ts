@@ -10,6 +10,9 @@ export default defineConfig({
       "internal/test-real-world/**/*.test.ts",
       "internal/realism-audit/**/*.test.ts",
       "scripts/**/*.test.mjs",
+      // Harness self-tests: response contract, false-pass cases and the real
+      // fixture servers under a short fixed-count load. No timed numbers.
+      "benchmarks/test/**/*.test.ts",
     ],
     globals: true,
     env: {

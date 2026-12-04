@@ -16,81 +16,47 @@
 //      req/s: the harness cannot resolve finer than that.
 //   5. Framework order is reshuffled every repetition, so no framework
 //      systematically absorbs thermal or warm-up bias.
-//   6. Any autocannon result with unexpected errors, timeouts or non-2xx
-//      responses invalidates the whole run (process exits non-zero).
+//   6. Every response in the warmup and measured passes must carry the
+//      scenario's exact status and body, and one probe before and one after
+//      each pass must also match its headers (harness.ts). Errors, timeouts,
+//      resets, body mismatches, unexpected status codes, or any fixture output
+//      on stdout/stderr under load (unequal logging) invalidate the whole run.
 //
 // Memory is deliberately NOT measured here. All load runs against a child
 // process while autocannon lives in this one, and a per-framework RSS number is
 // only meaningful in a fresh, isolated process: use `benchmarks/mem.ts`.
 
-import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import autocannon from "autocannon";
 import { frameworks as allFrameworks, type FrameworkDef } from "./frameworks.js";
+import {
+  checkLoadResult,
+  checkResponse,
+  type HarnessConfig,
+  loadOptions,
+  rawRequest,
+  readConfig,
+  type Scenario,
+  type ServerProcess,
+  scenarios,
+  selectFrameworks,
+  startServerProcess,
+} from "./harness.js";
 
 // --- Configuration ---
 
-const CONNECTIONS = Number(process.env.BENCH_CONNECTIONS ?? 10);
-const DURATION = Number(process.env.BENCH_DURATION ?? 5); // seconds, measured pass
-const WARMUP = Number(process.env.BENCH_WARMUP ?? 2); // seconds, discarded pass
-const REPS = Number(process.env.BENCH_REPS ?? 5);
+let config: HarnessConfig;
+try {
+  config = readConfig(process.env);
+} catch (err) {
+  console.error((err as Error).message);
+  process.exit(2);
+}
+const { connections: CONNECTIONS, duration: DURATION, warmup: WARMUP, reps: REPS } = config;
 
 const RUNNER = fileURLToPath(new URL("./server-runner.ts", import.meta.url));
-
-interface Scenario {
-  name: string;
-  method: "GET" | "POST";
-  path: string;
-  body?: string;
-  headers?: Record<string, string>;
-  expectedStatus: 200 | 500;
-  expectedBody: string;
-  expectedHeaders?: Record<string, string>;
-}
-
-const echoBody = JSON.stringify({ name: "benchmark", value: 12345, tags: ["perf", "test"], nested: { ok: true } });
-const scenarios: Scenario[] = [
-  {
-    name: "JSON response",
-    method: "GET",
-    path: "/json",
-    expectedStatus: 200,
-    expectedBody: '{"message":"Hello, World!"}',
-  },
-  {
-    name: "Route params",
-    method: "GET",
-    path: "/user/42",
-    expectedStatus: 200,
-    expectedBody: '{"id":"42","name":"User 42","email":"user42@test.com"}',
-  },
-  {
-    name: "Middleware chain (5)",
-    method: "GET",
-    path: "/middleware",
-    expectedStatus: 200,
-    expectedBody: '{"middleware":"ok"}',
-    expectedHeaders: { "x-mw-1": "true", "x-mw-2": "true", "x-mw-3": "true", "x-mw-4": "true", "x-mw-5": "true" },
-  },
-  {
-    name: "JSON body parsing",
-    method: "POST",
-    path: "/echo",
-    body: echoBody,
-    headers: { "content-type": "application/json" },
-    expectedStatus: 200,
-    expectedBody: echoBody,
-  },
-  {
-    name: "Error handling",
-    method: "GET",
-    path: "/error",
-    expectedStatus: 500,
-    expectedBody: '{"error":"Intentional benchmark error"}',
-  },
-];
 
 // --- Statistics ---
 
@@ -212,10 +178,6 @@ async function freePort(): Promise<number> {
   });
 }
 
-interface Child {
-  kill: () => Promise<void>;
-}
-
 /** Loader flags this process was started with (tsx), reused for the child. */
 function childExecArgv(): string[] {
   const argv = [...process.execArgv];
@@ -223,57 +185,13 @@ function childExecArgv(): string[] {
   return evalIdx >= 0 ? argv.slice(0, evalIdx) : argv;
 }
 
-async function startServerProcess(fw: FrameworkDef, port: number): Promise<Child> {
-  const child = spawn(process.execPath, [...childExecArgv(), RUNNER, fw.id, String(port)], {
-    stdio: ["ignore", "ignore", "pipe"],
+function startFixture(fw: FrameworkDef, port: number): Promise<ServerProcess> {
+  return startServerProcess({
+    label: fw.label,
+    args: [...childExecArgv(), RUNNER, fw.id, String(port)],
+    port,
+    readyPath: "/json",
   });
-
-  let stderr = "";
-  child.stderr?.on("data", (chunk) => {
-    stderr = (stderr + String(chunk)).slice(-8192);
-  });
-
-  let exited = false;
-  child.on("exit", () => {
-    exited = true;
-  });
-
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    if (exited) {
-      throw new Error(`${fw.label} server process exited before becoming ready.\n${stderr}`);
-    }
-    if (Date.now() > deadline) {
-      child.kill("SIGKILL");
-      throw new Error(`${fw.label} server did not become ready within 30s.\n${stderr}`);
-    }
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(500) });
-      if (res.ok) {
-        await res.arrayBuffer();
-        break;
-      }
-    } catch {
-      // not listening yet
-    }
-    await new Promise((r) => setTimeout(r, 50));
-  }
-
-  return {
-    kill: () =>
-      new Promise<void>((resolve) => {
-        if (exited) {
-          resolve();
-          return;
-        }
-        const force = setTimeout(() => child.kill("SIGKILL"), 3000);
-        child.on("exit", () => {
-          clearTimeout(force);
-          resolve();
-        });
-        child.kill("SIGTERM");
-      }),
-  };
 }
 
 // --- Load generation ---
@@ -294,61 +212,48 @@ interface Violation {
 
 const violations: Violation[] = [];
 
-function acOptions(baseUrl: string, s: Scenario, duration: number): autocannon.Options {
-  const opts: autocannon.Options = {
-    url: `${baseUrl}${s.path}`,
-    connections: CONNECTIONS,
-    duration,
-    method: s.method,
-  };
-  if (s.body) opts.body = s.body;
-  if (s.headers) opts.headers = s.headers;
-  return opts;
-}
-
-function checkResult(fw: FrameworkDef, s: Scenario, rep: number, r: autocannon.Result): void {
-  const total = r.requests.total;
-  const problems: string[] = [];
-
-  if (total === 0) problems.push("zero requests completed");
-  if (r.errors > 0) problems.push(`errors=${r.errors}`);
-  if (r.timeouts > 0) problems.push(`timeouts=${r.timeouts}`);
-
-  if (r.statusCodeStats?.[`${s.expectedStatus}`]?.count !== total) {
-    problems.push(
-      `expected ${total} responses with HTTP ${s.expectedStatus}, got ${JSON.stringify(r.statusCodeStats)}`,
-    );
-  }
-
+function record(fw: FrameworkDef, s: Scenario, rep: number, phase: string, problems: string[]): void {
   if (problems.length > 0) {
-    violations.push({ framework: fw.label, scenario: s.name, rep, detail: problems.join(", ") });
+    violations.push({ framework: fw.label, scenario: s.name, rep, detail: `${phase}: ${problems.join(", ")}` });
   }
 }
 
-async function measure(fw: FrameworkDef, baseUrl: string, s: Scenario, rep: number): Promise<Sample> {
-  const probe = await fetch(baseUrl + s.path, {
-    method: s.method,
-    body: s.body,
-    headers: s.headers,
-    signal: AbortSignal.timeout(5000),
-    redirect: "manual",
-  });
-  if (
-    probe.status !== s.expectedStatus ||
-    (await probe.text()) !== s.expectedBody ||
-    probe.headers.get("content-type")?.split(";")[0] !== "application/json"
-  ) {
-    throw new Error(`${fw.label} ${s.name}: unexpected probe status, content type or body (HTTP ${probe.status})`);
-  }
-  for (const [name, value] of Object.entries(s.expectedHeaders ?? {})) {
-    if (probe.headers.get(name) !== value) throw new Error(`${fw.label} ${s.name}: expected ${name}=${value}`);
+async function measure(
+  fw: FrameworkDef,
+  server: ServerProcess,
+  baseUrl: string,
+  s: Scenario,
+  rep: number,
+): Promise<Sample> {
+  const outputBefore = server.outputSinceReady();
+
+  const before = checkResponse(s, await rawRequest(baseUrl, s));
+  if (before.length > 0) {
+    throw new Error(`${fw.label} ${s.name}: response does not match the scenario contract: ${before.join("; ")}`);
   }
 
-  // Discarded warmup pass on the exact endpoint we are about to measure.
-  if (WARMUP > 0) await autocannon(acOptions(baseUrl, s, WARMUP));
+  // Discarded warmup pass on the exact endpoint we are about to measure. Its
+  // numbers are thrown away, its failures are not.
+  if (WARMUP > 0) {
+    record(fw, s, rep, "warmup", checkLoadResult(s, await autocannon(loadOptions(baseUrl, s, WARMUP, CONNECTIONS))));
+  }
 
-  const r = await autocannon(acOptions(baseUrl, s, DURATION));
-  checkResult(fw, s, rep, r);
+  const r = await autocannon(loadOptions(baseUrl, s, DURATION, CONNECTIONS));
+  record(fw, s, rep, "measured", checkLoadResult(s, r));
+
+  if (server.exited()) {
+    throw new Error(`${fw.label} server exited during "${s.name}".\n${server.describeOutput()}`);
+  }
+  record(fw, s, rep, "probe after load", checkResponse(s, await rawRequest(baseUrl, s)));
+
+  // Fixtures are configured not to log per request. Output under load means
+  // one framework is paying for logging the others are not.
+  const written = server.outputSinceReady() - outputBefore;
+  if (written > 0) {
+    record(fw, s, rep, "output", [
+      `server wrote ${written} bytes to stdout/stderr under load:\n${server.describeOutput()}`,
+    ]);
+  }
 
   return {
     requestsPerSec: r.requests.average,
@@ -485,12 +390,11 @@ function printReliability(store: SampleStore, selected: FrameworkDef[], load: nu
 // --- Main ---
 
 async function main(): Promise<void> {
-  const idxFlag = process.argv.indexOf("--frameworks");
-  const wanted = idxFlag >= 0 ? (process.argv[idxFlag + 1] ?? "").split(",").filter(Boolean) : null;
-  const selected = wanted ? allFrameworks.filter((f) => wanted.includes(f.id)) : allFrameworks;
-
-  if (selected.length === 0) {
-    console.error("No frameworks selected.");
+  let selected: FrameworkDef[];
+  try {
+    selected = selectFrameworks(process.argv, allFrameworks);
+  } catch (err) {
+    console.error((err as Error).message);
     process.exit(2);
   }
 
@@ -509,11 +413,11 @@ async function main(): Promise<void> {
 
     for (const fw of order) {
       const port = await freePort();
-      const child = await startServerProcess(fw, port);
+      const child = await startFixture(fw, port);
       const baseUrl = `http://127.0.0.1:${port}`;
       try {
         for (const s of scenarios) {
-          const sample = await measure(fw, baseUrl, s, rep);
+          const sample = await measure(fw, child, baseUrl, s, rep);
           push(store, fw.label, s.name, sample);
           console.log(`  ${pad(fw.label, 10)} ${pad(s.name, 21)} ${pad(rps(sample.requestsPerSec), 8, false)} req/s`);
         }
@@ -540,7 +444,9 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  console.log("All autocannon results were clean (no errors, no timeouts, expected status codes).");
+  console.log(
+    "All passes were clean: every response had the expected status and body, probes matched the header contract, and no fixture wrote output under load.",
+  );
   process.exit(0);
 }
 
