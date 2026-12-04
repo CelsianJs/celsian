@@ -5,7 +5,7 @@
 // servers and against deliberately broken ones.
 
 import { type ChildProcess, spawn } from "node:child_process";
-import { request as httpRequest } from "node:http";
+import { Agent, request as httpRequest } from "node:http";
 import type autocannon from "autocannon";
 
 // --- Scenarios ---
@@ -89,17 +89,19 @@ export interface RawResponse {
   body: Buffer;
 }
 
-/** One request outside the load generator, with headers left exactly as the server sent them. */
-export function rawRequest(baseUrl: string, s: Scenario, timeoutMs = 5000): Promise<RawResponse> {
+function sendOn(agent: Agent, baseUrl: string, s: Scenario, timeoutMs: number): Promise<[RawResponse, boolean]> {
   return new Promise((resolve, reject) => {
     const req = httpRequest(
       `${baseUrl}${s.path}`,
-      { method: s.method, headers: s.headers, agent: false, timeout: timeoutMs },
+      { method: s.method, headers: s.headers, agent, timeout: timeoutMs },
       (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));
         res.on("end", () =>
-          resolve({ status: res.statusCode ?? 0, rawHeaders: res.rawHeaders, body: Buffer.concat(chunks) }),
+          resolve([
+            { status: res.statusCode ?? 0, rawHeaders: res.rawHeaders, body: Buffer.concat(chunks) },
+            req.reusedSocket,
+          ]),
         );
         res.on("error", reject);
       },
@@ -108,6 +110,38 @@ export function rawRequest(baseUrl: string, s: Scenario, timeoutMs = 5000): Prom
     req.on("error", reject);
     req.end(s.body);
   });
+}
+
+export interface ProbeResult {
+  responses: RawResponse[];
+  /** True when the second request was sent on the first request's connection. */
+  reusedConnection: boolean;
+}
+
+/**
+ * Two requests on one persistent connection, the way autocannon sends load:
+ * HTTP/1.1 with `Connection: keep-alive` and the scenario's method, path,
+ * headers and body. A `Connection: close` probe can take a different server
+ * path from the load traffic (framing, headers), so it cannot vouch for it.
+ */
+export async function probe(baseUrl: string, s: Scenario, timeoutMs = 5000): Promise<ProbeResult> {
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  try {
+    const [first] = await sendOn(agent, baseUrl, s, timeoutMs);
+    // Let the agent take the socket back before reusing it.
+    await new Promise((r) => setImmediate(r));
+    const [second, reused] = await sendOn(agent, baseUrl, s, timeoutMs);
+    return { responses: [first, second], reusedConnection: reused };
+  } finally {
+    agent.destroy();
+  }
+}
+
+/** Contract problems across both probe responses, plus a closed persistent connection. */
+export function checkProbe(s: Scenario, p: ProbeResult): string[] {
+  const problems = p.responses.flatMap((r, i) => checkResponse(s, r).map((x) => `probe request ${i + 1}: ${x}`));
+  if (!p.reusedConnection) problems.push("the server did not keep the connection open for a second request");
+  return problems;
 }
 
 /**
@@ -157,6 +191,10 @@ export function checkResponse(s: Scenario, res: RawResponse): string[] {
     problems.push(`content-length ${contentLength}, but the body is ${res.body.length} bytes`);
   }
 
+  // Closing after each response would make every load request pay for a new
+  // TCP connection, which the other fixtures do not.
+  if (one("connection")?.toLowerCase() === "close") problems.push("connection: close on a keep-alive request");
+
   for (const [name, value] of Object.entries(expected)) {
     if (one(name) !== value) problems.push(`header ${name}=${one(name) ?? "(missing)"}, expected ${value}`);
   }
@@ -164,42 +202,120 @@ export function checkResponse(s: Scenario, res: RawResponse): string[] {
   return problems;
 }
 
-// --- Load results ---
+// --- Load passes ---
 
-/** autocannon options for one pass. `expectBody` makes autocannon compare every response body. */
-export function loadOptions(baseUrl: string, s: Scenario, duration: number, connections: number): autocannon.Options {
+export type PassLength = { duration: number } | { amount: number };
+
+/**
+ * Options for a measured pass. `expectBody` makes autocannon compare every
+ * response body, which costs one string comparison per response. Headers are
+ * not inspected here, so the measured pass is as cheap for the client as it
+ * can be; the audited pass and the probes around it cover them.
+ */
+export function loadOptions(baseUrl: string, s: Scenario, length: PassLength, connections: number): autocannon.Options {
   const opts: autocannon.Options = {
     url: `${baseUrl}${s.path}`,
     connections,
-    duration,
     method: s.method,
     expectBody: s.expectedBody,
+    ...length,
   };
   if (s.body) opts.body = s.body;
   if (s.headers) opts.headers = s.headers;
   return opts;
 }
 
+export interface ResponseAudit {
+  checked: number;
+  failed: number;
+  /** Up to three distinct failure descriptions. */
+  samples: string[];
+}
+
+export function newAudit(): ResponseAudit {
+  return { checked: 0, failed: 0, samples: [] };
+}
+
+/**
+ * Options for an audited pass: the full response contract (status, body,
+ * headers, framing, persistent connection) is checked on every response, as
+ * received on the load connections themselves. That costs client CPU per
+ * response, so run.ts audits the warmup pass, whose numbers are discarded.
+ */
+export function auditedLoadOptions(
+  baseUrl: string,
+  s: Scenario,
+  length: PassLength,
+  connections: number,
+  audit: ResponseAudit,
+): autocannon.Options {
+  return {
+    url: `${baseUrl}${s.path}`,
+    connections,
+    ...length,
+    requests: [
+      {
+        method: s.method,
+        path: s.path,
+        headers: s.headers,
+        body: s.body,
+        onResponse: (status, body, _context, headers) => {
+          audit.checked++;
+          const rawHeaders: string[] = [];
+          for (const [name, value] of Object.entries(headers ?? {})) {
+            for (const v of [value].flat()) rawHeaders.push(name, String(v));
+          }
+          const problems = checkResponse(s, { status, rawHeaders, body: Buffer.from(body) });
+          if (problems.length > 0) {
+            audit.failed++;
+            const text = problems.join("; ");
+            if (audit.samples.length < 3 && !audit.samples.includes(text)) audit.samples.push(text);
+          }
+        },
+      },
+    ],
+  };
+}
+
 /** The subset of an autocannon result that decides whether a pass is valid. */
 export type LoadResult = Pick<
   autocannon.Result,
   "errors" | "timeouts" | "mismatches" | "resets" | "statusCodeStats" | "non2xx"
-> & { requests: Pick<autocannon.Result["requests"], "total"> };
+> & { requests: Pick<autocannon.Result["requests"], "total" | "sent"> };
+
+/**
+ * How many requests may legitimately be unanswered when a pass ends. A timed
+ * pass stops with one request outstanding per connection (pipelining is off);
+ * a fixed-count pass waits for every response.
+ */
+export function inFlightAllowance(opts: autocannon.Options): number {
+  if (opts.amount) return 0;
+  return (opts.connections ?? 10) * (opts.pipelining ?? 1);
+}
 
 /**
  * Every way a load pass can fail to be a clean measurement of the scenario.
- * Status and body are checked on every response, headers only by the probes
- * either side of the pass (autocannon cannot check them cheaply).
+ * Status and body are checked on every response. Requests that got no answer
+ * at all are counted separately from the ones still in flight at the end:
+ * autocannon quietly reconnects when a server closes a connection cleanly, so
+ * a dropped request shows up in no error counter.
  */
-export function checkLoadResult(s: Scenario, r: LoadResult): string[] {
+export function checkLoadResult(s: Scenario, r: LoadResult, allowance: number, audit?: ResponseAudit): string[] {
   const problems: string[] = [];
   const total = r.requests.total;
+  const sent = r.requests.sent;
 
   if (!(total > 0)) problems.push("zero requests completed");
   if (r.errors > 0) problems.push(`errors=${r.errors}`);
   if (r.timeouts > 0) problems.push(`timeouts=${r.timeouts}`);
   if (r.mismatches > 0) problems.push(`${r.mismatches} responses did not match the expected body`);
   if (r.resets > 0) problems.push(`resets=${r.resets}`);
+  if (!Number.isFinite(sent) || sent - total > allowance) {
+    problems.push(
+      `${sent - total - allowance} requests got no response (sent ${sent}, completed ${total}, ` +
+        `at most ${allowance} may be in flight when the pass ends)`,
+    );
+  }
 
   const codes = Object.entries(r.statusCodeStats ?? {}).filter(([, v]) => (v?.count ?? 0) > 0);
   const onlyExpected = codes.length === 1 && codes[0]?.[0] === String(s.expectedStatus);
@@ -207,6 +323,13 @@ export function checkLoadResult(s: Scenario, r: LoadResult): string[] {
     problems.push(
       `expected ${total} responses with HTTP ${s.expectedStatus}, got ${JSON.stringify(r.statusCodeStats)}`,
     );
+  }
+
+  if (audit) {
+    if (audit.checked !== total) problems.push(`audited ${audit.checked} of ${total} responses`);
+    if (audit.failed > 0) {
+      problems.push(`${audit.failed} responses broke the response contract: ${audit.samples.join(" | ")}`);
+    }
   }
 
   return problems;
@@ -262,44 +385,71 @@ export function selectFrameworks<T extends { id: string }>(argv: string[], all: 
 
 // --- Child process output ---
 
-/** Counts every byte a stream produced and retains only the last `limit` of them. */
+/**
+ * Counts every byte a stream produced and keeps a copy of at most the last
+ * `limit` bytes. The copy matters: a view into a large chunk would keep that
+ * chunk's whole backing allocation alive.
+ */
 export class OutputTail {
   total = 0;
-  private chunks: Buffer[] = [];
-  private kept = 0;
+  private tail: Buffer = Buffer.alloc(0);
 
-  constructor(private readonly limit = 8192) {}
+  constructor(readonly limit = 8192) {}
 
   push(chunk: Buffer): void {
     this.total += chunk.length;
-    const piece = chunk.length > this.limit ? chunk.subarray(chunk.length - this.limit) : chunk;
-    this.chunks.push(piece);
-    this.kept += piece.length;
-    while (this.kept - (this.chunks[0]?.length ?? 0) >= this.limit) {
-      this.kept -= (this.chunks.shift() as Buffer).length;
-    }
+    const keep = Math.min(this.limit, this.tail.length + chunk.length);
+    const fromChunk = Math.min(chunk.length, keep);
+    const fromTail = keep - fromChunk;
+    const next = Buffer.allocUnsafeSlow(keep);
+    this.tail.copy(next, 0, this.tail.length - fromTail);
+    chunk.copy(next, fromTail, chunk.length - fromChunk);
+    this.tail = next;
   }
 
-  /** Retained bytes, never more than `limit`, decoded as UTF-8. */
+  /** Number of bytes retained, never more than `limit`. */
+  get retained(): number {
+    return this.tail.length;
+  }
+
+  /** A copy of the retained bytes. */
+  bytes(): Buffer {
+    return Buffer.from(this.tail);
+  }
+
+  /**
+   * The retained bytes rendered for a message. Invalid UTF-8 (such as a
+   * character cut at the start of the tail) renders as U+FFFD, so the text can
+   * encode to more bytes than `retained`. The limit applies to the bytes.
+   */
   text(): string {
-    const buf = Buffer.concat(this.chunks);
-    return buf.subarray(Math.max(0, buf.length - this.limit)).toString("utf8");
+    return this.tail.toString("utf8");
   }
 }
 
 export interface ServerProcess {
+  /** The port the child reported it bound. */
+  port: number;
   /** Bytes written to stdout or stderr since the server reported ready. */
   outputSinceReady(): number;
   /** Bounded tails of both streams, for error messages. */
   describeOutput(): string;
   exited(): boolean;
+  /**
+   * SIGTERM (SIGKILL after 3s), then wait until the process has exited AND
+   * both pipes have closed, so every byte it wrote has been counted.
+   */
   kill(): Promise<void>;
 }
 
 export interface StartOptions {
   label: string;
-  /** Arguments to `node`. The child must print `ready <port>` on stdout once it is listening. */
+  /**
+   * Arguments to `node`. Once listening, the child must print `ready <port>`
+   * on stdout with the port its own server bound.
+   */
   args: string[];
+  /** The port the child was asked to bind, or 0 to let the OS choose. */
   port: number;
   /** Polled after the ready line, must answer 2xx. */
   readyPath: string;
@@ -309,12 +459,13 @@ export interface StartOptions {
 }
 
 /**
- * Spawn one fixture server and wait until it is the process answering `port`.
+ * Spawn one fixture server and wait until it is the process answering its port.
  *
- * Readiness needs both the child's own `ready <port>` line (printed after its
- * listen callback, so the port is bound by the child) and a successful HTTP
- * poll. Polling alone could be answered by an unrelated process that grabbed
- * the port between allocation and spawn.
+ * Readiness needs the child's own `ready <port>` line, printed with the port
+ * its listening socket actually has, then a successful HTTP poll, and the
+ * child must still be alive after that poll. With port 0 the OS assigns a port
+ * no other process holds. An HTTP poll on its own could be answered by
+ * whatever else is listening there.
  */
 export async function startServerProcess(opts: StartOptions): Promise<ServerProcess> {
   const timeoutMs = opts.timeoutMs ?? 30_000;
@@ -323,69 +474,92 @@ export async function startServerProcess(opts: StartOptions): Promise<ServerProc
   const child: ChildProcess = spawn(process.execPath, opts.args, { stdio: ["ignore", "pipe", "pipe"] });
 
   let exitInfo: string | null = null;
-  let readyLineSeen = false;
+  let readyPort: number | null = null;
+  let badReady: string | null = null;
   let outputAtReady = 0;
   let pending = "";
-  const readyLine = `ready ${opts.port}`;
 
   child.stdout?.on("data", (chunk: Buffer) => {
     stdout.push(chunk);
-    if (readyLineSeen) return;
+    if (readyPort !== null || badReady !== null) return;
     // Only the unterminated tail of a line is kept, and it is capped, so a
     // child that floods stdout without newlines cannot grow this buffer.
     const lines = (pending + chunk.toString("utf8")).split("\n");
     pending = (lines.pop() ?? "").slice(-256);
-    if (lines.some((l) => l.trim() === readyLine)) {
-      readyLineSeen = true;
-      outputAtReady = stdout.total + stderr.total;
+    for (const line of lines) {
+      const m = /^ready (\d+)$/.exec(line.trim());
+      if (!m) continue;
+      const port = Number(m[1]);
+      if (port > 0 && port < 65536 && (opts.port === 0 || port === opts.port)) {
+        readyPort = port;
+        outputAtReady = stdout.total + stderr.total;
+      } else {
+        badReady = `reported ready on port ${m[1]}, but was asked for ${opts.port || "any free port"}`;
+      }
+      break;
     }
   });
   child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
-  const exitPromise = new Promise<void>((resolve) => {
-    child.on("exit", (code, signal) => {
-      exitInfo = signal ? `signal ${signal}` : `code ${code}`;
+  // "close" fires after "exit" and after both pipes have ended, so every byte
+  // the child wrote has been through the handlers above.
+  const closed = new Promise<void>((resolve) => {
+    child.on("close", (code, signal) => {
+      exitInfo ??= signal ? `signal ${signal}` : `code ${code}`;
       resolve();
     });
+  });
+  child.on("exit", (code, signal) => {
+    exitInfo = signal ? `signal ${signal}` : `code ${code}`;
   });
 
   const describeOutput = () =>
     [
-      `stdout (${stdout.total} bytes, last ${Buffer.byteLength(stdout.text())} kept):\n${stdout.text()}`,
-      `stderr (${stderr.total} bytes, last ${Buffer.byteLength(stderr.text())} kept):\n${stderr.text()}`,
+      `stdout (${stdout.total} bytes, last ${stdout.retained} kept):\n${stdout.text()}`,
+      `stderr (${stderr.total} bytes, last ${stderr.retained} kept):\n${stderr.text()}`,
     ].join("\n");
 
   const kill = async (): Promise<void> => {
-    if (exitInfo !== null) return;
-    const force = setTimeout(() => child.kill("SIGKILL"), 3000);
-    child.kill("SIGTERM");
-    await exitPromise;
-    clearTimeout(force);
+    if (exitInfo === null) {
+      const force = setTimeout(() => child.kill("SIGKILL"), 3000);
+      child.kill("SIGTERM");
+      await closed;
+      clearTimeout(force);
+    } else {
+      await closed;
+    }
+  };
+
+  const fail = async (why: string): Promise<never> => {
+    await kill();
+    throw new Error(`${opts.label} server ${why}.\n${describeOutput()}`);
   };
 
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    if (exitInfo !== null) {
-      throw new Error(`${opts.label} server process exited (${exitInfo}) before becoming ready.\n${describeOutput()}`);
-    }
-    if (Date.now() > deadline) {
-      await kill();
-      throw new Error(`${opts.label} server did not become ready within ${timeoutMs}ms.\n${describeOutput()}`);
-    }
-    if (readyLineSeen) {
+    if (exitInfo !== null) await fail(`process exited (${exitInfo}) before becoming ready`);
+    if (badReady !== null) await fail(badReady);
+    if (Date.now() > deadline) await fail(`did not become ready within ${timeoutMs}ms`);
+    if (readyPort !== null) {
+      let ok = false;
       try {
-        const res = await fetch(`http://127.0.0.1:${opts.port}${opts.readyPath}`, {
-          signal: AbortSignal.timeout(500),
-        });
+        const res = await fetch(`http://127.0.0.1:${readyPort}${opts.readyPath}`, { signal: AbortSignal.timeout(500) });
         await res.arrayBuffer();
-        if (res.ok) break;
+        ok = res.ok;
       } catch {
         // not answering yet
+      }
+      if (ok) {
+        // Whoever answered, the child has to be alive to own the port.
+        await new Promise((r) => setTimeout(r, 50));
+        if (exitInfo !== null) await fail(`process exited (${exitInfo}) while its port was answering`);
+        break;
       }
     }
     await new Promise((r) => setTimeout(r, 50));
   }
 
   return {
+    port: readyPort ?? 0,
     outputSinceReady: () => stdout.total + stderr.total - outputAtReady,
     describeOutput,
     exited: () => exitInfo !== null,

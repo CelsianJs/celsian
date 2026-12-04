@@ -1,24 +1,30 @@
 // benchmarks/test/harness.test.ts - The benchmark harness must reject every result it cannot vouch for.
 //
-// Three layers:
+// Three layers (run.ts end to end is in run-cli.test.ts):
 //   1. Pure checks against hand-built responses and autocannon results.
 //   2. The four real fixture servers, each in its own child process exactly as
 //      run.ts starts them, held to the shared response contract.
-//   3. Broken servers that the previous harness reported as clean.
+//   3. Broken loopback servers that earlier versions of the harness passed.
+//
+// All load here is fixed-count or one second long. Nothing records timings.
 
-import { createServer, type Server } from "node:http";
-import { type AddressInfo, createServer as createNetServer } from "node:net";
+import { createServer, request as httpRequest, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import autocannon from "autocannon";
 import { frameworks } from "../frameworks.js";
 import {
+  auditedLoadOptions,
   checkLoadResult,
+  checkProbe,
   checkResponse,
+  inFlightAllowance,
   type LoadResult,
   loadOptions,
+  newAudit,
   OutputTail,
+  probe,
   type RawResponse,
-  rawRequest,
   readConfig,
   type Scenario,
   type ServerProcess,
@@ -57,8 +63,9 @@ function withHeader(s: Scenario, name: string, value: string | null): RawRespons
   const base = response(s);
   const raw: string[] = [];
   for (let i = 0; i < base.rawHeaders.length; i += 2) {
-    if ((base.rawHeaders[i] as string).toLowerCase() !== name)
+    if ((base.rawHeaders[i] as string).toLowerCase() !== name) {
       raw.push(base.rawHeaders[i] as string, base.rawHeaders[i + 1] as string);
+    }
   }
   if (value !== null) raw.push(name, value);
   return { ...base, rawHeaders: raw };
@@ -72,17 +79,30 @@ function loadResult(s: Scenario, overrides: Partial<LoadResult> = {}): LoadResul
     resets: 0,
     non2xx: s.expectedStatus === 200 ? 0 : 1000,
     statusCodeStats: { [s.expectedStatus]: { count: 1000 } } as LoadResult["statusCodeStats"],
-    requests: { total: 1000 },
+    requests: { total: 1000, sent: 1000 },
     ...overrides,
   };
 }
 
-async function freePort(): Promise<number> {
-  const srv = createNetServer();
-  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
-  const { port } = srv.address() as AddressInfo;
-  await new Promise<void>((r) => srv.close(() => r()));
-  return port;
+async function listen(handler: (req: import("node:http").IncomingMessage, res: ServerResponse) => void) {
+  const server = createServer(handler);
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return { server, baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+function close(server: Server | undefined): Promise<void> {
+  if (!server) return Promise.resolve();
+  server.closeAllConnections();
+  return new Promise<void>((r) => server.close(() => r()));
+}
+
+function sendJson(res: ServerResponse, body: string, extra: Record<string, string> = {}) {
+  res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body), ...extra });
+  res.end(body);
+}
+
+function fixed(opts: autocannon.Options): Promise<autocannon.Result> {
+  return autocannon(opts);
 }
 
 // --- 1. Pure checks ---
@@ -122,7 +142,7 @@ describe("checkResponse", () => {
     ]);
   });
 
-  it("rejects chunked, compressed, mislabelled or duplicated framing", () => {
+  it("rejects chunked, compressed, mislabelled, duplicated or connection-closing framing", () => {
     expect(checkResponse(json, withHeader(json, "content-length", null))).toEqual(["content-length missing"]);
     expect(checkResponse(json, withHeader(json, "content-length", "99"))).toEqual([
       "content-length 99, but the body is 27 bytes",
@@ -142,47 +162,90 @@ describe("checkResponse", () => {
     expect(checkResponse(json, response(json, {}, ["Content-Type", "application/json"]))).toEqual([
       "header content-type sent 2 times",
     ]);
+    expect(checkResponse(json, withHeader(json, "connection", "close"))).toEqual([
+      "connection: close on a keep-alive request",
+    ]);
+  });
+
+  it("requires a probe's second request to reuse the first one's connection", () => {
+    const good = { responses: [response(json), response(json)], reusedConnection: true };
+    expect(checkProbe(json, good)).toEqual([]);
+    expect(checkProbe(json, { ...good, reusedConnection: false })).toEqual([
+      "the server did not keep the connection open for a second request",
+    ]);
+    expect(checkProbe(json, { ...good, responses: [response(json), response(json, { status: 503 })] })).toEqual([
+      "probe request 2: status 503, expected 200",
+    ]);
   });
 });
 
 describe("checkLoadResult", () => {
   it("accepts a pass where every response had the expected status and body", () => {
-    for (const s of scenarios) expect(checkLoadResult(s, loadResult(s))).toEqual([]);
+    for (const s of scenarios) expect(checkLoadResult(s, loadResult(s), 0)).toEqual([]);
   });
 
   it("rejects body mismatches even when every status was right", () => {
-    // The previous harness checked status codes only, so this passed.
-    expect(checkLoadResult(json, loadResult(json, { mismatches: 3 }))).toEqual([
+    expect(checkLoadResult(json, loadResult(json, { mismatches: 3 }), 0)).toEqual([
       "3 responses did not match the expected body",
     ]);
   });
 
+  it("separates unanswered requests from the ones still in flight when a timed pass stops", () => {
+    // A timed pass with 10 connections stops with up to 10 requests outstanding.
+    const inFlight = { total: 1000, sent: 1010 };
+    expect(checkLoadResult(json, loadResult(json, { requests: inFlight }), 10)).toEqual([]);
+    expect(checkLoadResult(json, loadResult(json, { requests: { total: 1000, sent: 1011 } }), 10)).toEqual([
+      "1 requests got no response (sent 1011, completed 1000, at most 10 may be in flight when the pass ends)",
+    ]);
+    // A fixed-count pass waits for every response.
+    expect(checkLoadResult(json, loadResult(json, { requests: inFlight }), 0)).toEqual([
+      expect.stringMatching(/^10 requests got no response/),
+    ]);
+  });
+
   it("rejects transport failures and empty passes", () => {
-    expect(checkLoadResult(json, loadResult(json, { errors: 2, timeouts: 1, resets: 4 }))).toEqual([
+    expect(checkLoadResult(json, loadResult(json, { errors: 2, timeouts: 1, resets: 4 }), 0)).toEqual([
       "errors=2",
       "timeouts=1",
       "resets=4",
     ]);
-    expect(
-      checkLoadResult(
-        json,
-        loadResult(json, { requests: { total: 0 }, statusCodeStats: {} as LoadResult["statusCodeStats"] }),
-      ),
-    ).toEqual(["zero requests completed"]);
+    const empty = loadResult(json, {
+      requests: { total: 0, sent: 0 },
+      statusCodeStats: {} as LoadResult["statusCodeStats"],
+    });
+    expect(checkLoadResult(json, empty, 0)).toEqual(["zero requests completed"]);
   });
 
   it("rejects any status other than the expected one, in either direction", () => {
     const mixed = { 200: { count: 990 }, 500: { count: 10 } } as LoadResult["statusCodeStats"];
-    expect(checkLoadResult(json, loadResult(json, { statusCodeStats: mixed }))).toHaveLength(1);
+    expect(checkLoadResult(json, loadResult(json, { statusCodeStats: mixed }), 0)).toHaveLength(1);
     // The error scenario cannot pass by skipping its error path.
     const ok = { 200: { count: 1000 } } as LoadResult["statusCodeStats"];
-    expect(checkLoadResult(errorScenario, loadResult(errorScenario, { statusCodeStats: ok }))).toHaveLength(1);
+    expect(checkLoadResult(errorScenario, loadResult(errorScenario, { statusCodeStats: ok }), 0)).toHaveLength(1);
     const short = { 200: { count: 999 } } as LoadResult["statusCodeStats"];
-    expect(checkLoadResult(json, loadResult(json, { statusCodeStats: short }))).toHaveLength(1);
+    expect(checkLoadResult(json, loadResult(json, { statusCodeStats: short }), 0)).toHaveLength(1);
   });
 
-  it("asks autocannon to compare every response body", () => {
-    for (const s of scenarios) expect(loadOptions("http://x", s, 1, 1).expectBody).toBe(s.expectedBody);
+  it("rejects an audit that failed or did not see every response", () => {
+    const failed = { checked: 1000, failed: 2, samples: ["unexpected header etag: x"] };
+    expect(checkLoadResult(json, loadResult(json), 0, failed)).toEqual([
+      "2 responses broke the response contract: unexpected header etag: x",
+    ]);
+    expect(checkLoadResult(json, loadResult(json), 0, { checked: 900, failed: 0, samples: [] })).toEqual([
+      "audited 900 of 1000 responses",
+    ]);
+  });
+
+  it("builds a lean measured pass and an audited warmup pass", () => {
+    for (const s of scenarios) {
+      const measured = loadOptions("http://x", s, { duration: 1 }, 3);
+      expect(measured.expectBody).toBe(s.expectedBody);
+      expect(measured.requests).toBeUndefined();
+      expect(inFlightAllowance(measured)).toBe(3);
+      const audited = auditedLoadOptions("http://x", s, { amount: 50 }, 3, newAudit());
+      expect(audited.requests?.[0]?.onResponse).toBeTypeOf("function");
+      expect(inFlightAllowance(audited)).toBe(0);
+    }
   });
 });
 
@@ -208,14 +271,31 @@ describe("readConfig and selectFrameworks", () => {
 });
 
 describe("OutputTail", () => {
-  it("counts every byte but retains at most the limit", () => {
+  it("counts every byte and keeps an exact copy of at most the limit", () => {
     const tail = new OutputTail(16);
-    for (let i = 0; i < 100; i++) tail.push(Buffer.from(`line ${i}\n`));
-    tail.push(Buffer.alloc(10_000, "y"));
+    let expected = 0;
+    for (let i = 0; i < 100; i++) {
+      tail.push(Buffer.from(`line ${i}\n`));
+      expected += `line ${i}\n`.length;
+    }
+    const big = Buffer.alloc(1024 * 1024, "y");
+    tail.push(big);
     tail.push(Buffer.from("end"));
-    expect(tail.total).toBe(Array.from({ length: 100 }, (_, i) => `line ${i}\n`).join("").length + 10_003);
-    expect(Buffer.byteLength(tail.text())).toBeLessThanOrEqual(16);
-    expect(tail.text().endsWith("yyyend")).toBe(true);
+    expect(tail.total).toBe(expected + big.length + 3);
+    expect(tail.retained).toBe(16);
+    expect(tail.bytes().toString()).toBe("yyyyyyyyyyyyyend");
+    // Storage is a copy: the 1 MiB chunk's allocation is not kept alive.
+    const stored = (tail as unknown as { tail: Buffer }).tail;
+    expect(stored.buffer.byteLength).toBe(16);
+  });
+
+  it("counts retained bytes, not rendered characters, for invalid UTF-8", () => {
+    const tail = new OutputTail(4);
+    tail.push(Buffer.from("ab€", "utf8")); // € is 3 bytes, so the tail cuts it
+    tail.push(Buffer.from([0xe2, 0x82]));
+    expect(tail.retained).toBe(4);
+    expect(tail.bytes()).toEqual(Buffer.from([0x82, 0xac, 0xe2, 0x82]));
+    expect(tail.text()).toContain("�");
   });
 });
 
@@ -226,123 +306,213 @@ describe.each(frameworks.map((f) => [f.label, f.id] as const))("%s fixture", (la
   let baseUrl: string;
 
   beforeAll(async () => {
-    const port = await freePort();
-    baseUrl = `http://127.0.0.1:${port}`;
     server = await startServerProcess({
       label,
-      args: ["--import", "tsx", RUNNER, id, String(port)],
-      port,
+      args: ["--import", "tsx", RUNNER, id, "0"],
+      port: 0,
       readyPath: "/json",
     });
+    baseUrl = `http://127.0.0.1:${server.port}`;
   }, 30_000);
 
   afterAll(async () => {
     await server?.kill();
   });
 
-  it.each(scenarios.map((s) => [s.name, s] as const))("%s matches the shared contract", async (_name, s) => {
-    expect(checkResponse(s, await rawRequest(baseUrl, s))).toEqual([]);
-  });
+  it.each(scenarios.map((s) => [s.name, s] as const))(
+    "%s meets the contract on a keep-alive connection",
+    async (_n, s) => {
+      expect(checkProbe(s, await probe(baseUrl, s))).toEqual([]);
+    },
+  );
 
-  it("passes a short load run on every scenario and writes nothing while serving", async () => {
-    const before = server.outputSinceReady();
-    for (const s of scenarios) {
-      const { duration: _duration, ...opts } = loadOptions(baseUrl, s, 1, 4);
-      const result = await autocannon({ ...opts, amount: 200 });
-      expect(checkLoadResult(s, result), s.name).toEqual([]);
+  it("passes an audited and a measured fixed-count load on every scenario", async () => {
+    // Scenarios run side by side: autocannon finishes a fixed-count pass on its
+    // one-second tick, so running them in turn would cost seconds, not load.
+    const problems = await Promise.all(
+      scenarios.map(async (s) => {
+        const audit = newAudit();
+        const audited = auditedLoadOptions(baseUrl, s, { amount: 200 }, 4, audit);
+        const auditedProblems = checkLoadResult(s, await fixed(audited), 0, audit);
+        if (audit.checked !== 200) auditedProblems.push(`audited ${audit.checked} of 200`);
+        const lean = loadOptions(baseUrl, s, { amount: 200 }, 4);
+        return [s.name, auditedProblems, checkLoadResult(s, await fixed(lean), 0)];
+      }),
+    );
+    expect(problems).toEqual(scenarios.map((s) => [s.name, [], []]));
+  }, 30_000);
+
+  it("writes nothing from ready until its pipes close", async () => {
+    await server.kill();
+    expect(server.exited()).toBe(true);
+    expect(server.outputSinceReady(), server.describeOutput()).toBe(0);
+  }, 10_000);
+
+  it("refuses to report ready on a port another process holds", async () => {
+    const { server: squatter, baseUrl: taken } = await listen((_req, res) => sendJson(res, json.expectedBody));
+    const port = Number(new URL(taken).port);
+    try {
+      await expect(
+        startServerProcess({ label, args: ["--import", "tsx", RUNNER, id, String(port)], port, readyPath: "/json" }),
+      ).rejects.toThrow(/exited \(code 1\) before becoming ready[\s\S]*(EADDRINUSE|already in use)/);
+    } finally {
+      await close(squatter);
     }
-    expect(server.outputSinceReady() - before, server.describeOutput()).toBe(0);
-    expect(server.exited()).toBe(false);
   }, 30_000);
 });
 
-// --- 3. Broken servers the previous harness passed ---
+// --- 3. Broken servers earlier harness versions passed ---
 
 describe("false passes", () => {
   let foreign: Server | undefined;
 
   afterEach(async () => {
-    if (foreign) await new Promise<void>((r) => foreign?.close(() => r()));
+    await close(foreign);
     foreign = undefined;
   });
 
   it("catches a body that goes wrong under load while every status stays 200", async () => {
     let n = 0;
-    foreign = createServer((_req, res) => {
-      // Same length, same status, same headers: only the body changes.
-      const body = n++ % 2 === 0 ? json.expectedBody : '{"message":"Hello, World?"}';
-      res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });
-      res.end(body);
-    });
-    await new Promise<void>((r) => foreign?.listen(0, "127.0.0.1", r));
-    const baseUrl = `http://127.0.0.1:${(foreign.address() as AddressInfo).port}`;
+    const started = await listen((_req, res) =>
+      sendJson(res, n++ % 2 === 0 ? json.expectedBody : '{"message":"Hello, World?"}'),
+    );
+    foreign = started.server;
 
-    expect(checkResponse(json, await rawRequest(baseUrl, json))).toEqual([]);
-    const { duration: _duration, ...opts } = loadOptions(baseUrl, json, 1, 2);
-    const result = await autocannon({ ...opts, amount: 200 });
-
+    const result = await fixed(loadOptions(started.baseUrl, json, { amount: 200 }, 2));
     expect(result.statusCodeStats?.["200"]?.count).toBe(result.requests.total);
-    expect(checkLoadResult(json, result)).toEqual([expect.stringMatching(/responses did not match the expected body/)]);
+    expect(checkLoadResult(json, result, 0)).toEqual([
+      expect.stringMatching(/responses did not match the expected body/),
+    ]);
+  });
+
+  it("catches requests dropped by a clean connection close, which no autocannon error counter sees", async () => {
+    let n = 0;
+    const started = await listen((req, res) => {
+      if (n++ % 2 === 1) {
+        req.socket.end(); // graceful FIN, no response
+        return;
+      }
+      sendJson(res, json.expectedBody);
+    });
+    foreign = started.server;
+
+    const opts = loadOptions(started.baseUrl, json, { amount: 8 }, 1);
+    const result = await fixed(opts);
+    expect(result.errors + result.timeouts + result.resets + result.mismatches).toBe(0);
+    expect(result.requests.total).toBeLessThan(result.requests.sent);
+    expect(checkLoadResult(json, result, inFlightAllowance(opts))).toEqual([
+      expect.stringMatching(/^\d+ requests got no response \(sent 8, completed \d+/),
+    ]);
+  });
+
+  it("allows only the requests in flight when a clean timed pass stops", async () => {
+    const started = await listen((_req, res) => sendJson(res, json.expectedBody));
+    foreign = started.server;
+    const opts = loadOptions(started.baseUrl, json, { duration: 1 }, 4);
+    const result = await fixed(opts);
+    expect(result.requests.sent - result.requests.total).toBeLessThanOrEqual(4);
+    expect(checkLoadResult(json, result, inFlightAllowance(opts))).toEqual([]);
+  });
+
+  it("catches headers and framing that only appear on keep-alive load connections", async () => {
+    const started = await listen((req, res) => {
+      if (req.headers.connection === "close") return sendJson(res, json.expectedBody);
+      res.writeHead(200, { "content-type": "application/json", "x-extra-work": "1" }); // chunked
+      res.end(json.expectedBody);
+    });
+    foreign = started.server;
+
+    // The previous probe: one request with Connection: close. It looked clean.
+    const closeProbe = await new Promise<RawResponse>((resolve, reject) => {
+      httpRequest(`${started.baseUrl}/json`, { agent: false }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () =>
+          resolve({ status: res.statusCode ?? 0, rawHeaders: res.rawHeaders, body: Buffer.concat(chunks) }),
+        );
+      })
+        .on("error", reject)
+        .end();
+    });
+    // Its only fault is its own Connection: close. Headers and framing look clean.
+    expect(checkResponse(json, closeProbe)).toEqual(["connection: close on a keep-alive request"]);
+
+    const probeProblems = checkProbe(json, await probe(started.baseUrl, json));
+    expect(probeProblems).toContain("probe request 1: unexpected header x-extra-work: 1");
+    expect(probeProblems).toContain("probe request 1: content-length missing");
+
+    const audit = newAudit();
+    const audited = auditedLoadOptions(started.baseUrl, json, { amount: 20 }, 2, audit);
+    expect(checkLoadResult(json, await fixed(audited), 0, audit)).toEqual([
+      expect.stringMatching(/^20 responses broke the response contract: .*x-extra-work/),
+    ]);
   });
 
   it("does not accept a port answered by another process as the fixture being ready", async () => {
-    foreign = createServer((_req, res) => res.end("{}"));
-    await new Promise<void>((r) => foreign?.listen(0, "127.0.0.1", r));
-    const port = (foreign.address() as AddressInfo).port;
-
+    const started = await listen((_req, res) => res.end("{}"));
+    foreign = started.server;
+    const port = Number(new URL(started.baseUrl).port);
     await expect(
       startServerProcess({ label: "squat", args: [FAKE, "squat", String(port)], port, readyPath: "/json" }),
     ).rejects.toThrow(/exited \(code 1\) before becoming ready[\s\S]*EADDRINUSE/);
   });
 
+  it("rejects a ready line for a port the child was not asked to bind", async () => {
+    await expect(
+      startServerProcess({ label: "clean", args: [FAKE, "clean", "0"], port: 1, readyPath: "/json" }),
+    ).rejects.toThrow(/reported ready on port \d+, but was asked for 1/);
+  });
+
   it("does not treat a listening server as ready until it reports ready itself", async () => {
-    const port = await freePort();
     await expect(
       startServerProcess({
         label: "silent",
-        args: [FAKE, "silent", String(port)],
-        port,
+        args: [FAKE, "silent", "0"],
+        port: 0,
         readyPath: "/json",
         timeoutMs: 1500,
       }),
     ).rejects.toThrow(/did not become ready within 1500ms/);
   });
 
-  it("counts output a fixture writes while serving, which run.ts treats as unequal logging", async () => {
-    const port = await freePort();
-    const noisy = await startServerProcess({
-      label: "noisy",
-      args: [FAKE, "noisy", String(port)],
-      port,
-      readyPath: "/json",
-    });
+  it("counts output a fixture writes while serving", async () => {
+    const noisy = await startServerProcess({ label: "noisy", args: [FAKE, "noisy", "0"], port: 0, readyPath: "/json" });
     try {
-      const before = noisy.outputSinceReady();
-      await rawRequest(`http://127.0.0.1:${port}`, json);
-      await new Promise((r) => setTimeout(r, 100));
-      expect(noisy.outputSinceReady()).toBeGreaterThan(before);
-      expect(noisy.describeOutput()).toContain("[noisy] handled GET /json");
+      await probe(`http://127.0.0.1:${noisy.port}`, json);
     } finally {
       await noisy.kill();
     }
+    // The readiness poll and both probe requests each logged a line.
+    expect(noisy.outputSinceReady()).toBeGreaterThan(0);
+    expect(noisy.describeOutput()).toContain("[noisy] handled GET /json");
+  });
+
+  it("counts output a fixture buffers and only writes while shutting down", async () => {
+    const late = await startServerProcess({
+      label: "buffered",
+      args: [FAKE, "buffered", "0"],
+      port: 0,
+      readyPath: "/json",
+    });
+    await probe(`http://127.0.0.1:${late.port}`, json);
+    // Nothing has been written yet, so a check at this point sees silence.
+    expect(late.outputSinceReady()).toBe(0);
+    await late.kill();
+    expect(late.outputSinceReady()).toBeGreaterThan(0);
+    expect(late.describeOutput()).toContain("[buffered] handled GET /json");
   });
 
   it("keeps a bounded tail of a child that floods stderr", async () => {
-    const port = await freePort();
     const flood = await startServerProcess({
       label: "flood",
-      args: [FAKE, "flood", String(port)],
-      port,
+      args: [FAKE, "flood", "0"],
+      port: 0,
       readyPath: "/json",
       tailBytes: 1024,
     });
-    try {
-      await new Promise((r) => setTimeout(r, 100));
-      const text = flood.describeOutput();
-      expect(text).toContain("stderr (1048576 bytes, last 1024 kept)");
-      expect(text.length).toBeLessThan(4096);
-    } finally {
-      await flood.kill();
-    }
+    await flood.kill();
+    const text = flood.describeOutput();
+    expect(text).toContain("stderr (1048576 bytes, last 1024 kept)");
+    expect(text.length).toBeLessThan(4096);
   });
 });

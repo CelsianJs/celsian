@@ -1,7 +1,9 @@
 // benchmarks/server-fastify.ts - Fastify benchmark target
+import type { AddressInfo } from "node:net";
 import Fastify from "fastify";
+import type { StartedServer } from "./frameworks.js";
 
-export async function startFastifyServer(port: number): Promise<{ close: () => Promise<void> }> {
+export async function startFastifyServer(port: number): Promise<StartedServer> {
   const app = Fastify({ logger: false });
 
   // Scenario 1: JSON hello
@@ -50,6 +52,7 @@ export async function startFastifyServer(port: number): Promise<{ close: () => P
   await app.listen({ port, host: "127.0.0.1" });
 
   return {
+    port: (app.server.address() as AddressInfo).port,
     close: async () => {
       await app.close();
     },

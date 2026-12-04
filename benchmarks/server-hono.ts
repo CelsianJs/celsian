@@ -5,8 +5,9 @@
 
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
+import type { StartedServer } from "./frameworks.js";
 
-export async function startHonoServer(port: number): Promise<{ close: () => Promise<void> }> {
+export async function startHonoServer(port: number): Promise<StartedServer> {
   const app = new Hono();
 
   // Scenario 1: JSON hello
@@ -37,14 +38,16 @@ export async function startHonoServer(port: number): Promise<{ close: () => Prom
 
   app.onError((err, c) => c.json({ error: err.message }, 500));
 
-  return new Promise<{ close: () => Promise<void> }>((resolve) => {
-    const server = serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, () => {
+  return new Promise<StartedServer>((resolve, reject) => {
+    const server = serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, (info) => {
       resolve({
+        port: info.port,
         close: () =>
           new Promise<void>((res, rej) => {
             server.close((err) => (err ? rej(err) : res()));
           }),
       });
     });
+    server.once("error", reject);
   });
 }
