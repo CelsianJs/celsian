@@ -54,8 +54,7 @@ async function interactiveMode(): Promise<{ name: string; template: string; pm: 
 
   const template = await prompt("Template", "full");
 
-  const detected = detectPackageManager();
-  const pm = await prompt("Package manager", detected);
+  const pm = template === "bun" ? "bun" : await prompt("Package manager", detectPackageManager());
 
   return { name, template, pm };
 }

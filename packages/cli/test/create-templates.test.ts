@@ -8,8 +8,8 @@ import { CELSIAN_VERSION, templates } from "create-celsian";
 import { describe, expect, it } from "vitest";
 
 describe("celsian create, template registry", () => {
-  it("exposes all 4 templates (including full)", () => {
-    expect(Object.keys(templates).sort()).toEqual(["basic", "full", "rest-api", "rpc-api"]);
+  it("exposes all templates (including full)", () => {
+    expect(Object.keys(templates).sort()).toEqual(["basic", "bun", "full", "rest-api", "rpc-api"]);
   });
 
   it("no template pins a stale celsian version", () => {

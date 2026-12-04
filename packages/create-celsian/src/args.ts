@@ -5,7 +5,7 @@
 
 import { templates } from "./scaffold.js";
 
-export const USAGE_LINE = "create-celsian <project-name> [--template full|basic|rest-api|rpc-api] [--force]";
+export const USAGE_LINE = "create-celsian <project-name> [--template full|basic|rest-api|rpc-api|bun] [--force]";
 
 /** A user-facing argv problem: the caller prints it and exits non-zero. */
 export class ArgsError extends Error {

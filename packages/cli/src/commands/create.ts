@@ -1,11 +1,11 @@
 // @celsian/cli: celsian create command
 // Delegates to create-celsian's scaffolder so `celsian create` and
-// `npm create celsian` produce identical projects (all 4 templates).
+// `npm create celsian` produce identical projects (all templates).
 
 import { detectPackageManager, nextStepsLines, ScaffoldError, scaffold } from "create-celsian";
 import { logger } from "../utils/logger.js";
 
-export type Template = "full" | "basic" | "rest-api" | "rpc-api";
+export type Template = "full" | "basic" | "rest-api" | "rpc-api" | "bun";
 
 export interface CreateOptions {
   /** Scaffold into an existing non-empty directory. */

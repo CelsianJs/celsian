@@ -35,10 +35,11 @@ async function main(): Promise<void> {
       const name = args[1];
       if (!name || name.startsWith("-")) {
         console.log("");
-        console.log("  Usage: celsian create <name> [--template full|basic|rest-api|rpc-api] [--force]");
+        console.log("  Usage: celsian create <name> [--template full|basic|rest-api|rpc-api|bun] [--force]");
         console.log("");
         console.log("  Templates:");
         console.log("    full        Full-stack API with auth, CRUD, RPC, tasks, cron, OpenAPI, Docker (default)");
+        console.log("    bun         Bun HTTP server with a health route");
         console.log("    basic       Minimal API server");
         console.log("    rest-api    REST API with TypeBox schemas");
         console.log("    rpc-api     RPC-first with typed client");

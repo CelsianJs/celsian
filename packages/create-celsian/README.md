@@ -56,6 +56,7 @@ The target directory's basename becomes the package name in `package.json` and t
 | Template | What you get |
 |----------|--------------|
 | `full` | Auth (JWT), user CRUD, RPC, background tasks, cron, OpenAPI/Swagger, CSRF + CORS + rate limiting, Docker, tests |
+| `bun` | Bun-native server with a health route and Bun tests |
 | `basic` | One app file with a health route and a params route |
 | `rest-api` | REST CRUD with TypeBox request validation |
 | `rpc-api` | `@celsian/rpc` procedures under `/_rpc/*` with an exported `AppRouter` type |
