@@ -6,6 +6,6 @@ import { createCloudflareHandler } from "../packages/adapter-cloudflare/dist/ind
 import { createApp } from "../packages/core/dist/index.js";
 
 const app = createApp({ logger: false });
-app.get("/health", () => ({ ok: true, runtime: "workerd" }));
+app.get("/health", (req) => ({ ok: true, runtime: "workerd", runId: req.env.SMOKE_RUN }));
 
 export default createCloudflareHandler(app);

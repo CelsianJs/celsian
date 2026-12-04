@@ -1,81 +1,89 @@
-// workerd smoke test (INF-03): boots scripts/workerd-smoke-worker.mjs in the
-// real workerd runtime via `wrangler dev` (local mode) and asserts a 200 from
-// the app. This verifies @celsian/core + @celsian/adapter-cloudflare actually
-// run on Cloudflare's runtime, not just on Node.
-//
-// Usage: node scripts/workerd-smoke.mjs   (requires `pnpm build` first)
-import { spawn } from "node:child_process";
+// Run after pnpm build. Use the Wrangler installed with the Workers example.
+import { fork, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createRequire } from "node:module";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
-const PORT = Number(process.env.WORKERD_SMOKE_PORT ?? 8787);
-const URL_ = `http://127.0.0.1:${PORT}/health`;
-const BOOT_TIMEOUT_MS = 120_000;
+const worker = fileURLToPath(new URL("./workerd-smoke-worker.mjs", import.meta.url));
+const require = createRequire(new URL("../examples/cloudflare-worker/package.json", import.meta.url));
+const host = "127.0.0.1";
+const port = Number(process.env.WORKERD_SMOKE_PORT ?? 0);
+if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid WORKERD_SMOKE_PORT");
 
-// Pin the wrangler major so npx resolution is deterministic and cacheable.
-const child = spawn(
-  "npx",
-  [
-    "--yes",
-    "wrangler@4",
-    "dev",
-    "scripts/workerd-smoke-worker.mjs",
-    "--local",
-    "--port",
-    String(PORT),
-    "--ip",
-    "127.0.0.1",
-    "--compatibility-date",
-    "2025-05-01",
-  ],
-  {
-    stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, CI: "true", WRANGLER_SEND_METRICS: "false" },
-  },
-);
-
-let output = "";
-child.stdout.on("data", (d) => {
-  output += d;
-  process.stdout.write(d);
-});
-child.stderr.on("data", (d) => {
-  output += d;
-  process.stderr.write(d);
+const runId = randomUUID();
+const grouped = process.platform !== "win32";
+const child = fork(require.resolve("wrangler"), [
+  "dev", worker, "--local", "--ip", host, "--port", String(port), "--inspector-port", "0",
+  "--compatibility-date", "2025-05-01", "--var", `SMOKE_RUN:${runId}`,
+], {
+  detached: grouped,
+  stdio: ["ignore", "inherit", "inherit", "ipc"],
+  env: { ...process.env, CI: "true", WRANGLER_SEND_METRICS: "false", CLOUDFLARE_CF_FETCH_ENABLED: "false" },
 });
 
-let exited = false;
-child.on("exit", () => {
-  exited = true;
-});
+const stop = new AbortController();
+const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(120_000)]);
+const interrupt = () => stop.abort(new Error("Smoke interrupted"));
+process.once("SIGINT", interrupt);
+process.once("SIGTERM", interrupt);
+child.once("error", error => stop.abort(error));
+child.once("exit", (code, reason) => stop.abort(new Error(`Wrangler exited (${reason ?? code})`)));
 
-function fail(message) {
-  console.error(`\n[workerd-smoke] FAIL: ${message}`);
-  child.kill("SIGTERM");
-  process.exit(1);
-}
-
-const deadline = Date.now() + BOOT_TIMEOUT_MS;
-let response;
-while (Date.now() < deadline) {
-  if (exited) fail(`wrangler dev exited early.\n--- output ---\n${output}`);
-  try {
-    response = await fetch(URL_);
-    break;
-  } catch {
-    await sleep(1000);
+// The ready event comes over this child's IPC channel and includes its bound port.
+async function verify() {
+  while (true) {
+    const [raw] = await once(child, "message", { signal });
+    const message = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (message.event !== "DEV_SERVER_READY") continue;
+    if (message.ip !== host || !Number.isInteger(message.port) || message.port <= 0 ||
+        message.port > 65535 || (port && message.port !== port)) {
+      throw new Error("Wrangler bound an unexpected address");
+    }
+    const response = await fetch(`http://${host}:${message.port}/health`, { signal, redirect: "error" });
+    const body = await response.json();
+    if (response.status !== 200 || body.ok !== true || body.runtime !== "workerd" || body.runId !== runId) {
+      throw new Error("Unexpected worker health response or run ID");
+    }
+    signal.throwIfAborted();
+    return;
   }
 }
 
-if (!response) fail(`server did not start within ${BOOT_TIMEOUT_MS / 1000}s`);
-if (response.status !== 200) fail(`expected 200, got ${response.status}`);
-
-const body = await response.json();
-if (body.ok !== true || body.runtime !== "workerd") {
-  fail(`unexpected body: ${JSON.stringify(body)}`);
+async function cleanup() {
+  if (!child.pid) return;
+  if (!grouped) {
+    if (child.exitCode === null && child.signalCode === null) {
+      spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"]);
+    }
+    return;
+  }
+  // Allow Wrangler to reap its workers first. Its group can still exist after
+  // the CLI exits (including on startup errors), so also check for descendants.
+  child.kill("SIGTERM");
+  const deadline = Date.now() + 2000;
+  while (true) {
+    const force = Date.now() >= deadline;
+    try {
+      process.kill(-child.pid, force ? "SIGKILL" : 0);
+    } catch (error) {
+      if (error.code === "ESRCH") return;
+      throw error;
+    }
+    if (force) return;
+    await sleep(50);
+  }
 }
 
-console.log(`\n[workerd-smoke] PASS: ${response.status} ${JSON.stringify(body)}`);
-child.kill("SIGTERM");
-// Give wrangler a moment to shut down workerd, then force-exit.
-await sleep(2000);
-process.exit(0);
+try {
+  await verify();
+} catch (error) {
+  console.error("[workerd-smoke] FAIL:", signal.reason?.message ?? error.message);
+  process.exitCode = 1;
+} finally {
+  await cleanup();
+  process.off("SIGINT", interrupt);
+  process.off("SIGTERM", interrupt);
+}
+if (!process.exitCode) console.log("[workerd-smoke] PASS: launched worker returned its run ID and healthy status");
