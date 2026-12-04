@@ -27,7 +27,8 @@ app.get('/health', () => ({ status: 'ok' }));
 
 if (import.meta.main) {
   await app.ready();
-  Bun.serve(createBunServeOptions(app, { hostname: Bun.env.HOST ?? '127.0.0.1' }));
+  const server = Bun.serve(createBunServeOptions(app, { hostname: Bun.env.HOST ?? '127.0.0.1' }));
+  console.log('Listening on ' + server.url.href);
 }
 `,
   "test/app.test.js": `import { expect, test } from 'bun:test';
