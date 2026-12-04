@@ -117,7 +117,8 @@ jobs:
         # this Node (10.8 on Node 20, 10.9 on Node 22), which is what someone
         # running `npm create celsian@latest` gets. verify:publish only ever used
         # npm 11, so it never saw npm 10 crash on every template's dependency
-        # graph. Needs `pnpm build` (create-celsian dist) and the npm registry.
+        # graph. Use packed builds from this checkout for framework packages and
+        # the public registry for third-party dependencies.
         run: node scripts/smoke-scaffold-npm-install.mjs
 
       # Exercise the same packed consumer gate before merge, rather than first
