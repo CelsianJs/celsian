@@ -54,7 +54,7 @@ Scaffolds a project into the named directory using the same generator as [`creat
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--template`, `-t <id>` | `full` | `full`, `basic`, `rest-api`, or `rpc-api` |
+| `--template`, `-t <id>` | `full` | `full`, `basic`, `rest-api`, `rpc-api`, or `bun` |
 | `--force` | off | Allow scaffolding into a non-empty directory, overwriting files supplied by the template |
 
 ```bash

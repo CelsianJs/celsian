@@ -256,6 +256,8 @@ jobs:
         # still returns what users pass to Bun.serve. Runs in well under a
         # second and exits non-zero on failure. Needs `pnpm build` first.
         run: bun run packages/adapter-bun/bun-smoke.ts
+      - name: Boot the generated Bun starter from locally packed packages
+        run: bash scripts/smoke-bun-starter.sh
 
   # Deno smoke test: verifies the Deno adapter type-checks under Deno
   test-deno:

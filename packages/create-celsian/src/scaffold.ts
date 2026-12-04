@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { basicTemplate } from "./templates/basic.js";
+import { bunTemplate } from "./templates/bun.js";
 import { fullTemplate } from "./templates/full.js";
 import { restApiTemplate } from "./templates/rest-api.js";
 import { rpcApiTemplate } from "./templates/rpc-api.js";
@@ -20,6 +21,7 @@ export { CELSIAN_VERSION } from "./versions.js";
 export const templates: Record<string, Record<string, string>> = {
   full: fullTemplate,
   basic: basicTemplate,
+  bun: bunTemplate,
   "rest-api": restApiTemplate,
   "rpc-api": rpcApiTemplate,
 };
@@ -27,6 +29,7 @@ export const templates: Record<string, Record<string, string>> = {
 export const templateDescriptions: Record<string, string> = {
   full: "Full-stack API with auth, CRUD, RPC, tasks, cron, OpenAPI, Docker",
   basic: "Minimal API server",
+  bun: "Bun HTTP server with a health route",
   "rest-api": "REST API with TypeBox schemas",
   "rpc-api": "RPC-first with typed client",
 };
@@ -162,6 +165,7 @@ export function detectPackageManager(): string {
  * can be absolute (from scaffold()) or relative to the current directory.
  */
 export function nextStepsLines(dir: string, template: string, pm: string): string[] {
+  if (template === "bun") pm = "bun";
   const install = pm === "npm" ? "npm install" : `${pm} install`;
   const dev = pm === "npm" ? "npm run dev" : `${pm} run dev`;
 

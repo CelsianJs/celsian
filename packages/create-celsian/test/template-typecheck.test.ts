@@ -34,7 +34,8 @@ const TSC = join(REPO_ROOT, "node_modules/.bin/tsc");
 // Compiling four real projects takes appreciably longer than a unit test.
 const TIMEOUT_MS = 180_000;
 
-const TEMPLATE_NAMES = Object.keys(templates);
+// The JavaScript Bun starter runs in the native Bun CI job.
+const TEMPLATE_NAMES = Object.keys(templates).filter((name) => name !== "bun");
 
 let workRoot: string;
 let originalCwd: string;
