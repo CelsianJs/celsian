@@ -60,10 +60,12 @@ beforeAll(async () => {
       reject(new Error(`Generated app exited (${code}): ${output}`));
     });
   });
-  const login = await fetch(`${base}/auth/token`);
+  // The synchronous production checks can block socket close events past the
+  // server's idle timeout. Keep the setup connections out of fetch's pool.
+  const login = await fetch(`${base}/auth/token`, { headers: { connection: "close" } });
   expect(login.status).toBe(200);
   token = (await json<{ token: string }>(login)).token;
-  const users = await fetch(`${base}/users`);
+  const users = await fetch(`${base}/users`, { headers: { connection: "close" } });
   const setCookie = users.headers.getSetCookie().find((value) => value.startsWith("_csrf="));
   if (!setCookie) throw new Error("GET /users did not issue the documented CSRF cookie");
   cookie = setCookie.split(";")[0];
