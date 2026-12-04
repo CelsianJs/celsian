@@ -286,9 +286,12 @@ export type LoadResult = Pick<
 > & { requests: Pick<autocannon.Result["requests"], "total" | "sent"> };
 
 /**
- * The largest gap between requests sent and responses received that a clean
- * pass can show. This assumes autocannon's defaults as run.ts uses them: no
- * pipelining, no rate limit and no per-connection request cap. A timed pass
+ * The largest gap between autocannon's `requests.sent` and `requests.total`
+ * that a clean pass can show. Both are client-side counters: requests the
+ * client wrote, and responses the client finished parsing. "Outstanding"
+ * below means not yet completed by the client; the server may already have
+ * sent the response. This assumes autocannon's defaults as run.ts uses them:
+ * no pipelining, no rate limit and no per-connection request cap. A timed pass
  * then stops with exactly one request outstanding on each connection, and a
  * fixed-count pass waits for every response.
  */
@@ -303,8 +306,8 @@ export function inFlightAllowance(opts: autocannon.Options): number {
  *
  * autocannon reconnects quietly when a server closes a connection cleanly, so
  * a request dropped that way shows up in no error counter. The only trace is
- * the gap between requests sent and responses received. This check bounds that
- * gap by `allowance`. It does not track each request: under the settings
+ * the gap between the client's sent and completed counters. This check bounds
+ * that gap by `allowance`. It does not track each request: under the settings
  * `inFlightAllowance` assumes, any gap beyond the allowance means requests
  * got no response, but other autocannon options (such as a per-connection
  * request cap) could let a drop hide inside the allowance.
@@ -436,9 +439,33 @@ export class OutputTail {
   }
 }
 
+/** What a fixture reports about itself before its ready line (`fixture {json}`). */
+export interface FixtureInfo {
+  framework: string;
+  /** `process.env.NODE_ENV` inside the fixture, null when unset. */
+  nodeEnv: string | null;
+  node: string;
+  /** Package name to the version the fixture process resolved. */
+  packages: Record<string, string>;
+}
+
+export function parseFixtureInfo(json: string): FixtureInfo | null {
+  try {
+    const v = JSON.parse(json) as Partial<FixtureInfo>;
+    if (typeof v.framework !== "string" || typeof v.node !== "string") return null;
+    if (v.nodeEnv !== null && typeof v.nodeEnv !== "string") return null;
+    if (typeof v.packages !== "object" || v.packages === null) return null;
+    return v as FixtureInfo;
+  } catch {
+    return null;
+  }
+}
+
 export interface ServerProcess {
   /** The port the child reported it bound. */
   port: number;
+  /** The `fixture {json}` line the child printed before ready, if any. */
+  info: FixtureInfo | null;
   /** Bytes written to stdout or stderr after the ready line, including the readiness poll. */
   outputSinceReady(): number;
   /** Bounded tails of both streams, for error messages. */
@@ -485,8 +512,15 @@ export async function startServerProcess(opts: StartOptions): Promise<ServerProc
   let exitInfo: string | null = null;
   let readyPort: number | null = null;
   let badReady: string | null = null;
-  // Byte offsets in each stream at the moment the ready line ended. Every byte
-  // after them, on either stream, counts as output.
+  let info: FixtureInfo | null = null;
+  // Output baselines. stdout's is exact: the byte after the ready line's
+  // newline. stderr's is the count the parent had READ when it read the ready
+  // line. The two are separate pipes, so that is not a globally ordered point
+  // in the child's writes: stderr written just before the ready line can be
+  // read after it (counted, so a false failure at worst), and stderr written
+  // just after it can be read first (not counted). Anything the child writes
+  // once the parent has acted on the ready line (readiness poll, scenarios,
+  // shutdown) is always counted.
   let stdoutAtReady = 0;
   let stderrAtReady = 0;
   let pending: Buffer = Buffer.alloc(0);
@@ -500,6 +534,8 @@ export async function startServerProcess(opts: StartOptions): Promise<ServerProc
       const line = Buffer.concat([pending, chunk.subarray(lineStart, nl)]).toString("utf8");
       pending = Buffer.alloc(0);
       lineStart = nl + 1;
+      const fixture = /^fixture (\{.*\})$/.exec(line.trim());
+      if (fixture) info = parseFixtureInfo(fixture[1] as string) ?? info;
       const m = /^ready (\d+)$/.exec(line.trim());
       if (!m) continue;
       const port = Number(m[1]);
@@ -580,6 +616,7 @@ export async function startServerProcess(opts: StartOptions): Promise<ServerProc
 
   return {
     port: readyPort ?? 0,
+    info,
     outputSinceReady: () => stdout.total - stdoutAtReady + (stderr.total - stderrAtReady),
     describeOutput,
     exited: () => exitInfo !== null,

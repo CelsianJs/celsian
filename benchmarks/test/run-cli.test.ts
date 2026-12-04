@@ -42,6 +42,20 @@ describe.concurrent("run.ts", () => {
     expect(code, stderr).toBe(0);
     expect(stdout).toContain("COMPARATIVE BENCHMARK RESULTS");
     expect(stdout).toContain("All passes were clean");
+    // Every repetition of every scenario, after validity is established.
+    expect(stdout).toContain("### Per-repetition results");
+    expect(stdout.match(/^\| CelsianJS {2}\| +1 \| +1 \| +[\d,]+ \|/gm)).toHaveLength(5);
+    expect(stdout).toContain("### Fixture environment");
+    expect(stdout).toContain(
+      `NODE_ENV=${process.env.NODE_ENV ?? "(unset)"}, Node ${process.version}, fake-server 0.0.0`,
+    );
+  }, 60_000);
+
+  it("rejects a fixture that does not report its environment", async () => {
+    const { code, stdout, stderr } = await runCli("no-info");
+    expect(code).toBe(1);
+    expect(stderr).toContain("the fixture did not report its environment");
+    expect(stdout).not.toMatch(/^\|/m);
   }, 60_000);
 
   it.each([
@@ -59,6 +73,9 @@ describe.concurrent("run.ts", () => {
       expect(stdout).not.toContain("VERDICT");
       expect(stdout).not.toContain("All passes were clean");
       expect(stdout).not.toMatch(/\d req\/s/);
+      // No result table of any kind, including per-repetition rows.
+      expect(stdout).not.toMatch(/^\|/m);
+      expect(stdout).not.toContain("Per-repetition");
     },
     60_000,
   );

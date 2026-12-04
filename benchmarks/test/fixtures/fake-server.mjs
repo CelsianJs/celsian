@@ -13,6 +13,7 @@
 //   poll-noise   writes to stderr on its first request only (the readiness poll)
 //   silent    listens and serves, but never prints the ready line
 //   squat     tries to listen on a port someone else holds, so it crashes
+//   no-info   like clean, but never reports its environment (the fixture line)
 
 import { createServer } from "node:http";
 
@@ -55,6 +56,10 @@ const server = createServer((req, res) => {
 if (mode === "flood") process.stderr.write("x".repeat(1024 * 1024));
 
 server.listen(port, "127.0.0.1", () => {
+  if (mode !== "no-info") {
+    const info = { framework: process.argv[2], nodeEnv: process.env.NODE_ENV ?? null, node: process.version };
+    console.log(`fixture ${JSON.stringify({ ...info, packages: { "fake-server": "0.0.0" } })}`);
+  }
   if (mode === "after-ready") process.stdout.write(`ready ${server.address().port}\nAFTER_READY_SENTINEL\n`);
   else if (mode !== "silent") console.log(`ready ${server.address().port}`);
 });

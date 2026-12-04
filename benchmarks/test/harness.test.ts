@@ -8,6 +8,7 @@
 //
 // All load here is fixed-count or one second long. Nothing records timings.
 
+import { readFileSync } from "node:fs";
 import { createServer, request as httpRequest, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -23,6 +24,7 @@ import {
   loadOptions,
   newAudit,
   OutputTail,
+  parseFixtureInfo,
   probe,
   type RawResponse,
   readConfig,
@@ -301,6 +303,26 @@ describe("OutputTail", () => {
 
 // --- 2. Real fixtures ---
 
+/** The version on disk for a package the fixtures load. */
+function installedVersion(name: string): string {
+  const path =
+    name === "@celsian/core"
+      ? new URL("../../packages/core/package.json", import.meta.url)
+      : new URL(`../node_modules/${name}/package.json`, import.meta.url);
+  return (JSON.parse(readFileSync(path, "utf8")) as { version: string }).version;
+}
+
+describe("parseFixtureInfo", () => {
+  it("accepts a complete report and rejects malformed ones", () => {
+    const ok = { framework: "x", nodeEnv: null, node: "v26.0.0", packages: { x: "1.0.0" } };
+    expect(parseFixtureInfo(JSON.stringify(ok))).toEqual(ok);
+    expect(parseFixtureInfo(JSON.stringify({ ...ok, nodeEnv: "production" }))?.nodeEnv).toBe("production");
+    expect(parseFixtureInfo("{")).toBeNull();
+    expect(parseFixtureInfo(JSON.stringify({ ...ok, packages: null }))).toBeNull();
+    expect(parseFixtureInfo(JSON.stringify({ ...ok, nodeEnv: 3 }))).toBeNull();
+  });
+});
+
 describe.each(frameworks.map((f) => [f.label, f.id] as const))("%s fixture", (label, id) => {
   let server: ServerProcess;
   let baseUrl: string;
@@ -317,6 +339,16 @@ describe.each(frameworks.map((f) => [f.label, f.id] as const))("%s fixture", (la
 
   afterAll(async () => {
     await server?.kill();
+  });
+
+  it("reports its effective NODE_ENV, Node version and package versions", () => {
+    const def = frameworks.find((f) => f.id === id);
+    expect(server.info).toEqual({
+      framework: id,
+      nodeEnv: process.env.NODE_ENV ?? null,
+      node: process.version,
+      packages: Object.fromEntries((def?.packages ?? []).map((p) => [p, installedVersion(p)])),
+    });
   });
 
   it.each(scenarios.map((s) => [s.name, s] as const))(

@@ -7,7 +7,30 @@
 // does not share a V8 heap, JIT state or an event loop with the load generator
 // or with any other framework.
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { getFramework } from "./frameworks.js";
+
+/** The version of `name` this process actually loads: resolve it, then walk up to its package.json. */
+function packageVersion(name: string): string {
+  try {
+    let dir = dirname(fileURLToPath(import.meta.resolve(name)));
+    for (;;) {
+      try {
+        const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name?: string; version?: string };
+        if (pkg.name === name) return pkg.version ?? "unknown";
+      } catch {
+        // no package.json at this level
+      }
+      const up = dirname(dir);
+      if (up === dir) return "unknown";
+      dir = up;
+    }
+  } catch {
+    return "unknown";
+  }
+}
 
 const id = process.argv[2];
 const port = Number(process.argv[3]);
@@ -41,6 +64,16 @@ const shutdown = () => {
 
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
+
+// The environment this fixture really runs under, for the report. Printed
+// before the ready line, so it is not counted as output under load.
+const info = {
+  framework: fw.id,
+  nodeEnv: process.env.NODE_ENV ?? null,
+  node: process.version,
+  packages: Object.fromEntries(fw.packages.map((p) => [p, packageVersion(p)])),
+};
+console.log(`fixture ${JSON.stringify(info)}`);
 
 // Tell the parent which port this process's own socket is bound to. The parent
 // requires this line, then polls the port and checks this process is alive.
