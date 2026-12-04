@@ -454,11 +454,62 @@ export function parseFixtureInfo(json: string): FixtureInfo | null {
     const v = JSON.parse(json) as Partial<FixtureInfo>;
     if (typeof v.framework !== "string" || typeof v.node !== "string") return null;
     if (v.nodeEnv !== null && typeof v.nodeEnv !== "string") return null;
-    if (typeof v.packages !== "object" || v.packages === null) return null;
+    if (typeof v.packages !== "object" || v.packages === null || Array.isArray(v.packages)) return null;
     return v as FixtureInfo;
   } catch {
     return null;
   }
+}
+
+/** `NODE_ENV` for display. Unset is shown as (unset), any set value is quoted, so the two never look alike. */
+export function formatNodeEnv(nodeEnv: string | null): string {
+  return nodeEnv === null ? "(unset)" : JSON.stringify(nodeEnv);
+}
+
+/**
+ * Problems with one fixture start's self-report: missing, the wrong framework,
+ * or package versions that are not exactly the expected packages, each with a
+ * resolved, non-empty version.
+ */
+export function checkFixtureInfo(info: FixtureInfo | null, expected: { id: string; packages: string[] }): string[] {
+  if (!info) return ["the fixture did not report its environment"];
+  const problems: string[] = [];
+  if (info.framework !== expected.id) {
+    problems.push(`reported framework ${JSON.stringify(info.framework)}, expected ${JSON.stringify(expected.id)}`);
+  }
+  if (!/^v\d+\.\d+\.\d+/.test(info.node)) problems.push(`reported Node version ${JSON.stringify(info.node)}`);
+  const reported = Object.keys(info.packages).sort();
+  const wanted = [...expected.packages].sort();
+  if (JSON.stringify(reported) !== JSON.stringify(wanted)) {
+    problems.push(`reported packages ${JSON.stringify(reported)}, expected ${JSON.stringify(wanted)}`);
+  }
+  for (const name of wanted) {
+    const v: unknown = info.packages[name];
+    if (typeof v !== "string" || v === "" || v === "unknown") {
+      problems.push(`package ${name} version ${JSON.stringify(v)} is missing or unresolved`);
+    }
+  }
+  return problems;
+}
+
+/** How a later start of the same fixture differs from its first report. */
+export function diffFixtureInfo(first: FixtureInfo, later: FixtureInfo): string[] {
+  const problems: string[] = [];
+  if (later.nodeEnv !== first.nodeEnv) {
+    problems.push(`NODE_ENV ${formatNodeEnv(later.nodeEnv)}, was ${formatNodeEnv(first.nodeEnv)}`);
+  }
+  if (later.node !== first.node) problems.push(`Node ${later.node}, was ${first.node}`);
+  for (const name of new Set([...Object.keys(first.packages), ...Object.keys(later.packages)])) {
+    if (later.packages[name] !== first.packages[name]) {
+      problems.push(`${name} ${String(later.packages[name])}, was ${String(first.packages[name])}`);
+    }
+  }
+  return problems;
+}
+
+/** Distinct raw NODE_ENV values. Unset (null) is distinct from every string, including "(unset)". */
+export function distinctNodeEnvs(infos: Iterable<FixtureInfo>): (string | null)[] {
+  return [...new Set([...infos].map((i) => i.nodeEnv))];
 }
 
 export interface ServerProcess {

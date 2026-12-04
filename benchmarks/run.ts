@@ -45,9 +45,13 @@ import autocannon from "autocannon";
 import { frameworks as allFrameworks, type FrameworkDef } from "./frameworks.js";
 import {
   auditedLoadOptions,
+  checkFixtureInfo,
   checkLoadResult,
   checkProbe,
+  diffFixtureInfo,
+  distinctNodeEnvs,
   type FixtureInfo,
+  formatNodeEnv,
   type HarnessConfig,
   inFlightAllowance,
   loadOptions,
@@ -328,7 +332,7 @@ function printFixtures(selected: FrameworkDef[], infos: Map<string, FixtureInfo>
     const pkgs = Object.entries(info.packages)
       .map(([name, v]) => `${name} ${v}`)
       .join(", ");
-    console.log(`  ${pad(fw.label, 10)} NODE_ENV=${info.nodeEnv ?? "(unset)"}, Node ${info.node}, ${pkgs}`);
+    console.log(`  ${pad(fw.label, 10)} NODE_ENV=${formatNodeEnv(info.nodeEnv)}, Node ${info.node}, ${pkgs}`);
   }
   console.log("");
 }
@@ -464,17 +468,24 @@ async function main(): Promise<void> {
 
     for (const [index, fw] of order.entries()) {
       const child = await startFixture(fw);
-      if (!child.info) {
-        record(fw, "(fixture start)", rep, "environment", ["the fixture did not report its environment"]);
-      } else if (!infos.has(fw.id)) {
-        infos.set(fw.id, child.info);
-        const pkgs = Object.entries(child.info.packages)
-          .map(([name, v]) => `${name} ${v}`)
-          .join(", ");
-        console.log(
-          `  ${pad(fw.label, 10)} NODE_ENV=${child.info.nodeEnv ?? "(unset)"}, Node ${child.info.node}, ${pkgs}`,
-        );
+      // Every start is checked: each repetition runs a fresh process, and its
+      // report must be well formed and match the framework's first report.
+      const envProblems = checkFixtureInfo(child.info, fw);
+      if (child.info && envProblems.length === 0) {
+        const first = infos.get(fw.id);
+        if (first) {
+          envProblems.push(...diffFixtureInfo(first, child.info).map((d) => `changed since its first start: ${d}`));
+        } else {
+          infos.set(fw.id, child.info);
+          const pkgs = Object.entries(child.info.packages)
+            .map(([name, v]) => `${name} ${v}`)
+            .join(", ");
+          console.log(
+            `  ${pad(fw.label, 10)} NODE_ENV=${formatNodeEnv(child.info.nodeEnv)}, Node ${child.info.node}, ${pkgs}`,
+          );
+        }
       }
+      record(fw, "(fixture start)", rep, "environment", envProblems);
       let scenarioOutput = 0;
       try {
         for (const s of scenarios) {
@@ -509,13 +520,13 @@ async function main(): Promise<void> {
   const loadEnd = os.loadavg();
 
   // A NODE_ENV difference changes what the frameworks do per request.
-  const envs = new Set([...infos.values()].map((i) => i.nodeEnv ?? "(unset)"));
-  if (envs.size > 1) {
+  const envs = distinctNodeEnvs(infos.values());
+  if (envs.length > 1) {
     violations.push({
       framework: "(all)",
       scenario: "(fixture start)",
       rep: 0,
-      detail: `environment: fixtures ran with different NODE_ENV values: ${[...envs].join(", ")}`,
+      detail: `environment: fixtures ran with different NODE_ENV values: ${envs.map(formatNodeEnv).join(", ")}`,
     });
   }
 

@@ -115,7 +115,11 @@ when they can be defended.
   with the framework's position in that repetition's shuffled order. Each fixture process reports
   its effective `NODE_ENV`, Node version and the versions of the framework packages it actually
   resolved. A fixture that does not report this, or fixtures that disagree on `NODE_ENV`, make
-  the run invalid. Runs before 2026-12-04 did not print per-repetition values.
+  the run invalid. Every start is checked: the report must name the right framework and exactly
+  its expected packages, each with a resolved version, and must match that framework's first
+  report. The July 2026 harness printed each repetition's rounded req/s as it ran, without
+  latencies. The 2026-12-04 harness (#142) printed no per-repetition values, so the per-repetition
+  values of the 2026-12-04 run on `518b252` are unavailable.
 - **Invalid settings fail.** Non-integer or out-of-range `BENCH_*` values and unknown
   `--frameworks` ids exit with an error. Previously `BENCH_REPS=0` ran nothing and reported a clean
   run.

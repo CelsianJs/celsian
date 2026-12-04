@@ -5,12 +5,18 @@
 // The numbers are never looked at.
 
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const RUN = fileURLToPath(new URL("../run.ts", import.meta.url));
 const FAKE = fileURLToPath(new URL("./fixtures/fake-server.mjs", import.meta.url));
 
-function runCli(mode: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runCli(
+  mode: string,
+  extraEnv: Record<string, string> = {},
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ["--import", "tsx", RUN, "--frameworks", "celsian"], {
       env: {
@@ -21,6 +27,7 @@ function runCli(mode: string): Promise<{ code: number | null; stdout: string; st
         BENCH_DURATION: "1",
         BENCH_WARMUP: "0",
         BENCH_CONNECTIONS: "2",
+        ...extraEnv,
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -46,17 +53,41 @@ describe.concurrent("run.ts", () => {
     expect(stdout).toContain("### Per-repetition results");
     expect(stdout.match(/^\| CelsianJS {2}\| +1 \| +1 \| +[\d,]+ \|/gm)).toHaveLength(5);
     expect(stdout).toContain("### Fixture environment");
-    expect(stdout).toContain(
-      `NODE_ENV=${process.env.NODE_ENV ?? "(unset)"}, Node ${process.version}, fake-server 0.0.0`,
-    );
+    const env = process.env.NODE_ENV === undefined ? "(unset)" : JSON.stringify(process.env.NODE_ENV);
+    expect(stdout).toContain(`NODE_ENV=${env}, Node ${process.version}, @celsian/core 0.0.0-fake`);
   }, 60_000);
 
-  it("rejects a fixture that does not report its environment", async () => {
-    const { code, stdout, stderr } = await runCli("no-info");
-    expect(code).toBe(1);
-    expect(stderr).toContain("the fixture did not report its environment");
-    expect(stdout).not.toMatch(/^\|/m);
-  }, 60_000);
+  it.each([
+    ["no report", "no-info", "the fixture did not report its environment"],
+    ["the wrong framework", "wrong-identity", 'reported framework "wrong", expected "celsian"'],
+    ["an unresolved package version", "unresolved", 'package @celsian/core version "unknown" is missing or unresolved'],
+    ["a malformed package map", "array-packages", "the fixture did not report its environment"],
+  ])(
+    "rejects a fixture environment report with %s",
+    async (_label, mode, message) => {
+      const { code, stdout, stderr } = await runCli(mode);
+      expect(code).toBe(1);
+      expect(stderr).toContain(message);
+      expect(stdout).not.toMatch(/^\|/m);
+    },
+    60_000,
+  );
+
+  it("rejects a fixture whose environment changes between repetitions", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bench-drift-"));
+    try {
+      const { code, stdout, stderr } = await runCli("drift", {
+        BENCH_REPS: "2",
+        FAKE_DRIFT_FILE: join(dir, "started"),
+      });
+      expect(code).toBe(1);
+      expect(stderr).toContain('changed since its first start: NODE_ENV "drifted"');
+      expect(stderr).toContain("@celsian/core 9.9.9-drifted, was 0.0.0-fake");
+      expect(stdout).not.toMatch(/^\|/m);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 90_000);
 
   it.each([
     ["buffered output that only arrives at shutdown", "buffered"],

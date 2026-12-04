@@ -16,9 +16,13 @@ import autocannon from "autocannon";
 import { frameworks } from "../frameworks.js";
 import {
   auditedLoadOptions,
+  checkFixtureInfo,
   checkLoadResult,
   checkProbe,
   checkResponse,
+  diffFixtureInfo,
+  distinctNodeEnvs,
+  formatNodeEnv,
   inFlightAllowance,
   type LoadResult,
   loadOptions,
@@ -320,6 +324,57 @@ describe("parseFixtureInfo", () => {
     expect(parseFixtureInfo("{")).toBeNull();
     expect(parseFixtureInfo(JSON.stringify({ ...ok, packages: null }))).toBeNull();
     expect(parseFixtureInfo(JSON.stringify({ ...ok, nodeEnv: 3 }))).toBeNull();
+    expect(parseFixtureInfo(JSON.stringify({ ...ok, packages: [false] }))).toBeNull();
+  });
+});
+
+describe("fixture environment checks", () => {
+  const celsian = { id: "celsian", packages: ["@celsian/core"] };
+  const good = { framework: "celsian", nodeEnv: null, node: "v26.12.0", packages: { "@celsian/core": "0.6.9" } };
+
+  it("accepts a report with the right identity and every expected package resolved", () => {
+    expect(checkFixtureInfo(good, celsian)).toEqual([]);
+  });
+
+  it("rejects a missing report, the wrong framework, and missing, extra or unresolved packages", () => {
+    expect(checkFixtureInfo(null, celsian)).toEqual(["the fixture did not report its environment"]);
+    expect(checkFixtureInfo({ ...good, framework: "wrong" }, celsian)).toEqual([
+      'reported framework "wrong", expected "celsian"',
+    ]);
+    expect(checkFixtureInfo({ ...good, node: "" }, celsian)).toEqual(['reported Node version ""']);
+    expect(checkFixtureInfo({ ...good, packages: {} }, celsian)).toEqual([
+      'reported packages [], expected ["@celsian/core"]',
+      "package @celsian/core version undefined is missing or unresolved",
+    ]);
+    expect(checkFixtureInfo({ ...good, packages: { "@celsian/core": "0.6.9", extra: "1" } }, celsian)).toEqual([
+      'reported packages ["@celsian/core","extra"], expected ["@celsian/core"]',
+    ]);
+    for (const v of ["", "unknown"]) {
+      expect(checkFixtureInfo({ ...good, packages: { "@celsian/core": v } }, celsian)).toEqual([
+        `package @celsian/core version ${JSON.stringify(v)} is missing or unresolved`,
+      ]);
+    }
+    const notString = { ...good, packages: { "@celsian/core": false as unknown as string } };
+    expect(checkFixtureInfo(notString, celsian)).toEqual([
+      "package @celsian/core version false is missing or unresolved",
+    ]);
+  });
+
+  it("reports every way a later start differs from the first", () => {
+    expect(diffFixtureInfo(good, { ...good })).toEqual([]);
+    const later = { ...good, nodeEnv: "(unset)", node: "v27.0.0", packages: { "@celsian/core": "0.7.0" } };
+    expect(diffFixtureInfo(good, later)).toEqual([
+      'NODE_ENV "(unset)", was (unset)',
+      "Node v27.0.0, was v26.12.0",
+      "@celsian/core 0.7.0, was 0.6.9",
+    ]);
+  });
+
+  it("treats unset NODE_ENV as different from the literal string (unset)", () => {
+    expect(distinctNodeEnvs([good, { ...good, nodeEnv: "(unset)" }])).toEqual([null, "(unset)"]);
+    expect(distinctNodeEnvs([good, { ...good }])).toEqual([null]);
+    expect(formatNodeEnv(null)).toBe("(unset)");
+    expect(formatNodeEnv("(unset)")).toBe('"(unset)"');
   });
 });
 
@@ -343,6 +398,7 @@ describe.each(frameworks.map((f) => [f.label, f.id] as const))("%s fixture", (la
 
   it("reports its effective NODE_ENV, Node version and package versions", () => {
     const def = frameworks.find((f) => f.id === id);
+    expect(checkFixtureInfo(server.info, def as (typeof frameworks)[number])).toEqual([]);
     expect(server.info).toEqual({
       framework: id,
       nodeEnv: process.env.NODE_ENV ?? null,
