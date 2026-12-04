@@ -1,5 +1,11 @@
 # @celsian/adapter-cloudflare
 
+## 0.7.0
+
+### Patch Changes
+
+- @celsian/core@0.7.0
+
 ## 0.6.9
 
 ### Patch Changes

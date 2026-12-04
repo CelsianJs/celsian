@@ -1,5 +1,13 @@
 # example-aws-lambda
 
+## 1.0.19
+
+### Patch Changes
+
+- @celsian/core@0.7.0
+- @celsian/schema@0.7.0
+- @celsian/adapter-lambda@0.7.0
+
 ## 1.0.18
 
 ### Patch Changes
