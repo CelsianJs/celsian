@@ -22,7 +22,8 @@
 //   6. Every response in every pass must carry the scenario's exact status and
 //      body. Keep-alive probes before the warmup, between the passes and after
 //      the measured pass check headers and framing as well (harness.ts).
-//      Errors, timeouts, resets, requests left unanswered, contract breaks, or
+//      Errors, timeouts, resets, a sent/answered gap larger than the requests
+//      a pass can legitimately leave in flight, contract breaks, or
 //      any fixture output on stdout/stderr from ready until its pipes close
 //      (unequal logging) make the run invalid. An invalid run prints the
 //      failures and exits non-zero, with no result tables or verdict.
@@ -414,12 +415,13 @@ async function main(): Promise<void> {
 
     for (const fw of order) {
       const child = await startFixture(fw);
-      let attributed = 0;
+      let scenarioOutput = 0;
       try {
         for (const s of scenarios) {
           const violationsBefore = violations.length;
+          const outputBefore = child.outputSinceReady();
           const sample = await measure(fw, child, s, rep);
-          attributed = child.outputSinceReady();
+          scenarioOutput += child.outputSinceReady() - outputBefore;
           push(store, fw.label, s.name, sample);
           // No numbers until the whole run is known to be valid.
           console.log(
@@ -431,10 +433,13 @@ async function main(): Promise<void> {
         // fixture buffered or wrote while shutting down is counted too.
         await child.kill();
       }
-      const late = child.outputSinceReady() - attributed;
-      if (late > 0) {
-        record(fw, "(after the last scenario)", rep, "output", [
-          `server wrote ${late} bytes to stdout/stderr after its last scenario check, including shutdown:\n${child.describeOutput()}`,
+      // The final gate is the cumulative total from the ready line until both
+      // pipes closed. Scenario deltas above only attribute what they can.
+      const outside = child.outputSinceReady() - scenarioOutput;
+      if (outside > 0) {
+        record(fw, "(outside scenario checks)", rep, "output", [
+          `server wrote ${outside} bytes to stdout/stderr outside the scenario checks ` +
+            `(readiness poll, between scenarios or shutdown):\n${child.describeOutput()}`,
         ]);
       }
     }
@@ -458,7 +463,7 @@ async function main(): Promise<void> {
   printReliability(store, selected, [loadStart, loadEnd]);
 
   console.log(
-    "All passes were clean: every response had the expected status and body, every warmup response and probe met the full contract, no request went unanswered, and no fixture wrote output.",
+    "All passes were clean: every response had the expected status and body, every warmup response and probe met the full contract, no pass sent more requests than it got answers for beyond one in flight per connection, and no fixture wrote output.",
   );
   process.exit(0);
 }

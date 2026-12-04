@@ -168,7 +168,9 @@ export function checkResponse(s: Scenario, res: RawResponse): string[] {
 
   for (const [name, values] of headers) {
     if (values.length > 1) problems.push(`header ${name} sent ${values.length} times`);
-    if (!TRANSPORT_HEADERS.has(name) && !(name in expected)) {
+    // Own properties only: `in` would also accept inherited names such as
+    // "constructor", which is also a valid header name.
+    if (!TRANSPORT_HEADERS.has(name) && !Object.hasOwn(expected, name)) {
       problems.push(`unexpected header ${name}: ${values.join(", ")}`);
     }
   }
@@ -284,9 +286,11 @@ export type LoadResult = Pick<
 > & { requests: Pick<autocannon.Result["requests"], "total" | "sent"> };
 
 /**
- * How many requests may legitimately be unanswered when a pass ends. A timed
- * pass stops with one request outstanding per connection (pipelining is off);
- * a fixed-count pass waits for every response.
+ * The largest gap between requests sent and responses received that a clean
+ * pass can show. This assumes autocannon's defaults as run.ts uses them: no
+ * pipelining, no rate limit and no per-connection request cap. A timed pass
+ * then stops with exactly one request outstanding on each connection, and a
+ * fixed-count pass waits for every response.
  */
 export function inFlightAllowance(opts: autocannon.Options): number {
   if (opts.amount) return 0;
@@ -295,10 +299,15 @@ export function inFlightAllowance(opts: autocannon.Options): number {
 
 /**
  * Every way a load pass can fail to be a clean measurement of the scenario.
- * Status and body are checked on every response. Requests that got no answer
- * at all are counted separately from the ones still in flight at the end:
- * autocannon quietly reconnects when a server closes a connection cleanly, so
- * a dropped request shows up in no error counter.
+ * Status and body are checked on every response.
+ *
+ * autocannon reconnects quietly when a server closes a connection cleanly, so
+ * a request dropped that way shows up in no error counter. The only trace is
+ * the gap between requests sent and responses received. This check bounds that
+ * gap by `allowance`. It does not track each request: under the settings
+ * `inFlightAllowance` assumes, any gap beyond the allowance means requests
+ * got no response, but other autocannon options (such as a per-connection
+ * request cap) could let a drop hide inside the allowance.
  */
 export function checkLoadResult(s: Scenario, r: LoadResult, allowance: number, audit?: ResponseAudit): string[] {
   const problems: string[] = [];
@@ -312,8 +321,8 @@ export function checkLoadResult(s: Scenario, r: LoadResult, allowance: number, a
   if (r.resets > 0) problems.push(`resets=${r.resets}`);
   if (!Number.isFinite(sent) || sent - total > allowance) {
     problems.push(
-      `${sent - total - allowance} requests got no response (sent ${sent}, completed ${total}, ` +
-        `at most ${allowance} may be in flight when the pass ends)`,
+      `${sent - total - allowance} more requests sent than answered beyond the allowed gap ` +
+        `(sent ${sent}, completed ${total}, allowed gap ${allowance})`,
     );
   }
 
@@ -430,7 +439,7 @@ export class OutputTail {
 export interface ServerProcess {
   /** The port the child reported it bound. */
   port: number;
-  /** Bytes written to stdout or stderr since the server reported ready. */
+  /** Bytes written to stdout or stderr after the ready line, including the readiness poll. */
   outputSinceReady(): number;
   /** Bounded tails of both streams, for error messages. */
   describeOutput(): string;
@@ -476,28 +485,39 @@ export async function startServerProcess(opts: StartOptions): Promise<ServerProc
   let exitInfo: string | null = null;
   let readyPort: number | null = null;
   let badReady: string | null = null;
-  let outputAtReady = 0;
-  let pending = "";
+  // Byte offsets in each stream at the moment the ready line ended. Every byte
+  // after them, on either stream, counts as output.
+  let stdoutAtReady = 0;
+  let stderrAtReady = 0;
+  let pending: Buffer = Buffer.alloc(0);
 
   child.stdout?.on("data", (chunk: Buffer) => {
+    const chunkStart = stdout.total;
     stdout.push(chunk);
     if (readyPort !== null || badReady !== null) return;
-    // Only the unterminated tail of a line is kept, and it is capped, so a
-    // child that floods stdout without newlines cannot grow this buffer.
-    const lines = (pending + chunk.toString("utf8")).split("\n");
-    pending = (lines.pop() ?? "").slice(-256);
-    for (const line of lines) {
+    let lineStart = 0;
+    for (let nl = chunk.indexOf(10); nl !== -1; nl = chunk.indexOf(10, lineStart)) {
+      const line = Buffer.concat([pending, chunk.subarray(lineStart, nl)]).toString("utf8");
+      pending = Buffer.alloc(0);
+      lineStart = nl + 1;
       const m = /^ready (\d+)$/.exec(line.trim());
       if (!m) continue;
       const port = Number(m[1]);
       if (port > 0 && port < 65536 && (opts.port === 0 || port === opts.port)) {
         readyPort = port;
-        outputAtReady = stdout.total + stderr.total;
+        // The baseline ends at the ready line's newline, not at the end of the
+        // chunk, so output written in the same chunk after it still counts.
+        stdoutAtReady = chunkStart + lineStart;
+        stderrAtReady = stderr.total;
       } else {
         badReady = `reported ready on port ${m[1]}, but was asked for ${opts.port || "any free port"}`;
       }
-      break;
+      return;
     }
+    // Only the unterminated tail of a line is kept, and it is capped, so a
+    // child that floods stdout without newlines cannot grow this buffer.
+    const rest = Buffer.concat([pending, chunk.subarray(lineStart)]);
+    pending = Buffer.from(rest.subarray(Math.max(0, rest.length - 256)));
   });
   child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
   // "close" fires after "exit" and after both pipes have ended, so every byte
@@ -560,7 +580,7 @@ export async function startServerProcess(opts: StartOptions): Promise<ServerProc
 
   return {
     port: readyPort ?? 0,
-    outputSinceReady: () => stdout.total + stderr.total - outputAtReady,
+    outputSinceReady: () => stdout.total - stdoutAtReady + (stderr.total - stderrAtReady),
     describeOutput,
     exited: () => exitInfo !== null,
     kill,

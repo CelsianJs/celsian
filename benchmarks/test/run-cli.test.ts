@@ -44,14 +44,22 @@ describe.concurrent("run.ts", () => {
     expect(stdout).toContain("All passes were clean");
   }, 60_000);
 
-  it("reports no results or verdict when a fixture's buffered output only arrives at shutdown", async () => {
-    const { code, stdout, stderr } = await runCli("buffered");
-    expect(code).toBe(1);
-    expect(stderr).toContain("RUN INVALID");
-    expect(stderr).toContain("after its last scenario check, including shutdown");
-    expect(stdout).not.toContain("COMPARATIVE BENCHMARK RESULTS");
-    expect(stdout).not.toContain("VERDICT");
-    expect(stdout).not.toContain("All passes were clean");
-    expect(stdout).not.toMatch(/\d req\/s/);
-  }, 60_000);
+  it.each([
+    ["buffered output that only arrives at shutdown", "buffered"],
+    ["output written while answering the readiness poll", "poll-noise"],
+    ["output written in the same chunk as the ready line", "after-ready"],
+  ])(
+    "reports no results or verdict for %s",
+    async (_label, mode) => {
+      const { code, stdout, stderr } = await runCli(mode);
+      expect(code).toBe(1);
+      expect(stderr).toContain("RUN INVALID");
+      expect(stderr).toContain("outside the scenario checks (readiness poll, between scenarios or shutdown)");
+      expect(stdout).not.toContain("COMPARATIVE BENCHMARK RESULTS");
+      expect(stdout).not.toContain("VERDICT");
+      expect(stdout).not.toContain("All passes were clean");
+      expect(stdout).not.toMatch(/\d req\/s/);
+    },
+    60_000,
+  );
 });

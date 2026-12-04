@@ -195,11 +195,11 @@ describe("checkLoadResult", () => {
     const inFlight = { total: 1000, sent: 1010 };
     expect(checkLoadResult(json, loadResult(json, { requests: inFlight }), 10)).toEqual([]);
     expect(checkLoadResult(json, loadResult(json, { requests: { total: 1000, sent: 1011 } }), 10)).toEqual([
-      "1 requests got no response (sent 1011, completed 1000, at most 10 may be in flight when the pass ends)",
+      "1 more requests sent than answered beyond the allowed gap (sent 1011, completed 1000, allowed gap 10)",
     ]);
     // A fixed-count pass waits for every response.
     expect(checkLoadResult(json, loadResult(json, { requests: inFlight }), 0)).toEqual([
-      expect.stringMatching(/^10 requests got no response/),
+      expect.stringMatching(/^10 more requests sent than answered/),
     ]);
   });
 
@@ -401,7 +401,7 @@ describe("false passes", () => {
     expect(result.errors + result.timeouts + result.resets + result.mismatches).toBe(0);
     expect(result.requests.total).toBeLessThan(result.requests.sent);
     expect(checkLoadResult(json, result, inFlightAllowance(opts))).toEqual([
-      expect.stringMatching(/^\d+ requests got no response \(sent 8, completed \d+/),
+      expect.stringMatching(/^\d+ more requests sent than answered beyond the allowed gap \(sent 8, completed \d+/),
     ]);
   });
 
@@ -448,6 +448,21 @@ describe("false passes", () => {
     ]);
   });
 
+  it("rejects a header named after an inherited object property", async () => {
+    // `name in expected` accepted "constructor", since every object inherits it.
+    const started = await listen((_req, res) => sendJson(res, json.expectedBody, { Constructor: "extra" }));
+    foreign = started.server;
+
+    expect(checkProbe(json, await probe(started.baseUrl, json))).toContain(
+      "probe request 1: unexpected header constructor: extra",
+    );
+    const audit = newAudit();
+    const audited = auditedLoadOptions(started.baseUrl, json, { amount: 8 }, 2, audit);
+    expect(checkLoadResult(json, await fixed(audited), 0, audit)).toEqual([
+      "8 responses broke the response contract: unexpected header constructor: extra",
+    ]);
+  });
+
   it("does not accept a port answered by another process as the fixture being ready", async () => {
     const started = await listen((_req, res) => res.end("{}"));
     foreign = started.server;
@@ -485,6 +500,29 @@ describe("false passes", () => {
     // The readiness poll and both probe requests each logged a line.
     expect(noisy.outputSinceReady()).toBeGreaterThan(0);
     expect(noisy.describeOutput()).toContain("[noisy] handled GET /json");
+  });
+
+  it("counts output written in the same chunk as the ready line", async () => {
+    const child = await startServerProcess({
+      label: "after",
+      args: [FAKE, "after-ready", "0"],
+      port: 0,
+      readyPath: "/json",
+    });
+    await child.kill();
+    expect(child.outputSinceReady()).toBe("AFTER_READY_SENTINEL\n".length);
+  });
+
+  it("counts output written while answering the readiness poll", async () => {
+    const child = await startServerProcess({
+      label: "poll",
+      args: [FAKE, "poll-noise", "0"],
+      port: 0,
+      readyPath: "/json",
+    });
+    await child.kill();
+    expect(child.outputSinceReady()).toBeGreaterThan(0);
+    expect(child.describeOutput()).toContain("[poll-noise] handled GET /json");
   });
 
   it("counts output a fixture buffers and only writes while shutting down", async () => {

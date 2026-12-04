@@ -72,16 +72,20 @@ when they can be defended.
   violation. autocannon compares every response body (`expectBody`), so a server cannot pass on
   status codes alone. The error scenario requires that *every* response was the expected 500 with
   the expected JSON body, so a framework cannot win that scenario by skipping its error path.
-- **Unanswered requests fail.** When a server closes a connection cleanly, autocannon reconnects
-  and counts no error, so a dropped request is invisible to its counters. The harness compares
-  requests sent with responses received. A timed pass may end with one request in flight per
-  connection, and a fixed-count pass with none. Anything beyond that fails the run.
+- **The sent/answered gap is bounded.** When a server closes a connection cleanly, autocannon
+  reconnects and counts no error, so a dropped request is invisible to its counters. The harness
+  bounds the gap between requests sent and responses received. With the autocannon settings
+  `run.ts` uses (no pipelining, no rate limit, no per-connection request cap), a timed pass ends
+  with exactly one request outstanding per connection, and a fixed-count pass with none. A larger
+  gap fails the run. This is an aggregate bound, not per-request tracking: under other autocannon
+  settings a drop could hide inside the allowance.
 - **One response contract for every fixture** (`benchmarks/harness.ts`). Every response must have
   the exact status and body, `application/json` (charset absent or UTF-8, since JSON is UTF-8 by
   definition), a correct `Content-Length` (no chunking, no compression), no `Connection: close`,
   and the scenario's `x-mw-*` headers. Besides those, only `Content-Type`, `Content-Length`,
   `Date`, `Connection` and `Keep-Alive` are allowed. Any other header (an ETag, `X-Powered-By`, a
-  request id) is extra per-response work only one framework pays, and fails the run. Express's
+  request id) is extra per-response work only one framework pays, and fails the run. Header names
+  are matched as own properties, so a name like `Constructor` cannot slip through. Express's
   ETag and `X-Powered-By` are disabled in its fixture for this reason. Fastify's
   `Keep-Alive: timeout=72` differs from the others' `timeout=5`. That only matters for idle
   connections, and none are idle under sustained load.
@@ -90,10 +94,11 @@ when they can be defended.
   the way autocannon does, and checks both against the contract. The second must reuse the
   connection.
 - **Equal error logging: none.** Every fixture handles `/error` with an explicit JSON error handler
-  that does not log. The harness counts every byte a fixture writes to stdout or stderr from the
-  moment it reports ready until both pipes have closed after shutdown. Output during a scenario,
-  or output that arrives later (a buffered logger flushing on exit), fails the run, because one
-  framework is logging while the others are not. Each stream keeps a copy of at most its last
+  that does not log. The harness counts every byte a fixture writes to stdout or stderr after its
+  ready line (even within the same write) until both pipes have closed after shutdown. That total
+  is the final gate, so output during the readiness poll, during a scenario, between scenarios or
+  at shutdown (a buffered logger flushing on exit) fails the run, because one framework is logging
+  while the others are not. Per-scenario counts only attribute it. Each stream keeps a copy of at most its last
   8 KiB for the error message. The rendered text can be longer than that when the tail starts
   inside a UTF-8 character.
 - **Invalid runs report nothing.** Validity is decided after every fixture has stopped and its

@@ -9,6 +9,8 @@
 //   buffered  like clean, but queues a log line per request and only writes
 //             them while shutting down (a buffered logger flushing on exit)
 //   flood     writes 1 MiB to stderr before becoming ready, then is clean
+//   after-ready  writes a line to stdout in the same write as the ready line
+//   poll-noise   writes to stderr on its first request only (the readiness poll)
 //   silent    listens and serves, but never prints the ready line
 //   squat     tries to listen on a port someone else holds, so it crashes
 
@@ -25,6 +27,7 @@ const routes = {
 };
 const middleware = { "x-mw-1": "true", "x-mw-2": "true", "x-mw-3": "true", "x-mw-4": "true", "x-mw-5": "true" };
 const buffered = [];
+let requests = 0;
 
 function send(res, status, body, extra = {}) {
   res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(body), ...extra });
@@ -35,6 +38,7 @@ const server = createServer((req, res) => {
   const line = `[${mode}] handled ${req.method} ${req.url}`;
   if (mode === "noisy") console.error(line);
   if (mode === "buffered") buffered.push(line);
+  if (mode === "poll-noise" && requests++ === 0) console.error(line);
 
   const key = `${req.method} ${req.url}`;
   if (key === "POST /echo") {
@@ -51,7 +55,8 @@ const server = createServer((req, res) => {
 if (mode === "flood") process.stderr.write("x".repeat(1024 * 1024));
 
 server.listen(port, "127.0.0.1", () => {
-  if (mode !== "silent") console.log(`ready ${server.address().port}`);
+  if (mode === "after-ready") process.stdout.write(`ready ${server.address().port}\nAFTER_READY_SENTINEL\n`);
+  else if (mode !== "silent") console.log(`ready ${server.address().port}`);
 });
 
 process.on("SIGTERM", () => {
