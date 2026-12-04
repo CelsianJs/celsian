@@ -1,10 +1,19 @@
 // benchmarks/server-express.ts - Express benchmark target
 
+import type { AddressInfo } from "node:net";
 import type { NextFunction, Request, Response } from "express";
 import express from "express";
+import type { StartedServer } from "./frameworks.js";
 
-export async function startExpressServer(port: number): Promise<{ close: () => Promise<void> }> {
+export async function startExpressServer(port: number): Promise<StartedServer> {
   const app = express();
+
+  // Express is the only fixture that computes a weak ETag (a SHA-1 of every
+  // body) and adds X-Powered-By by default. No other fixture does either, so
+  // both are off to keep the per-response work and bytes like-for-like.
+  // run.ts rejects any response header outside the shared contract.
+  app.disable("etag");
+  app.disable("x-powered-by");
 
   app.use(express.json());
 
@@ -59,11 +68,18 @@ export async function startExpressServer(port: number): Promise<{ close: () => P
     res.status(500).json({ error: err.message });
   });
 
-  return new Promise<{ close: () => Promise<void> }>((resolve) => {
-    const server = app.listen(port, "127.0.0.1", () => {
+  return new Promise<StartedServer>((resolve, reject) => {
+    // Express 5 passes a bind error (EADDRINUSE) to the listen callback
+    // instead of throwing, so the callback must not treat itself as success.
+    const server = app.listen(port, "127.0.0.1", (err?: Error) => {
+      if (err) {
+        reject(err);
+        return;
+      }
       resolve({
+        port: (server.address() as AddressInfo).port,
         close: async () => {
-          await new Promise<void>((res, rej) => server.close((err) => (err ? rej(err) : res())));
+          await new Promise<void>((res, rej) => server.close((e) => (e ? rej(e) : res())));
         },
       });
     });

@@ -6,8 +6,9 @@
     "declarationMap": false,
     "sourceMap": false,
     "lib": ["ES2023"],
+    "types": ["node", "vitest/globals"],
     "rootDir": ".."
   },
-  "include": ["*.ts"],
+  "include": ["*.ts", "test/**/*.ts"],
   "exclude": ["node_modules"]
 }

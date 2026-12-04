@@ -8,7 +8,14 @@ import { startExpressServer } from "./server-express.js";
 import { startFastifyServer } from "./server-fastify.js";
 import { startHonoServer } from "./server-hono.js";
 
-export type ServerStarter = (port: number) => Promise<{ close: () => Promise<void> }>;
+/** A started fixture. `port` is the port its listening socket actually bound. */
+export interface StartedServer {
+  port: number;
+  close: () => Promise<void>;
+}
+
+/** Start a fixture on `port`, or on a free port the OS picks when `port` is 0. Rejects if it cannot bind. */
+export type ServerStarter = (port: number) => Promise<StartedServer>;
 
 export interface FrameworkDef {
   /** argv-friendly id, e.g. "celsian" */

@@ -4,8 +4,9 @@
 // Usage: import { startBenchServer } from './server.ts'
 
 import { createApp, serve } from "@celsian/core";
+import type { StartedServer } from "./frameworks.js";
 
-export async function startBenchServer(port: number): Promise<{ close: () => Promise<void> }> {
+export async function startBenchServer(port: number): Promise<StartedServer> {
   const app = createApp();
 
   // Scenario 1: JSON hello
@@ -58,19 +59,15 @@ export async function startBenchServer(port: number): Promise<{ close: () => Pro
   });
 
   // Wait for plugins/hooks to resolve, then start the server.
-  return new Promise<{ close: () => Promise<void> }>((resolve) => {
-    let serverResult: Awaited<ReturnType<typeof serve>>;
-
-    const started = serve(app, {
-      port,
-      host: "127.0.0.1",
-      onReady: () => {
-        resolve({ close: () => serverResult.close() });
-      },
-    });
-
-    started.then((s) => {
-      serverResult = s;
-    });
+  // serve() resolves after listening and rejects if the bind fails. onReady
+  // reports the port the socket actually bound.
+  let bound = 0;
+  const server = await serve(app, {
+    port,
+    host: "127.0.0.1",
+    onReady: ({ port: p }) => {
+      bound = p;
+    },
   });
+  return { port: bound, close: () => server.close() };
 }

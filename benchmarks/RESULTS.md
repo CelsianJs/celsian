@@ -6,7 +6,7 @@
 **Config:** 10 connections, 5s measured per pass, 2s discarded warmup, n=5 repetitions
 **Frameworks:** CelsianJS (workspace), Express 5.x, Fastify 5.x, Hono 4.x
 
-The July run predates checks of the decoded response text, JSON media type and selected middleware headers before load and the common JSON error response. The current harness also verifies the exact status throughout the timed pass. Rerun before using these historical numbers to compare current releases.
+The July run predates the current response contract. Since 2026-12-04 the harness checks the status and body of every response in every pass. The warmup also checks headers and framing on every response, and keep-alive probes check them around each pass. Requests left unanswered and any fixture output from ready until shutdown also fail the run. The Express fixture no longer computes an ETag or sends X-Powered-By, which it alone did. The July numbers are not comparable with current runs, and the rankings below describe that run only. Rerun before comparing current releases.
 
 > Run the current benchmark: `pnpm bench` (throughput) and
 > `for fw in celsian express fastify hono; do NODE_OPTIONS=--expose-gc npx tsx benchmarks/mem.ts $fw; done` (memory).
@@ -15,9 +15,9 @@ The July run predates checks of the decoded response text, JSON media type and s
 
 ## Retraction: "1.25x to 2.3x faster than Express"
 
-**That claim is withdrawn. It was produced by a benchmark harness that could not support it, and
-when the harness is fixed the result reverses: CelsianJS is currently SLOWER than Express in every
-scenario we measure.**
+**That claim is withdrawn. It was produced by a benchmark harness that could not support it. When
+the harness was fixed in July 2026 the result reversed: in that run, CelsianJS was slower than
+Express in every scenario measured.** That run is not a statement about current releases.
 
 The old harness (before 2026-07-26) had four defects, each of which is on its own enough to
 invalidate a published comparison:
@@ -52,20 +52,66 @@ when they can be defended.
 - **Process isolation.** Each framework server runs in its own child process
   (`benchmarks/server-runner.ts`, spawned per measurement), so a server never shares a V8 heap, JIT
   state or event loop with autocannon or with another framework.
-- **Readiness polling, not sleeping.** The harness polls `GET /json` until it answers 200 (30s
-  ceiling) before any load is applied.
-- **Real warmup.** Every measured pass is preceded by a 2s autocannon pass against the same
-  endpoint, whose result is discarded.
+- **Readiness the child proves, not sleeping.** The OS picks each server's port. The server prints
+  `ready <port>` with the port its own socket bound, and a bind failure (such as EADDRINUSE) exits
+  the child instead. The harness then polls `GET /json` until it answers 200 (30s ceiling), and the
+  child must still be alive afterwards. An HTTP poll alone could be answered by another process.
+- **Real warmup, audited.** Every measured pass is preceded by a 2s autocannon pass against the
+  same endpoint. Its numbers are discarded. Every response it receives is checked against the full
+  response contract below, on the load connections themselves. With `BENCH_WARMUP=0` a short
+  fixed-count audited pass runs instead. The measured pass checks status and body only, so its
+  client stays cheap.
 - **Repetition and statistics.** Every (framework, scenario) cell is measured 5 times. We report the
   median, the sample standard deviation as a percentage of the mean, the min/max, and a 95%
   confidence interval of the mean (Student t, df = n-1). All req/s figures are rounded to the
   nearest 100, which is already finer than this harness can resolve.
 - **Randomized order.** The framework order is reshuffled at the start of every repetition, so no
   framework systematically absorbs thermal or warm-up bias.
-- **Hard failure on bad HTTP.** Any autocannon result with non-zero `errors` or `timeouts`, or with
-  unexpected status codes, is recorded as a violation and the process exits non-zero. The error
-  scenario inverts the check: it requires that *every* response was non-2xx, so a framework cannot
-  win that scenario by failing to run its error path.
+- **Hard failure on bad HTTP.** Any warmup or measured pass with non-zero `errors`, `timeouts`,
+  `resets` or body mismatches, or with any status other than the scenario's, is recorded as a
+  violation. autocannon compares every response body (`expectBody`), so a server cannot pass on
+  status codes alone. The error scenario requires that *every* response was the expected 500 with
+  the expected JSON body, so a framework cannot win that scenario by skipping its error path.
+- **The sent/answered gap is bounded.** When a server closes a connection cleanly, autocannon
+  reconnects and counts no error, so a dropped request is invisible to its counters. The harness
+  bounds the gap between requests sent and responses received. With the autocannon settings
+  `run.ts` uses (no pipelining, no rate limit, no per-connection request cap), a timed pass ends
+  with exactly one request outstanding per connection, and a fixed-count pass with none. A larger
+  gap fails the run. This is an aggregate bound, not per-request tracking: under other autocannon
+  settings a drop could hide inside the allowance.
+- **One response contract for every fixture** (`benchmarks/harness.ts`). Every response must have
+  the exact status and body, `application/json` (charset absent or UTF-8, since JSON is UTF-8 by
+  definition), a correct `Content-Length` (no chunking, no compression), no `Connection: close`,
+  and the scenario's `x-mw-*` headers. Besides those, only `Content-Type`, `Content-Length`,
+  `Date`, `Connection` and `Keep-Alive` are allowed. Any other header (an ETag, `X-Powered-By`, a
+  request id) is extra per-response work only one framework pays, and fails the run. Header names
+  are matched as own properties, so a name like `Constructor` cannot slip through. Express's
+  ETag and `X-Powered-By` are disabled in its fixture for this reason. Fastify's
+  `Keep-Alive: timeout=72` differs from the others' `timeout=5`. That only matters for idle
+  connections, and none are idle under sustained load.
+- **Keep-alive probes at every boundary.** Before the warmup, between the warmup and the measured
+  pass, and after the measured pass, the harness sends two requests on one persistent connection,
+  the way autocannon does, and checks both against the contract. The second must reuse the
+  connection.
+- **Equal error logging: none.** Every fixture handles `/error` with an explicit JSON error handler
+  that does not log. The harness counts every byte a fixture writes to stdout or stderr after its
+  ready line (even within the same write) until both pipes have closed after shutdown. That total
+  is the final gate, so output during the readiness poll, during a scenario, between scenarios or
+  at shutdown (a buffered logger flushing on exit) fails the run, because one framework is logging
+  while the others are not. Per-scenario counts only attribute it. Each stream keeps a copy of at most its last
+  8 KiB for the error message. The rendered text can be longer than that when the tail starts
+  inside a UTF-8 character.
+- **Invalid runs report nothing.** Validity is decided after every fixture has stopped and its
+  pipes have closed. An invalid run prints its failures and exits non-zero. It prints no result
+  tables, no reliability verdict, and no per-sample numbers.
+- **Invalid settings fail.** Non-integer or out-of-range `BENCH_*` values and unknown
+  `--frameworks` ids exit with an error. Previously `BENCH_REPS=0` ran nothing and reported a clean
+  run.
+- **Self-tests.** `benchmarks/test/` runs in `pnpm test`. It holds all four real fixtures to the
+  contract on keep-alive connections and under a short fixed-count load, including a port
+  collision. Broken loopback servers that earlier harness versions passed must now be rejected,
+  and `run.ts` itself must exit non-zero with no results when a fixture's output only arrives at
+  shutdown. It records no timings.
 - **No memory numbers.** `run.ts` does not report memory at all. See the memory section.
 
 Configurable via `BENCH_REPS`, `BENCH_DURATION`, `BENCH_WARMUP`, `BENCH_CONNECTIONS`, and
@@ -124,12 +170,13 @@ percentage of the mean. "CI" is the 95% confidence interval half-width of the me
 | Express   |       55,300 |   1,800 |    2.6 |   53,300 .. 57,200 |
 | CelsianJS |       32,200 |   2,500 |    6.3 |   28,600 .. 34,100 |
 
-All 100 measured passes were clean: no socket errors, no timeouts, and the expected status code on
-every response.
+All 100 measured passes were clean by that harness's checks: no socket errors, no timeouts, and the
+expected status code on every response. It did not yet check bodies under load, headers, framing,
+unanswered requests or fixture output.
 
-## CelsianJS vs Express
+## CelsianJS vs Express (July 2026 run)
 
-CelsianJS ranks **last of the four frameworks in all five scenarios**.
+In the July run, CelsianJS ranked **last of the four frameworks in all five scenarios**.
 
 | Scenario             | Celsian / Express (medians) | Paired per-repetition ratios | Reps CelsianJS won |
 | -------------------- | --------------------------: | ---------------------------- | -----------------: |
@@ -166,8 +213,9 @@ What that does and does not permit:
 
 - **Not defensible:** any specific req/s number, and any ratio between two frameworks whose CIs
   overlap (which is most of them).
-- **Defensible:** the ranking, because it is consistent across all 5 randomized repetitions and 25
-  paired comparisons, and the error-handling gap, because that cell is tight for both frameworks.
+- **Defensible at the time:** that run's ranking, because it is consistent across all 5 randomized
+  repetitions and 25 paired comparisons, and its error-handling gap, because that cell is tight for
+  both frameworks. Neither says anything about current releases until the current harness is rerun.
 - **Required before republishing any performance claim:** a run on an otherwise idle machine (ideally
   a dedicated box or CI runner with no other jobs), with the worst SD under about 5%.
 
@@ -205,16 +253,17 @@ Stated plainly, because a benchmark that hides its own limits is how the last cl
   covered here (`benchmarks/soak.ts` covers RSS under sustained load, nothing else).
 - Only four frameworks, five hand-written scenarios, all trivially small payloads.
 - The memory numbers are n=1.
-- `benchmarks/` is not part of the repo's `pnpm typecheck` gate. It has its own
-  `benchmarks/tsconfig.json` and is checked with `npx tsc -p benchmarks/tsconfig.json`, but nothing
-  runs that automatically.
+- `run.ts` itself is only exercised end to end against a stand-in server in the self-tests. The
+  real fixtures are exercised through the same harness functions, not through a full timed run.
+  (`benchmarks/` is type-checked by `pnpm typecheck` through `typecheck:bench`, and its
+  self-tests run in `pnpm test`.)
 
 ## Optimization leads
 
 Unchanged from the previous revision, and now better motivated by the error-handling result:
 
 - Fast-path the error response through `fast-response.ts`. Error handling is by far the weakest
-  scenario (0.58x Express, and that number is one of the few we trust).
+  scenario in the July run (0.58x Express, one of the few numbers from that run we trust).
 - Lightweight or lazy `Request` (defer header and URL materialization). This is the largest
   remaining structural cost of the Web Standard `Request`/`Response` round-trip on Node.
 - `fast-json-stringify` for routes with a declared response schema.
