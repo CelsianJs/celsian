@@ -485,7 +485,9 @@ export function checkFixtureInfo(info: FixtureInfo | null, expected: { id: strin
   }
   for (const name of wanted) {
     const v: unknown = info.packages[name];
-    if (typeof v !== "string" || v === "" || v === "unknown") {
+    // A version is one non-blank token, so "", "   " and "unknown" (what the
+    // runner prints when it cannot resolve the package) are all rejected.
+    if (typeof v !== "string" || !/^\S+$/.test(v) || v === "unknown") {
       problems.push(`package ${name} version ${JSON.stringify(v)} is missing or unresolved`);
     }
   }

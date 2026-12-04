@@ -349,7 +349,7 @@ describe("fixture environment checks", () => {
     expect(checkFixtureInfo({ ...good, packages: { "@celsian/core": "0.6.9", extra: "1" } }, celsian)).toEqual([
       'reported packages ["@celsian/core","extra"], expected ["@celsian/core"]',
     ]);
-    for (const v of ["", "unknown"]) {
+    for (const v of ["", "   ", " 1.0.0", "unknown"]) {
       expect(checkFixtureInfo({ ...good, packages: { "@celsian/core": v } }, celsian)).toEqual([
         `package @celsian/core version ${JSON.stringify(v)} is missing or unresolved`,
       ]);
