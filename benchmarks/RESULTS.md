@@ -74,11 +74,13 @@ when they can be defended.
   the expected JSON body, so a framework cannot win that scenario by skipping its error path.
 - **The sent/answered gap is bounded.** When a server closes a connection cleanly, autocannon
   reconnects and counts no error, so a dropped request is invisible to its counters. The harness
-  bounds the gap between requests sent and responses received. With the autocannon settings
-  `run.ts` uses (no pipelining, no rate limit, no per-connection request cap), a timed pass ends
-  with exactly one request outstanding per connection, and a fixed-count pass with none. A larger
-  gap fails the run. This is an aggregate bound, not per-request tracking: under other autocannon
-  settings a drop could hide inside the allowance.
+  bounds the gap between autocannon's client-side counters: requests the client wrote and
+  responses the client finished parsing. "Outstanding" means not yet completed by the client; the
+  server may already have sent the response. With the autocannon settings `run.ts` uses (no
+  pipelining, no rate limit, no per-connection request cap), a timed pass ends with exactly one
+  request outstanding per connection, and a fixed-count pass with none. A larger gap fails the
+  run. This is an aggregate bound, not per-request tracking: under other autocannon settings a
+  drop could hide inside the allowance.
 - **One response contract for every fixture** (`benchmarks/harness.ts`). Every response must have
   the exact status and body, `application/json` (charset absent or UTF-8, since JSON is UTF-8 by
   definition), a correct `Content-Length` (no chunking, no compression), no `Connection: close`,
@@ -98,12 +100,26 @@ when they can be defended.
   ready line (even within the same write) until both pipes have closed after shutdown. That total
   is the final gate, so output during the readiness poll, during a scenario, between scenarios or
   at shutdown (a buffered logger flushing on exit) fails the run, because one framework is logging
-  while the others are not. Per-scenario counts only attribute it. Each stream keeps a copy of at most its last
+  while the others are not. Per-scenario counts only attribute it. The stdout starting point is
+  exact. The stderr starting point is how much stderr the harness had read when it read the ready
+  line. The two are separate pipes, so that is not an exact point in the order of the child's
+  writes: stderr written in the moment around the ready line can land on either side. Everything
+  written once the harness has acted on the ready line, from the readiness poll on, is counted. Each stream keeps a copy of at most its last
   8 KiB for the error message. The rendered text can be longer than that when the tail starts
   inside a UTF-8 character.
 - **Invalid runs report nothing.** Validity is decided after every fixture has stopped and its
   pipes have closed. An invalid run prints its failures and exits non-zero. It prints no result
   tables, no reliability verdict, and no per-sample numbers.
+- **Valid runs report every repetition and the fixtures' environment.** After the aggregate
+  tables, a valid run prints each repetition's req/s, p50 and p99 per framework and scenario,
+  with the framework's position in that repetition's shuffled order. Each fixture process reports
+  its effective `NODE_ENV`, Node version and the versions of the framework packages it actually
+  resolved. A fixture that does not report this, or fixtures that disagree on `NODE_ENV`, make
+  the run invalid. Every start is checked: the report must name the right framework and exactly
+  its expected packages, each with a resolved version, and must match that framework's first
+  report. The July 2026 harness printed each repetition's rounded req/s as it ran, without
+  latencies. The 2026-12-04 harness (#142) printed no per-repetition values, so the per-repetition
+  values of the 2026-12-04 run on `518b252` are unavailable.
 - **Invalid settings fail.** Non-integer or out-of-range `BENCH_*` values and unknown
   `--frameworks` ids exit with an error. Previously `BENCH_REPS=0` ran nothing and reported a clean
   run.

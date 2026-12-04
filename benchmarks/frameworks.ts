@@ -23,13 +23,15 @@ export interface FrameworkDef {
   /** display name used in tables */
   label: string;
   start: ServerStarter;
+  /** npm packages whose versions the fixture reports, as the child process resolves them. */
+  packages: string[];
 }
 
 export const frameworks: FrameworkDef[] = [
-  { id: "celsian", label: "CelsianJS", start: startBenchServer },
-  { id: "express", label: "Express", start: startExpressServer },
-  { id: "fastify", label: "Fastify", start: startFastifyServer },
-  { id: "hono", label: "Hono", start: startHonoServer },
+  { id: "celsian", label: "CelsianJS", start: startBenchServer, packages: ["@celsian/core"] },
+  { id: "express", label: "Express", start: startExpressServer, packages: ["express"] },
+  { id: "fastify", label: "Fastify", start: startFastifyServer, packages: ["fastify"] },
+  { id: "hono", label: "Hono", start: startHonoServer, packages: ["hono", "@hono/node-server"] },
 ];
 
 export function getFramework(id: string): FrameworkDef | undefined {

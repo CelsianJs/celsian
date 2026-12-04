@@ -26,7 +26,11 @@
 //      a pass can legitimately leave in flight, contract breaks, or
 //      any fixture output on stdout/stderr from ready until its pipes close
 //      (unequal logging) make the run invalid. An invalid run prints the
-//      failures and exits non-zero, with no result tables or verdict.
+//      failures and exits non-zero, with no result tables, per-repetition
+//      numbers or verdict.
+//   7. A valid run also prints every repetition's req/s, p50 and p99, and each
+//      fixture's effective NODE_ENV, Node version and package versions, as the
+//      fixture process itself reports them. Fixtures must agree on NODE_ENV.
 //
 // BENCH_SERVER_RUNNER replaces server-runner.ts with another entry point that
 // takes the same arguments. The harness self-tests use it to run broken servers.
@@ -41,8 +45,13 @@ import autocannon from "autocannon";
 import { frameworks as allFrameworks, type FrameworkDef } from "./frameworks.js";
 import {
   auditedLoadOptions,
+  checkFixtureInfo,
   checkLoadResult,
   checkProbe,
+  diffFixtureInfo,
+  distinctNodeEnvs,
+  type FixtureInfo,
+  formatNodeEnv,
   type HarnessConfig,
   inFlightAllowance,
   loadOptions,
@@ -194,6 +203,9 @@ function startFixture(fw: FrameworkDef): Promise<ServerProcess> {
 // --- Load generation ---
 
 interface Sample {
+  rep: number;
+  /** 1-based position of this framework in that repetition's shuffled order. */
+  slot: number;
   requestsPerSec: number;
   latencyP50: number;
   latencyP99: number;
@@ -215,7 +227,13 @@ function record(fw: FrameworkDef, scenario: string, rep: number, phase: string, 
   }
 }
 
-async function measure(fw: FrameworkDef, server: ServerProcess, s: Scenario, rep: number): Promise<Sample> {
+async function measure(
+  fw: FrameworkDef,
+  server: ServerProcess,
+  s: Scenario,
+  rep: number,
+  slot: number,
+): Promise<Sample> {
   const baseUrl = `http://127.0.0.1:${server.port}`;
   const outputBefore = server.outputSinceReady();
   const boundary = async (phase: string) => {
@@ -258,6 +276,8 @@ async function measure(fw: FrameworkDef, server: ServerProcess, s: Scenario, rep
   }
 
   return {
+    rep,
+    slot,
     requestsPerSec: r.requests.average,
     latencyP50: r.latency.p50,
     latencyP99: r.latency.p99,
@@ -302,6 +322,38 @@ function latencyMedians(store: SampleStore, fw: string, scenario: string): { p50
 }
 
 // --- Reporting ---
+
+function printFixtures(selected: FrameworkDef[], infos: Map<string, FixtureInfo>): void {
+  console.log("### Fixture environment\n");
+  console.log("As reported by each fixture process.\n");
+  for (const fw of selected) {
+    const info = infos.get(fw.id);
+    if (!info) continue;
+    const pkgs = Object.entries(info.packages)
+      .map(([name, v]) => `${name} ${v}`)
+      .join(", ");
+    console.log(`  ${pad(fw.label, 10)} NODE_ENV=${formatNodeEnv(info.nodeEnv)}, Node ${info.node}, ${pkgs}`);
+  }
+  console.log("");
+}
+
+function printPerRep(store: SampleStore, selected: FrameworkDef[]): void {
+  console.log("### Per-repetition results\n");
+  console.log("Slot is the framework's position in that repetition's shuffled order. req/s rounded to 100.\n");
+  for (const scenario of scenarios) {
+    console.log(`#### ${scenario.name}\n`);
+    console.log("| Framework  | Rep | Slot |    req/s | p50 ms | p99 ms |");
+    console.log("| ---------- | --: | ---: | -------: | -----: | -----: |");
+    for (const fw of selected) {
+      for (const s of store.get(fw.label)?.get(scenario.name) ?? []) {
+        console.log(
+          `| ${pad(fw.label, 10)} | ${pad(String(s.rep), 3, false)} | ${pad(String(s.slot), 4, false)} | ${pad(rps(s.requestsPerSec), 8, false)} | ${pad(num(s.latencyP50), 6, false)} | ${pad(num(s.latencyP99), 6, false)} |`,
+        );
+      }
+    }
+    console.log("");
+  }
+}
 
 function printTables(store: SampleStore, selected: FrameworkDef[]): void {
   console.log("\n===================================================");
@@ -408,19 +460,38 @@ async function main(): Promise<void> {
 
   const loadStart = os.loadavg();
   const store: SampleStore = new Map();
+  const infos = new Map<string, FixtureInfo>();
 
   for (let rep = 1; rep <= REPS; rep++) {
     const order = shuffle(selected);
     console.log(`--- repetition ${rep}/${REPS} (order: ${order.map((f) => f.label).join(" > ")}) ---`);
 
-    for (const fw of order) {
+    for (const [index, fw] of order.entries()) {
       const child = await startFixture(fw);
+      // Every start is checked: each repetition runs a fresh process, and its
+      // report must be well formed and match the framework's first report.
+      const envProblems = checkFixtureInfo(child.info, fw);
+      if (child.info && envProblems.length === 0) {
+        const first = infos.get(fw.id);
+        if (first) {
+          envProblems.push(...diffFixtureInfo(first, child.info).map((d) => `changed since its first start: ${d}`));
+        } else {
+          infos.set(fw.id, child.info);
+          const pkgs = Object.entries(child.info.packages)
+            .map(([name, v]) => `${name} ${v}`)
+            .join(", ");
+          console.log(
+            `  ${pad(fw.label, 10)} NODE_ENV=${formatNodeEnv(child.info.nodeEnv)}, Node ${child.info.node}, ${pkgs}`,
+          );
+        }
+      }
+      record(fw, "(fixture start)", rep, "environment", envProblems);
       let scenarioOutput = 0;
       try {
         for (const s of scenarios) {
           const violationsBefore = violations.length;
           const outputBefore = child.outputSinceReady();
-          const sample = await measure(fw, child, s, rep);
+          const sample = await measure(fw, child, s, rep, index + 1);
           scenarioOutput += child.outputSinceReady() - outputBefore;
           push(store, fw.label, s.name, sample);
           // No numbers until the whole run is known to be valid.
@@ -448,6 +519,17 @@ async function main(): Promise<void> {
 
   const loadEnd = os.loadavg();
 
+  // A NODE_ENV difference changes what the frameworks do per request.
+  const envs = distinctNodeEnvs(infos.values());
+  if (envs.length > 1) {
+    violations.push({
+      framework: "(all)",
+      scenario: "(fixture start)",
+      rep: 0,
+      detail: `environment: fixtures ran with different NODE_ENV values: ${envs.map(formatNodeEnv).join(", ")}`,
+    });
+  }
+
   // Every fixture has stopped and its pipes have closed by now, so this is the
   // final word on validity. An invalid run reports no aggregate numbers.
   if (violations.length > 0) {
@@ -460,6 +542,8 @@ async function main(): Promise<void> {
   }
 
   printTables(store, selected);
+  printPerRep(store, selected);
+  printFixtures(selected, infos);
   printReliability(store, selected, [loadStart, loadEnd]);
 
   console.log(
