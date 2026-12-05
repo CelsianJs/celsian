@@ -61,7 +61,7 @@ The target directory's basename becomes the package name in `package.json` and t
 | `rest-api` | REST CRUD with TypeBox request validation |
 | `rpc-api` | `@celsian/rpc` procedures under `/_rpc/*` with an exported `AppRouter` type |
 
-Every template ships with:
+The four Node templates include the following files and scripts.
 
 - TypeScript, ESM, strict mode
 - `.env` plus a dev script that loads it
@@ -71,15 +71,17 @@ Every template ships with:
 
 The `full` template additionally ships `.env.example`, a multi-stage `Dockerfile`, and a much longer README.
 
-## Scripts in a scaffolded project
+## Scripts in a scaffolded Node project
 
 ```bash
 npm run dev     # tsx watch mode, loads .env
 npm test        # Vitest
 npm run lint    # tsc --noEmit
 npm run build   # tsc -> dist/
-npm start       # node dist/index.js, loads .env
+npm start       # run the compiled server with host-provided settings
 ```
+
+The generated `npm start` command runs `node --require ./start-mode.cjs dist/index.js`. It defaults to production error handling and listens on `0.0.0.0`. Set `HOST` and `PORT` to select the listening address. Only an explicit `NODE_ENV=development` selects development behavior. For local development, `npm run dev` loads the generated `.env` file.
 
 ## What the entry file looks like
 
@@ -100,12 +102,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
 ## Production notes for the `full` template
 
-It refuses to boot with `NODE_ENV=production` when it is still insecure by default:
+Unless `NODE_ENV=development` is set explicitly, the full starter checks these settings before serving requests. Startup fails under either condition below.
 
 - `JWT_SECRET` contains a scaffold placeholder or fewer than 32 bytes after trimming whitespace. Generate a random value for each deployment.
-- `TRUST_PROXY` unset, which would put every client in a single shared rate-limit bucket. Set `TRUST_PROXY=true` (and `TRUSTED_PROXY_HOPS` if more than one proxy sits in front of the app) so the limiter keys on the real client IP, or replace the `keyGenerator` in `src/plugins/security.ts`.
+- The default proxy-based rate limiter is used without `TRUST_PROXY=true`, which would put every client in a single shared rate-limit bucket. Set `TRUST_PROXY=true` (and `TRUSTED_PROXY_HOPS` if more than one proxy sits in front of the app) so the limiter keys on the real client IP, or replace the `keyGenerator` in `src/plugins/security.ts`.
 
-The dev-only `GET /auth/token` route is not registered in production either.
+The starter registers `GET /auth/token` only when `NODE_ENV=development` is set explicitly.
 
 ## Requirements
 
