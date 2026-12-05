@@ -31,6 +31,14 @@ export interface LoggerOptions {
   bindings?: Record<string, unknown>;
 }
 
+// Match complete credential field names so diagnostic fields such as tokenCount survive.
+const credentialField =
+  /^(?:(?:proxy-)?authorization|cookie|set-cookie|(?:x[-_])?api[-_]?key|password|passwd|secret|client[-_]?secret|jwt[-_]?secret|token|(?:access|refresh|id)[-_]?token|private[-_]?key)$/i;
+
+function redactField(key: string, value: unknown): unknown {
+  return credentialField.test(key) ? "[REDACTED]" : value;
+}
+
 export function createLogger(options: LoggerOptions = {}): Logger {
   let level = options.level ?? "info";
   let minLevel = LEVEL_VALUES[level];
@@ -39,7 +47,7 @@ export function createLogger(options: LoggerOptions = {}): Logger {
   function withBindings(bindings: Record<string, unknown>, root: boolean): Logger {
     function log(severity: LogLevel, msg: string, data?: Record<string, unknown>): void {
       if (LEVEL_VALUES[severity] < minLevel) return;
-      write(JSON.stringify({ level: severity, time: Date.now(), ...bindings, msg, ...data }));
+      write(JSON.stringify({ level: severity, time: Date.now(), ...bindings, msg, ...data }, redactField));
     }
 
     return {

@@ -1,5 +1,14 @@
 # celsian
 
+## 0.7.0
+
+### Patch Changes
+
+- Updated dependencies [0a8bbe3]
+- Updated dependencies [b95eb20]
+  - @celsian/core@0.7.0
+  - @celsian/schema@0.7.0
+
 ## 0.6.9
 
 ### Patch Changes

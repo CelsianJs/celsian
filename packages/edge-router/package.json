@@ -1,6 +1,6 @@
 {
   "name": "@celsian/edge-router",
-  "version": "0.3.18",
+  "version": "0.3.19",
   "private": true,
   "type": "module",
   "main": "src/router.ts",
@@ -15,5 +15,8 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "dependencies": {
+    "@celsian/core": "workspace:*"
   }
 }

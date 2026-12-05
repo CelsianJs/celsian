@@ -1,5 +1,14 @@
 # @celsian/cache
 
+## 0.7.0
+
+### Patch Changes
+
+- 0a8bbe3: Keep response headers consistent with bytes delivered by Node Fetch, including cached responses and streaming errors.
+- Updated dependencies [0a8bbe3]
+- Updated dependencies [b95eb20]
+  - @celsian/core@0.7.0
+
 ## 0.6.9
 
 ## 0.6.8

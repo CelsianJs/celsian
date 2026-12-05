@@ -1,5 +1,13 @@
 # @celsian/edge-router
 
+## 0.3.19
+
+### Patch Changes
+
+- Updated dependencies [0a8bbe3]
+- Updated dependencies [b95eb20]
+  - @celsian/core@0.7.0
+
 ## 0.3.1
 
 ### Patch Changes

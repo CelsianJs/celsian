@@ -1,5 +1,20 @@
 # @celsian/cli
 
+## 0.7.0
+
+### Minor Changes
+
+- e182fa5: Add a Bun HTTP starter to both create commands with a health route and Bun tests.
+
+### Patch Changes
+
+- Updated dependencies [e182fa5]
+- Updated dependencies [0a8bbe3]
+- Updated dependencies [b95eb20]
+  - create-celsian@0.7.0
+  - @celsian/core@0.7.0
+  - @celsian/schema@0.7.0
+
 ## 0.6.9
 
 ### Patch Changes

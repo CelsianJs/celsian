@@ -1,5 +1,11 @@
 # create-celsian
 
+## 0.7.0
+
+### Minor Changes
+
+- e182fa5: Add a Bun HTTP starter to both create commands with a health route and Bun tests.
+
 ## 0.6.9
 
 ### Patch Changes

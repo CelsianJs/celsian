@@ -1,5 +1,6 @@
 // @celsian/cache, HTTP response caching
 
+import { decodedRangeError, hasDecodedFetchBody, removeEncodedMetadata } from "@celsian/core/fetch-representation";
 import type { KVStore } from "./store.js";
 
 export interface CachedResponse {
@@ -16,6 +17,8 @@ export interface CachedResponse {
   body: string;
   /** Body encoding. Absent on entries written before binary-safe storage. */
   encoding?: "base64";
+  /** True when stored encoding metadata describes the stored bytes. */
+  representationChecked?: true;
   cachedAt: number;
 }
 
@@ -566,6 +569,8 @@ export function createResponseCache(options: ResponseCacheOptions) {
   }
 
   function canReplaySharedResponse(cached: CachedResponse): boolean {
+    // Older encoded entries have no provenance. Refill them once from the origin.
+    if (cached.headers["content-encoding"] && !cached.representationChecked) return false;
     const cacheControl = cached.headers["cache-control"] ?? null;
     if (hasDirective(cacheControl, SHARED_CACHE_PROHIBITED_DIRECTIVES) || hasZeroMaxAge(cacheControl)) {
       return false;
@@ -682,6 +687,8 @@ export function createResponseCache(options: ResponseCacheOptions) {
      */
     async function executeAndStore(): Promise<Response> {
       const response = await handler();
+      const rangeError = decodedRangeError(response);
+      if (rangeError) return rangeError;
 
       // Only cache successful responses
       if (!statusCodes.includes(response.status)) {
@@ -701,6 +708,7 @@ export function createResponseCache(options: ResponseCacheOptions) {
       // fonts, PDFs, protobuf and gzip bodies on the MISS as well as the HIT.
       const bytes = new Uint8Array(await response.clone().arrayBuffer());
       const replayHeaders = new Headers(response.headers);
+      if (hasDecodedFetchBody(response)) removeEncodedMetadata(replayHeaders);
       const mergedVary = mergeVary(replayHeaders.get("vary"), varyHeaders);
       if (mergedVary) replayHeaders.set("vary", mergedVary);
 
@@ -726,6 +734,7 @@ export function createResponseCache(options: ResponseCacheOptions) {
           headers: responseHeaders,
           body: bytesToBase64(bytes),
           encoding: "base64",
+          representationChecked: true,
           cachedAt: Date.now(),
           ...(keyBase === undefined ? {} : { keyBase }),
         },

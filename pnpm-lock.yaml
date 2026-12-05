@@ -356,7 +356,11 @@ importers:
         specifier: workspace:*
         version: link:../core
 
-  packages/cache: {}
+  packages/cache:
+    dependencies:
+      '@celsian/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/celsian:
     dependencies:
@@ -429,6 +433,10 @@ importers:
   packages/create-celsian: {}
 
   packages/edge-router:
+    dependencies:
+      '@celsian/core':
+        specifier: workspace:*
+        version: link:../core
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^5.20260901.1

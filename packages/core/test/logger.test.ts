@@ -30,6 +30,23 @@ describe("Logger", () => {
     expect(parsed.url).toBe("/test");
   });
 
+  it("masks nested credential fields across bindings and data while retaining diagnostic metadata", () => {
+    const lines: string[] = [];
+    const headers = { Authorization: "fixture-auth", "content-type": "application/json" };
+    const logger = createLogger({ bindings: { headers }, destination: (line) => lines.push(line) });
+    logger.child({ client_secret: "fixture-client" }).warn("retry", {
+      attempts: [{ refreshToken: "fixture-refresh", tokenCount: 2 }],
+    });
+
+    expect(lines[0]).not.toContain("fixture-");
+    expect(JSON.parse(lines[0])).toMatchObject({
+      headers: { Authorization: "[REDACTED]", "content-type": "application/json" },
+      client_secret: "[REDACTED]",
+      attempts: [{ refreshToken: "[REDACTED]", tokenCount: 2 }],
+    });
+    expect(headers.Authorization).toBe("fixture-auth");
+  });
+
   it("should respect log level filtering", () => {
     const lines: string[] = [];
     const logger = createLogger({
