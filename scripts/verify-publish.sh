@@ -179,7 +179,7 @@ done
 
 smoke_generated_app() {
   local app_dir="$1"
-  local health_check="${2:-0}"
+  local template="${2:-full}"
   (
     cd "$app_dir"
     # Exercise the same startup inputs as a clean Git export of the starter.
@@ -224,9 +224,9 @@ NODE
       echo "$build_output"
       exit 1
     fi
-    if [ "$health_check" = "1" ]; then
-      node "$ROOT_DIR/scripts/smoke-start-health.mjs"
-    fi
+    for mode in unset production development; do
+      node "$ROOT_DIR/scripts/smoke-start-health.mjs" "$template" "$mode"
+    done
   )
 }
 
@@ -236,16 +236,12 @@ if [ ! -x "$CREATE_CELSIAN_BIN" ]; then
 else
   app_name="create-celsian-default-smoke"
   (cd "$CONSUMER_DIR" && "$CREATE_CELSIAN_BIN" "$app_name" >/dev/null)
-  smoke_generated_app "$CONSUMER_DIR/$app_name" 1
+  smoke_generated_app "$CONSUMER_DIR/$app_name" full
 
   for template in full basic rest-api rpc-api; do
     app_name="create-celsian-$template-smoke"
     (cd "$CONSUMER_DIR" && "$CREATE_CELSIAN_BIN" "$app_name" --template "$template" >/dev/null)
-    if [ "$template" = "full" ]; then
-      smoke_generated_app "$CONSUMER_DIR/$app_name" 1
-    else
-      smoke_generated_app "$CONSUMER_DIR/$app_name"
-    fi
+    smoke_generated_app "$CONSUMER_DIR/$app_name" "$template"
   done
 fi
 
@@ -255,12 +251,12 @@ if [ ! -x "$CELSIAN_BIN" ]; then
 else
   app_name="celsian-cli-default-smoke"
   (cd "$CONSUMER_DIR" && "$CELSIAN_BIN" create "$app_name" >/dev/null)
-  smoke_generated_app "$CONSUMER_DIR/$app_name" 1
+  smoke_generated_app "$CONSUMER_DIR/$app_name" full
 
   for template in basic rest-api rpc-api; do
     app_name="celsian-cli-$template-smoke"
     (cd "$CONSUMER_DIR" && "$CELSIAN_BIN" create "$app_name" --template "$template" >/dev/null)
-    smoke_generated_app "$CONSUMER_DIR/$app_name"
+    smoke_generated_app "$CONSUMER_DIR/$app_name" "$template"
   done
 fi
 

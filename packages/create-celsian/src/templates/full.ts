@@ -1,4 +1,5 @@
 import { CELSIAN_VERSION, DEPS, DEV_DEPS } from "../versions.js";
+import { START_ARGS, START_MODE } from "./node-start.js";
 import { NPMRC } from "./npmrc.js";
 
 // Shipped both as `.env.example` (committed) and `.env` (gitignored) so the
@@ -37,7 +38,7 @@ export const fullTemplate: Record<string, string> = {
         // tsx >=4.16 forwards --env-file to Node, so PORT/JWT_SECRET from .env are loaded
         dev: "npx tsx --env-file=.env --watch src/index.ts",
         build: "tsc",
-        start: "node --require ./start-mode.cjs dist/index.js",
+        start: START_ARGS.join(" "),
         test: "npx vitest run",
         lint: "npx tsc --noEmit",
       },
@@ -90,6 +91,7 @@ export const fullTemplate: Record<string, string> = {
   // Only npm run dev loads this file. npm start uses the host environment.
   ".env": ENV_FILE,
 
+  "start-mode.cjs": START_MODE,
   ".npmrc": NPMRC,
   ".gitignore": `node_modules/
 dist/
@@ -580,10 +582,6 @@ export async function generateDailyReport(): Promise<void> {
 `,
 
   // ─── src/index.ts ───
-  // Apply the startup mode before framework modules read the environment.
-  "start-mode.cjs": `if (process.env.NODE_ENV !== 'development') process.env.NODE_ENV = 'production';
-`,
-
   "vitest.config.ts": `import { randomBytes } from 'node:crypto';
 import { defineConfig } from 'vitest/config';
 
@@ -860,11 +858,14 @@ COPY package.json package-lock.json* .npmrc* ./
 RUN npm ci --omit=dev --ignore-scripts
 
 COPY --from=builder /app/dist ./dist
+COPY start-mode.cjs ./
+# A restrictive checkout umask can leave these root-owned files unreadable to appuser.
+RUN chmod 0444 package.json start-mode.cjs
 
 USER appuser
 EXPOSE 3000
 
-CMD ["node", "dist/index.js"]
+CMD ${JSON.stringify(START_ARGS)}
 `,
 
   // ─── README.md ───

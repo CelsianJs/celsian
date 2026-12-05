@@ -1,4 +1,5 @@
 import { CELSIAN_VERSION, DEPS, DEV_DEPS } from "../versions.js";
+import { START_ARGS, START_MODE } from "./node-start.js";
 import { NPMRC } from "./npmrc.js";
 
 export const restApiTemplate = {
@@ -11,7 +12,7 @@ export const restApiTemplate = {
         // tsx forwards --env-file to Node, so .env is loaded for PORT/CORS_ORIGIN
         dev: "npx tsx --env-file=.env --watch src/index.ts",
         build: "tsc",
-        start: "node dist/index.js",
+        start: START_ARGS.join(" "),
         test: "npx vitest run",
         lint: "npx tsc --noEmit",
       },
@@ -144,9 +145,11 @@ describe('users', () => {
   });
 });
 `,
-  ".env": `PORT=3000
+  ".env": `NODE_ENV=development
+PORT=3000
 CORS_ORIGIN=http://localhost:3000
 `,
+  "start-mode.cjs": START_MODE,
   ".npmrc": NPMRC,
   ".gitignore": `node_modules/
 dist/
@@ -184,7 +187,7 @@ curl -X POST http://localhost:3000/users \\
 
 - \`npm run dev\` -- start the dev server with hot reload (loads \`.env\`)
 - \`npm run build\` -- compile TypeScript to \`dist/\`
-- \`npm start\` -- run the compiled server
+- \`npm start\` -- run the compiled server with host-provided settings. The default production bind is 0.0.0.0. Set \`HOST\` and \`PORT\` to override it. Only \`NODE_ENV=development\` opts in to development mode.
 - \`npm test\` -- run the Vitest suite in \`test/\`
 - \`npm run lint\` -- typecheck \`src/\` with \`tsc --noEmit\`
 
