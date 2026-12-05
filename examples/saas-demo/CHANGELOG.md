@@ -1,5 +1,14 @@
 # @celsian/example-saas-demo
 
+## 0.0.19
+
+### Patch Changes
+
+- Updated dependencies [0a8bbe3]
+- Updated dependencies [b95eb20]
+  - @celsian/core@0.7.0
+  - @celsian/jwt@0.7.0
+
 ## 0.0.18
 
 ### Patch Changes

@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > notices. `pnpm check:root-changelog` now fails CI when this file's newest entry is
 > behind `packages/core/package.json`, so the third time cannot happen quietly.
 
+## [0.7.0]
+
+- Generate a Bun HTTP starter with either create command. The starter includes a health route and Bun tests and reports the bound address at startup.
+- Node HTTP responses and the response cache now preserve representation metadata appropriate to the bytes being served. Decoded partial responses receive a non-cacheable gateway error.
+- The built-in JSON logger masks common credential field names in structured data and child bindings.
+
 ## [0.6.9]
 
 ### Deployment

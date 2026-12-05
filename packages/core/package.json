@@ -1,6 +1,6 @@
 {
   "name": "@celsian/core",
-  "version": "0.6.9",
+  "version": "0.7.0",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -45,7 +45,12 @@
       "import": "./dist/plugins/analytics.js",
       "default": "./dist/plugins/analytics.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./fetch-representation": {
+      "types": "./dist/fetch-representation.d.ts",
+      "import": "./dist/fetch-representation.js",
+      "default": "./dist/fetch-representation.js"
+    }
   },
   "files": [
     "dist"

@@ -1,5 +1,13 @@
 # @celsian/core
 
+## 0.7.0
+
+### Patch Changes
+
+- 0a8bbe3: Keep response headers consistent with bytes delivered by Node Fetch, including cached responses and streaming errors.
+- b95eb20: Mask common credential fields in structured JSON logs, including nested data and child logger bindings.
+  - @celsian/schema@0.7.0
+
 ## 0.6.9
 
 ### Patch Changes

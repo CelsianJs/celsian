@@ -10,6 +10,7 @@
 // Every assertion on the wire here goes through a real listening server. The
 // inject() result is asserted next to it, because the two disagreeing was the bug.
 
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CelsianApp, createApp } from "../src/app.js";
 import { getFastPayload } from "../src/fast-response.js";
@@ -223,5 +224,43 @@ describe("a Response nobody touched still takes the snapshot write", () => {
     expect(viaNode.headers.get("content-length")).toBe("11");
     expect(viaNode.headers.getSetCookie()).toHaveLength(1);
     expect(await viaNode.json()).toEqual({ ok: true });
+  });
+});
+
+describe("HTTP representation headers", () => {
+  it("streams a fetched response with headers matching the delivered bytes", async () => {
+    const text = "ordinary health fixture";
+    const bytes = new Uint8Array(gzipSync(text));
+    const headers = new Headers({ "content-encoding": "gzip", "content-length": String(bytes.length) });
+    headers.append("set-cookie", "a=fixture");
+    headers.append("set-cookie", "b=fixture");
+    const app = createApp();
+    let base = "";
+    app.get("/encoded", () => new Response(bytes, { headers }));
+    app.get("/forward", () => fetch(base + "/encoded"));
+    app.get("/with-header", (_req, reply) => {
+      reply.header("x-route", "fixture");
+      return fetch(base + "/encoded");
+    });
+    app.get("/cached", () => new Response(null, { status: 304, headers }));
+    app.route({ method: "HEAD", url: "/metadata", handler: () => new Response(null, { headers }) });
+    base = await listen(app);
+
+    const encoded = await fetch(base + "/encoded");
+    expect(encoded.headers.get("content-encoding")).toBe("gzip");
+    expect(encoded.headers.get("content-length")).toBe(String(bytes.length));
+    expect(await encoded.text()).toBe(text);
+    for (const path of ["/forward", "/with-header"]) {
+      const response = await fetch(base + path);
+      expect(response.headers.get("content-encoding")).toBeNull();
+      expect(response.headers.get("content-length")).toBeNull();
+      expect(response.headers.getSetCookie()).toEqual(["a=fixture", "b=fixture"]);
+      expect(await response.text()).toBe(text);
+    }
+    for (const response of [await fetch(base + "/metadata", { method: "HEAD" }), await fetch(base + "/cached")]) {
+      expect(response.headers.get("content-encoding")).toBe("gzip");
+      expect(response.headers.get("content-length")).toBe(String(bytes.length));
+      expect(response.body).toBeNull();
+    }
   });
 });

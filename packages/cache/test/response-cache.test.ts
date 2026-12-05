@@ -1,7 +1,7 @@
 // @celsian/cache -- Response cache tests
 
 import { describe, expect, it, vi } from "vitest";
-import { createResponseCache } from "../src/response-cache.js";
+import { type CachedResponse, createResponseCache } from "../src/response-cache.js";
 import { MemoryKVStore } from "../src/store.js";
 
 function makeRequest(url: string, method = "GET", headers?: Record<string, string>): Request {
@@ -39,6 +39,28 @@ describe("Response Cache", () => {
     expect(callCount).toBe(1);
 
     store.destroy();
+  });
+
+  it("refills an older encoded entry whose stored representation is unknown", async () => {
+    const store = new MemoryKVStore({ cleanupIntervalMs: 0 });
+    try {
+      const cache = createResponseCache({ store });
+      const request = makeRequest("/legacy");
+      const fresh = () => new Response("current");
+      await cache.cached(request, fresh);
+      const [key] = await store.keys();
+      const previous = (await store.get<CachedResponse>(key))!;
+      delete previous.representationChecked;
+      previous.headers["content-encoding"] = "gzip";
+      await store.set(key, previous);
+
+      const refilled = await cache.cached(request, fresh);
+      expect(refilled.headers.get("x-cache")).toBe("MISS");
+      expect(refilled.headers.has("content-encoding")).toBe(false);
+      expect((await cache.cached(request, fresh)).headers.get("x-cache")).toBe("HIT");
+    } finally {
+      store.destroy();
+    }
   });
 
   it("does not cache POST by default", async () => {

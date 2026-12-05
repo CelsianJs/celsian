@@ -1,6 +1,7 @@
 // @celsian/core -- Carry the reply's headers and cookies onto a finished Response
 
 import { peekHeaders } from "./fast-response.js";
+import { copyResponseWithHeaders } from "./fetch-representation.js";
 import { replyCookies } from "./reply.js";
 import type { CelsianReply } from "./types.js";
 
@@ -93,9 +94,5 @@ export function mergeReplyIntoResponse(
   }
 
   if (merged === null) return response;
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: merged,
-  });
+  return copyResponseWithHeaders(response, merged);
 }

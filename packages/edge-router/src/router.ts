@@ -1,3 +1,4 @@
+import { copyResponseWithHeaders } from "@celsian/core/fetch-representation";
 import { corsHeaders, preflightResponse } from "./cors.js";
 import { compileRoutes, matchRoute } from "./match.js";
 import { proxyRequest } from "./proxy.js";
@@ -140,11 +141,7 @@ export function createEdgeRouter(config: EdgeRouterConfig) {
           for (const [key, value] of Object.entries(cors)) {
             newHeaders.set(key, value);
           }
-          response = new Response(response.body, {
-            status: response.status,
-            statusText: response.statusText,
-            headers: newHeaders,
-          });
+          response = copyResponseWithHeaders(response, newHeaders);
         }
       }
 

@@ -5,6 +5,7 @@ import type { Socket } from "node:net";
 import type { CelsianApp } from "./app.js";
 import { HttpError } from "./errors.js";
 import { getFastPayload, peekHeaders } from "./fast-response.js";
+import { decodedRangeError, hasDecodedFetchBody, removeEncodedMetadata } from "./fetch-representation.js";
 import { readConfinedFile } from "./reply.js";
 import { setRemoteAddress } from "./request.js";
 import { authorizeWSUpgrade, type WSAllowedOrigins, WSConnectionLimiter } from "./websocket.js";
@@ -943,17 +944,22 @@ async function writeNodeResponse(res: ServerResponse, response: Response): Promi
     return;
   }
 
-  res.statusCode = response.status;
-
-  for (const [key, value] of response.headers.entries()) {
-    if (key.toLowerCase() === "set-cookie") continue; // handled below
-    res.setHeader(key, value);
+  response = decodedRangeError(response) ?? response;
+  let headers = response.headers;
+  if (res.req?.method !== "HEAD" && hasDecodedFetchBody(response)) {
+    headers = new Headers(headers);
+    removeEncodedMetadata(headers);
   }
 
-  // BUG-3 fix: preserve multiple Set-Cookie headers (entries() collapses them)
-  const cookies = (response.headers as any).getSetCookie?.() ?? [];
-  if (cookies.length > 0) {
-    res.setHeader("set-cookie", cookies);
+  // A stream can fail on its very first read. Stage its headers only when
+  // writing the first chunk (or ending a successful empty response).
+  function applyHeaders(): void {
+    res.statusCode = response.status;
+    for (const [key, value] of headers) {
+      if (key !== "set-cookie") res.setHeader(key, value);
+    }
+    const cookies = headers.getSetCookie?.() ?? [];
+    if (cookies.length > 0) res.setHeader("set-cookie", cookies);
   }
 
   if (response.body) {
@@ -981,6 +987,7 @@ async function writeNodeResponse(res: ServerResponse, response: Response): Promi
       while (!disconnected && !res.destroyed) {
         const { done, value } = await reader.read();
         if (done || disconnected || res.destroyed) break;
+        if (!res.headersSent) applyHeaders();
         if (!res.write(value)) {
           await new Promise<void>((resolve) => {
             drain = resolve;
@@ -1002,5 +1009,8 @@ async function writeNodeResponse(res: ServerResponse, response: Response): Promi
       reader.releaseLock();
     }
   }
-  if (!res.destroyed) res.end();
+  if (!res.destroyed) {
+    if (!res.headersSent) applyHeaders();
+    res.end();
+  }
 }
