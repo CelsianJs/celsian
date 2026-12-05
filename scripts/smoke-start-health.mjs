@@ -1,11 +1,15 @@
 #!/usr/bin/env node
+import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 
 const port = String(32000 + Math.floor(Math.random() * 10000));
 const canSignalGroup = process.platform !== 'win32';
 const child = spawn('npm', ['start'], {
   cwd: process.cwd(),
-  env: { ...process.env, PORT: port, HOST: '127.0.0.1' },
+  env: {
+    ...process.env, PORT: port, HOST: '127.0.0.1', NODE_ENV: 'production',
+    JWT_SECRET: randomBytes(32).toString('hex'), TRUST_PROXY: 'true', TRUSTED_PROXY_HOPS: '1',
+  },
   stdio: ['ignore', 'pipe', 'pipe'],
   detached: canSignalGroup,
 });

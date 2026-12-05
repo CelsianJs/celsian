@@ -467,7 +467,7 @@ describe("scaffold() filesystem behavior", () => {
     expect(readFileSync(join(result.dir, ".env"), "utf8")).toBe(readFileSync(join(result.dir, ".env.example"), "utf8"));
     const pkg = JSON.parse(readFileSync(join(result.dir, "package.json"), "utf8"));
     expect(pkg.scripts.dev).toContain("--env-file=.env");
-    expect(pkg.scripts.start).toContain("--env-file=.env");
+    expect(pkg.scripts.start).toBe("node --require ./start-mode.cjs dist/index.js");
   });
 
   it.each(["fullstack", "constructor", "toString"])("rejects an unknown template %s", (template) => {

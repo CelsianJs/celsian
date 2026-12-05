@@ -2,7 +2,7 @@ import { CELSIAN_VERSION, DEPS, DEV_DEPS } from "../versions.js";
 import { NPMRC } from "./npmrc.js";
 
 // Shipped both as `.env.example` (committed) and `.env` (gitignored) so the
-// dev/start scripts' --env-file=.env works immediately after scaffolding.
+// dev script's --env-file=.env works immediately after scaffolding.
 const ENV_FILE = `# Server
 PORT=3000
 HOST=0.0.0.0
@@ -37,7 +37,7 @@ export const fullTemplate: Record<string, string> = {
         // tsx >=4.16 forwards --env-file to Node, so PORT/JWT_SECRET from .env are loaded
         dev: "npx tsx --env-file=.env --watch src/index.ts",
         build: "tsc",
-        start: "node --env-file=.env dist/index.js",
+        start: "node --require ./start-mode.cjs dist/index.js",
         test: "npx vitest run",
         lint: "npx tsc --noEmit",
       },
@@ -87,7 +87,7 @@ export const fullTemplate: Record<string, string> = {
   ".env.example": ENV_FILE,
 
   // Scaffolded directly (and gitignored) so `npm run dev` works out of the box.
-  // Both the dev and start scripts load it via --env-file=.env.
+  // Only npm run dev loads this file. npm start uses the host environment.
   ".env": ENV_FILE,
 
   ".npmrc": NPMRC,
@@ -186,7 +186,7 @@ const INSECURE_SECRETS = new Set([
 ]);
 
 // HS256 requires a key of at least 32 bytes. Reject placeholders even when long enough.
-if (process.env.NODE_ENV === 'production' &&
+if (process.env.NODE_ENV !== 'development' &&
     (INSECURE_SECRETS.has(JWT_SECRET.trim()) || Buffer.byteLength(JWT_SECRET.trim(), 'utf8') < 32)) {
   throw new Error(
     '[celsian] FATAL: JWT_SECRET must contain at least 32 bytes and must differ from the scaffold placeholders. ' +
@@ -237,7 +237,7 @@ const CORS_ORIGIN = process.env.CORS_ORIGIN ?? 'http://localhost:3000';
 const TRUST_PROXY = process.env.TRUST_PROXY === 'true';
 const TRUSTED_PROXY_HOPS = Number(process.env.TRUSTED_PROXY_HOPS ?? '1');
 
-if (process.env.NODE_ENV === 'production' && !TRUST_PROXY) {
+if (process.env.NODE_ENV !== 'development' && !TRUST_PROXY) {
   throw new Error(
     '[celsian] FATAL: rate limiting cannot identify clients in production. ' +
     'Set TRUST_PROXY=true (plus TRUSTED_PROXY_HOPS if more than one proxy sits in front of this app) ' +
@@ -247,7 +247,7 @@ if (process.env.NODE_ENV === 'production' && !TRUST_PROXY) {
   );
 }
 
-if (process.env.NODE_ENV === 'production' && (!Number.isInteger(TRUSTED_PROXY_HOPS) || TRUSTED_PROXY_HOPS < 1)) {
+if (process.env.NODE_ENV !== 'development' && (!Number.isInteger(TRUSTED_PROXY_HOPS) || TRUSTED_PROXY_HOPS < 1)) {
   throw new Error(
     '[celsian] FATAL: TRUSTED_PROXY_HOPS must be a positive integer, got ' + String(process.env.TRUSTED_PROXY_HOPS) + '. ' +
     'It is the number of trusted proxies between the client and this app (1 for a single load balancer).'
@@ -490,7 +490,7 @@ export default function rpcRoutes(): PluginFunction {
   "src/routes/auth.ts": `// Auth routes, dev-only token minting
 // GET /auth/token returns a JWT for the seeded demo user so you can try the
 // protected endpoints (PUT/DELETE /users/:id) without building a login flow.
-// The route is NOT registered when NODE_ENV=production.
+// Only explicit development mode registers this route.
 
 import '@celsian/jwt'; // type augmentation for app.jwt
 import type { CelsianApp, PluginFunction } from '@celsian/core';
@@ -502,7 +502,7 @@ import { db } from '../plugins/database.js';
  */
 export default function authRoutes(root: CelsianApp): PluginFunction {
   return function auth(app) {
-    if (process.env.NODE_ENV === 'production') return;
+    if (process.env.NODE_ENV !== 'development') return;
 
     app.get('/auth/token', async (_req, reply) => {
       const demoUser = Array.from(db.users.values())[0];
@@ -580,6 +580,18 @@ export async function generateDailyReport(): Promise<void> {
 `,
 
   // ─── src/index.ts ───
+  // Apply the startup mode before framework modules read the environment.
+  "start-mode.cjs": `if (process.env.NODE_ENV !== 'development') process.env.NODE_ENV = 'production';
+`,
+
+  "vitest.config.ts": `import { randomBytes } from 'node:crypto';
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  test: { env: { JWT_SECRET: randomBytes(32).toString('hex'), TRUST_PROXY: 'true', TRUSTED_PROXY_HOPS: '1' } },
+});
+`,
+
   "src/index.ts": `// {{name}}, Full-stack Celsian API
 // Routes, plugins, background tasks, and cron: all wired up
 
@@ -872,6 +884,11 @@ npm install
 # Start development server (with hot reload: loads .env automatically)
 npm run dev
 \`\`\`
+
+After a clean Git checkout, copy \`.env.example\` to \`.env\` for local development.
+For deployment, build and run \`npm start\` with host-provided settings. Only an explicit
+\`NODE_ENV=development\` enables development defaults. Supply a unique \`JWT_SECRET\`
+of at least 32 bytes and configure the rate limiter for your deployment as described below.
 
 The server starts at **http://localhost:3000**. Open http://localhost:3000/docs for the Swagger UI.
 

@@ -182,6 +182,8 @@ smoke_generated_app() {
   local health_check="${2:-0}"
   (
     cd "$app_dir"
+    # Exercise the same startup inputs as a clean Git export of the starter.
+    rm -f .env
     # Install exactly the scaffolded app manifest after mapping declared Celsian package ranges
     # to the packed artifacts under test. This catches templates that import undeclared
     # @celsian/* packages while still allowing unpublished metadata-only versions to smoke locally.

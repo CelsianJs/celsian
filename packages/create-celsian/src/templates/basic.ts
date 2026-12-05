@@ -11,7 +11,7 @@ export const basicTemplate = {
         // tsx forwards --env-file to Node, so .env is loaded for PORT/CORS_ORIGIN
         dev: "npx tsx --env-file=.env --watch src/index.ts",
         build: "tsc",
-        start: "node --env-file=.env dist/index.js",
+        start: "node dist/index.js",
         test: "npx vitest run",
         lint: "npx tsc --noEmit",
       },
