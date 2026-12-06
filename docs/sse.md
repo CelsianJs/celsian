@@ -145,18 +145,9 @@ source.addEventListener('update', (e) => {
   the client has not read yet wait in server memory, in order, until it catches up or
   disconnects (on Node in the response's write buffer, elsewhere in the stream's queue).
   Keep events small and close channels you no longer need.
-- **`HEAD` gets the headers and no body, and the channel stays open.** The response ends,
-  but the channel is not closed for you and `onClose` does not run, so frames sent to it
-  pile up in memory. Close it yourself:
-
-  ```typescript
-  app.get('/events', (req) => {
-    const channel = hub.subscribe(req);
-    if (req.method === 'HEAD') channel.close();
-    return channel.response;
-  });
-  ```
-
+- **`HEAD` gets the headers and no body, and the channel is closed for you.** The route
+  runs as for `GET`, then its body is cancelled: `onClose` runs once, a hub drops the
+  subscriber, and later `send()` calls are ignored.
 - **`requestTimeout` does not cut a stream.** The app's `requestTimeout` (see
   [Errors](errors.md)) covers the work until the handler returns the `Response`. A
   stream returned in time stays open for as long as its channel does.

@@ -68,6 +68,21 @@ function prefixCoversPath(prefix: string, pathname: string): boolean {
 }
 
 /**
+ * The answer to HEAD: `response`'s status and headers, no body. The body the
+ * route built is cancelled rather than dropped. Nobody else will read it, and
+ * a stream left unread keeps its producer running: an SSE channel stayed open
+ * for good, never ran `onClose`, queued every later frame and stayed in its
+ * hub. A fast response's body is already-serialized bytes, so it is skipped.
+ */
+function headResponse(response: Response): Response {
+  if (getFastPayload(response) === undefined) {
+    const body = response.body;
+    if (body !== null && !body.locked) void body.cancel().catch(() => {});
+  }
+  return new Response(null, { status: response.status, headers: response.headers });
+}
+
+/**
  * The main application class. Provides routing, hooks, plugins, task queues, cron,
  * WebSocket, and request handling -- all built on Web Standard APIs.
  *
@@ -983,7 +998,7 @@ export class CelsianApp {
 
       try {
         let response = await this.runWithTimeout(celsianRequest, reply, match.route, scope, timeout);
-        if (isHead) response = new Response(null, { status: response.status, headers: response.headers });
+        if (isHead) response = headResponse(response);
         const duration = Math.round(performance.now() - start);
         this.log.info("request completed", { method, url: pathname, statusCode: response.status, duration, requestId });
         return this.finish(response, celsianRequest, reply, scope.onResponse);
@@ -991,7 +1006,7 @@ export class CelsianApp {
         const error = wrapNonError(thrown);
         let response = await this.handleError(error, celsianRequest, reply, scope);
         response = await this.applyOnSend(response, celsianRequest, reply, scope.onSend);
-        if (isHead) response = new Response(null, { status: response.status, headers: response.headers });
+        if (isHead) response = headResponse(response);
         const duration = Math.round(performance.now() - start);
         this.log.error("request error", {
           method,
@@ -1007,12 +1022,12 @@ export class CelsianApp {
 
     try {
       let response = await this.runWithTimeout(celsianRequest, reply, match.route, scope, timeout);
-      if (isHead) response = new Response(null, { status: response.status, headers: response.headers });
+      if (isHead) response = headResponse(response);
       return this.finish(response, celsianRequest, reply, scope.onResponse);
     } catch (thrown) {
       let response = await this.handleError(wrapNonError(thrown), celsianRequest, reply, scope);
       response = await this.applyOnSend(response, celsianRequest, reply, scope.onSend);
-      if (isHead) response = new Response(null, { status: response.status, headers: response.headers });
+      if (isHead) response = headResponse(response);
       return this.finish(response, celsianRequest, reply, scope.onResponse);
     }
   }

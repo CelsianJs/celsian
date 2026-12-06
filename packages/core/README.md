@@ -203,7 +203,7 @@ app.get('/events', (req) => {
 hub.broadcast({ event: 'tick', data: { at: Date.now() } });
 ```
 
-`onClose` runs once whenever a channel closes: `channel.close()`, the client leaving, the hub's idle sweep or `hub.closeAll()`. Frames a slow client has not read yet wait in memory, in order. A `HEAD` request gets the headers and no body but leaves the channel open, so close it yourself for `HEAD`. See [docs/sse.md](https://github.com/CelsianJs/celsian/blob/main/docs/sse.md).
+`onClose` runs once whenever a channel closes: `channel.close()`, the client leaving, the hub's idle sweep or `hub.closeAll()`. Frames a slow client has not read yet wait in memory, in order. A `HEAD` request gets the headers and no body, and its channel is closed once the response is built. See [docs/sse.md](https://github.com/CelsianJs/celsian/blob/main/docs/sse.md).
 
 ## WebSocket
 
