@@ -29,9 +29,10 @@ function isOriginAllowed(requestOrigin: string, option: CORSOptions["origin"]): 
   return false;
 }
 
+/** The `Access-Control-Allow-Origin` value. `*` never meets credentials: cors() refuses that pair. */
 function resolveOriginHeader(origin: string, opts: Required<CORSOptions>): string {
   if (!isOriginAllowed(origin, opts.origin)) return "";
-  return opts.origin === "*" && !opts.credentials ? "*" : origin;
+  return opts.origin === "*" ? "*" : origin;
 }
 
 /** Append "Origin" to an existing Vary header value (no duplicates). */
