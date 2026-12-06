@@ -70,6 +70,27 @@ describe("onSend headers merged into a reply helper's response", () => {
     expect(wire).toEqual(expected);
   });
 
+  it("writes the merged headers in the order Headers iterates them, sorted by name", async () => {
+    const app = createApp();
+    app.addHook("onSend", (_req, reply) => {
+      reply.header("x-added", "1");
+      reply.header("a-first", "1");
+    });
+    app.get("/o", (_req, reply) => {
+      reply.header("x-seen", "1");
+      return reply.json({ ok: true });
+    });
+
+    server = await startServer(app, { shutdownTimeout: 200 });
+    const head = await rawHead(server.port, "/o");
+    const names = head
+      .split("\r\n")
+      .slice(1)
+      .map((line) => line.slice(0, line.indexOf(":")))
+      .filter((name) => ["a-first", "content-type", "x-added", "x-seen"].includes(name));
+    expect(names).toEqual(["a-first", "content-type", "x-added", "x-seen"]);
+  });
+
   it("unites Vary values instead of replacing them", async () => {
     const app = createApp();
     app.addHook("onSend", (_req, reply) => {

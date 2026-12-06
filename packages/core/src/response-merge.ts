@@ -125,8 +125,17 @@ function mergeIntoPlain(
     }
   }
   if (next === null) return null;
+  // Insertion sort in place: a response has a handful of headers, and
+  // Array.prototype.sort allocates a work copy for each call.
+  const names = Object.keys(next);
+  for (let i = 1; i < names.length; i++) {
+    const name = names[i] as string;
+    let j = i - 1;
+    for (; j >= 0 && (names[j] as string) > name; j--) names[j + 1] = names[j] as string;
+    names[j + 1] = name;
+  }
   const sorted: Record<string, string> = {};
-  for (const name of Object.keys(next).sort()) sorted[name] = next[name] as string;
+  for (const name of names) sorted[name] = next[name] as string;
   return sorted;
 }
 
