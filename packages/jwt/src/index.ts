@@ -496,6 +496,13 @@ export function jwt(options: JWTOptions): JWTPlugin {
 }
 
 /**
+ * The `Bearer` scheme and the spaces before the token. An auth scheme is
+ * case-insensitive (RFC 9110 section 11.1), so `bearer <token>` from a client
+ * that lowercases it is the same credential as `Bearer <token>`.
+ */
+const BEARER_SCHEME = /^bearer +/i;
+
+/**
  * Shared guard body. `resolve` returns the realm config for this request, or
  * throws when none can be determined, the guard never falls back to "some"
  * realm, because guessing is how one tenant's token authenticates another's.
@@ -505,11 +512,12 @@ function createGuardForConfig(resolve: (request: CelsianRequest) => ResolvedJWTC
     const config = resolve(request);
 
     const auth = request.headers.get("authorization");
-    if (!auth?.startsWith("Bearer ")) {
+    const scheme = auth === null ? null : BEARER_SCHEME.exec(auth);
+    if (scheme === null) {
       return reply.status(401).json({ error: "Missing or invalid authorization header" });
     }
 
-    const token = auth.slice(7);
+    const token = (auth as string).slice(scheme[0].length);
 
     try {
       (request as Record<string, unknown>).user = await verifyWithConfig(config, token);

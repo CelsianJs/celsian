@@ -87,6 +87,40 @@ describe("@celsian/jwt", () => {
 });
 
 describe("createJWTGuard", () => {
+  async function guardedApp() {
+    const app = createApp();
+    await app.register(jwt({ secret: SECRET }), { encapsulate: false });
+    app.get("/protected", {
+      preHandler: createJWTGuard(),
+      handler: (req, reply) => reply.json({ sub: (req as { user?: JWTPayload }).user?.sub }),
+    });
+    const token = await (app.getDecoration("jwt") as JWTNamespace).sign({ sub: "ada" });
+    return { app, token };
+  }
+
+  it.each(["bearer", "BEARER", "bEaReR", "Bearer  "])(
+    "accepts the scheme written as %j, since auth schemes are case-insensitive",
+    async (scheme) => {
+      const { app, token } = await guardedApp();
+      const res = await app.inject({ url: "/protected", headers: { authorization: `${scheme} ${token}` } });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ sub: "ada" });
+    },
+  );
+
+  it.each([
+    ["another scheme", (token: string) => `Basic ${token}`],
+    ["no space after the scheme", (token: string) => `Bearer${token}`],
+    ["a scheme that only starts with bearer", (token: string) => `BearerX ${token}`],
+    ["the bare token", (token: string) => token],
+    ["the scheme with no token", () => "Bearer"],
+  ])("rejects %s with the missing-header answer", async (_label, header) => {
+    const { app, token } = await guardedApp();
+    const res = await app.inject({ url: "/protected", headers: { authorization: header(token) } });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "Missing or invalid authorization header" });
+  });
+
   it("should protect routes with JWT", async () => {
     const app = createApp();
     await app.register(jwt({ secret: SECRET }), { encapsulate: false });
