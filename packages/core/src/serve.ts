@@ -866,7 +866,6 @@ export function nodeToWebRequest(req: IncomingMessage, url: URL): Request {
   return setRemoteAddress(request, req.socket?.remoteAddress);
 }
 
-/** Write a Web Standard Response back to a Node.js ServerResponse, preserving Set-Cookie headers. */
 const NON_ASCII_HEADER_BYTE = /[\x80-\xff]/;
 
 /** True when a header value holds a character from U+0080 to U+00FF. */
@@ -882,6 +881,7 @@ function hasNonAsciiHeaderValue(headers: Record<string, string | string[]>): boo
   return false;
 }
 
+/** Write a Web Standard Response back to a Node.js ServerResponse, preserving Set-Cookie headers. */
 export async function writeWebResponse(res: ServerResponse, response: Response): Promise<void> {
   try {
     await writeNodeResponse(res, response);
