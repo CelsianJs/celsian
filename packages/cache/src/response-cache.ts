@@ -1,6 +1,10 @@
 // @celsian/cache, HTTP response caching
 
-import { decodedRangeError, hasDecodedFetchBody, removeEncodedMetadata } from "@celsian/core/fetch-representation";
+import {
+  decodedRangeError,
+  hasDecodedFetchBody,
+  removeEncodedMetadata,
+} from "@celsian/core/internal/fetch-representation";
 import type { KVStore } from "./store.js";
 
 export interface CachedResponse {

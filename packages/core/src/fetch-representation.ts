@@ -1,3 +1,10 @@
+// @celsian/core -- how Node Fetch represents a decoded body (internal)
+//
+// Internal: exported as `@celsian/core/internal/fetch-representation` for
+// @celsian/cache and @celsian/edge-router only. Not public API; it can change
+// in any release. The older `@celsian/core/fetch-representation` path is a
+// deprecated alias kept for packages built against 0.7.0.
+
 // Node's built-in Fetch exposes decoded bytes with the original HTTP headers.
 // Undici 7.11 added zstd decoding when node:zlib provides the decoder.
 const undiciVersion = typeof process === "undefined" ? undefined : process.versions?.undici;

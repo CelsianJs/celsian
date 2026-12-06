@@ -9,7 +9,7 @@ import {
   type NodeRequest,
   nodeTargetUrl,
   normalizedOrigin,
-} from "@celsian/core/node-request";
+} from "@celsian/core/internal/node-request";
 
 // Keep stream ownership and HTTP conversion identical to the built-in Node server.
 export { nodeToWebRequest, writeWebResponse } from "@celsian/core";

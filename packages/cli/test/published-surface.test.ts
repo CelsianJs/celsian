@@ -43,6 +43,16 @@ describe("published package surface", () => {
     expect(typeof core.cors).toBe("function");
   });
 
+  it("exports core's cross-package helpers only under ./internal/", () => {
+    const pkg = JSON.parse(readFileSync(join(repoRoot, "packages/core/package.json"), "utf8"));
+    const subpaths = Object.keys(pkg.exports);
+    expect(subpaths).toContain("./internal/node-request");
+    expect(subpaths).toContain("./internal/fetch-representation");
+    expect(subpaths).not.toContain("./node-request");
+    // The 0.7.0 path stays as an alias of the internal one until the next major.
+    expect(pkg.exports["./fetch-representation"]).toEqual(pkg.exports["./internal/fetch-representation"]);
+  });
+
   it("every @celsian/core exports subpath actually resolves", async () => {
     const pkg = JSON.parse(readFileSync(join(repoRoot, "packages/core/package.json"), "utf8"));
     const subpaths = Object.keys(pkg.exports).filter((k) => k.startsWith("./") && k !== "./package.json");

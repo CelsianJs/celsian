@@ -1,4 +1,4 @@
-import { copyResponseWithHeaders } from "@celsian/core/fetch-representation";
+import { copyResponseWithHeaders } from "@celsian/core/internal/fetch-representation";
 import { corsHeaders, preflightResponse } from "./cors.js";
 import { compileRoutes, matchRoute } from "./match.js";
 import { proxyRequest } from "./proxy.js";

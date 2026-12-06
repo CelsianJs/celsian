@@ -1,4 +1,7 @@
-// @celsian/core -- the Web Request that serve() hands the app on Node
+// @celsian/core -- the Web Request that serve() hands the app on Node (internal)
+//
+// Internal: exported as `@celsian/core/internal/node-request` for
+// @celsian/adapter-node only. Not public API; it can change in any release.
 
 import type { IncomingMessage } from "node:http";
 import { HttpError } from "./errors.js";
