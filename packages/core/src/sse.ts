@@ -14,6 +14,17 @@ export interface SSEEvent {
 export interface SSEStreamOptions {
   /** Ping interval in ms to keep connection alive (default: 30000) */
   pingInterval?: number;
+  /**
+   * Queued size, in bytes, at which `send()` starts returning `false` and
+   * `drain()` starts waiting (default: 16384). Frames still queue above it.
+   */
+  highWaterMark?: number;
+  /**
+   * Queued size, in bytes, past which the client counts as too slow: the
+   * channel is closed, its queued frames are dropped, and `onClose` runs
+   * (default: 8 MiB). `Infinity` turns the bound off.
+   */
+  maxBufferedBytes?: number;
   /** Custom headers to include */
   headers?: Record<string, string>;
   /** Called when the client disconnects */
@@ -87,10 +98,24 @@ function formatSSEEvent(event: SSEEvent): string {
  * ```
  */
 export interface SSEChannel {
-  /** Send an SSE event to the client */
-  send(event: SSEEvent): void;
+  /**
+   * Send an SSE event to the client. Returns `false` once the frames waiting
+   * for a slow client reach `highWaterMark` (and when the channel is closed);
+   * await `drain()` before sending more. The frame is queued either way.
+   */
+  send(event: SSEEvent): boolean;
   /** Send raw data (shorthand for `send({ data })`) */
-  sendData(data: unknown): void;
+  sendData(data: unknown): boolean;
+  /**
+   * Resolves once the queued frames fall below `highWaterMark`, or the channel
+   * closes. Resolves at once when nothing is waiting.
+   */
+  drain(): Promise<void>;
+  /**
+   * Bytes sent but not yet taken by the client's connection (frames not yet
+   * encoded count one byte per UTF-16 code unit).
+   */
+  readonly bufferedAmount: number;
   /** Close the SSE stream */
   close(): void;
   /** The Response to return from the route handler */
@@ -110,10 +135,20 @@ const PENDING = 0;
 const WEB = 1;
 const NODE = 2;
 
-/** What serve() on Node gives a claimed channel: write a frame, end the response. */
+/** What serve() on Node gives a claimed channel. */
 export interface SSENodeTarget {
+  /** Write a frame. */
   write(frame: string): void;
+  /** End the response. */
   end(): void;
+  /** End the response at once, dropping what is queued. */
+  destroy(): void;
+  /** Bytes written but not yet flushed to the socket. */
+  buffered(): number;
+  /** Whether a write was refused and the drain listener has yet to run. */
+  needsDrain(): boolean;
+  /** Call `listener` each time the queued bytes drain. */
+  onDrain(listener: () => void): void;
 }
 
 const claims = new WeakMap<ReadableStream<Uint8Array>, (target: SSENodeTarget) => (() => void) | undefined>();
@@ -135,20 +170,50 @@ export function claimSSEBody(body: ReadableStream<Uint8Array>, target: SSENodeTa
  */
 export function createSSEStream(request: Request, options?: SSEStreamOptions): SSEChannel {
   const pingInterval = options?.pingInterval ?? 30_000;
+  const highWaterMark = options?.highWaterMark ?? 16_384;
+  const maxBufferedBytes = options?.maxBufferedBytes ?? 8 * 1024 * 1024;
   const onClose = options?.onClose;
   let isOpen = true;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
 
   let mode = PENDING;
   let pending: string[] = [];
+  let pendingSize = 0;
   let cancelled = false;
   let controller!: ReadableStreamDefaultController<Uint8Array>;
   let target: SSENodeTarget | undefined;
+  let drainWaiters: Array<() => void> = [];
 
   function emit(frame: string): void {
-    if (mode === PENDING) pending.push(frame);
-    else if (mode === WEB) controller.enqueue(encoder.encode(frame));
+    if (mode === PENDING) {
+      pending.push(frame);
+      pendingSize += frame.length;
+    } else if (mode === WEB) controller.enqueue(encoder.encode(frame));
     else (target as SSENodeTarget).write(frame);
+  }
+
+  /** Bytes the client's connection has not taken yet. */
+  function buffered(): number {
+    if (mode === PENDING) return pendingSize;
+    if (mode === WEB) return Math.max(0, -(controller.desiredSize ?? 0));
+    return (target as SSENodeTarget).buffered();
+  }
+
+  /**
+   * Whether the producer should wait. On Node, the response only signals a
+   * drain after it refused a write, so below its own high-water mark it
+   * never counts as full.
+   */
+  function full(queued: number): boolean {
+    if (queued < highWaterMark) return false;
+    return mode !== NODE || (target as SSENodeTarget).needsDrain();
+  }
+
+  function notifyDrain(): void {
+    if (drainWaiters.length === 0 || (isOpen && full(buffered()))) return;
+    const waiters = drainWaiters;
+    drainWaiters = [];
+    for (const resolve of waiters) resolve();
   }
 
   const body = new ReadableStream<Uint8Array>(
@@ -156,20 +221,29 @@ export function createSSEStream(request: Request, options?: SSEStreamOptions): S
       start(c) {
         controller = c;
       },
-      // A reader is waiting: hand it everything sent so far, then each frame as it is sent.
+      // A reader is waiting: hand it everything sent so far, then each frame as
+      // it is sent. Called again each time the reader has taken every frame.
       pull() {
-        if (mode !== PENDING) return;
+        if (mode !== PENDING) {
+          notifyDrain();
+          return;
+        }
         mode = WEB;
         for (const frame of pending) controller.enqueue(encoder.encode(frame));
         pending = [];
+        pendingSize = 0;
         if (!isOpen) controller.close();
+        else notifyDrain();
       },
       cancel() {
         cancelled = true;
         close();
       },
     },
-    { highWaterMark: 0 },
+    // Measure the queue in bytes, so desiredSize reports what a slow reader
+    // has not taken. With a high-water mark of 0, a frame is still handed over
+    // as soon as a reader asks for it.
+    { highWaterMark: 0, size: (chunk) => chunk.byteLength },
   );
 
   claims.set(body, (claimant) => {
@@ -180,9 +254,26 @@ export function createSSEStream(request: Request, options?: SSEStreamOptions): S
     // version (Node 20 and 22 frame each corked write as its own chunk).
     if (pending.length > 0) claimant.write(pending.join(""));
     pending = [];
+    pendingSize = 0;
     if (!isOpen) claimant.end();
+    else {
+      claimant.onDrain(notifyDrain);
+      notifyDrain();
+    }
     return close;
   });
+
+  /** The client is too slow: drop what is queued and close. */
+  function overflow(): void {
+    if (mode === PENDING) {
+      pending = [];
+      pendingSize = 0;
+    } else if (mode === WEB) {
+      cancelled = true;
+      controller.error(new Error(`SSE client too slow: more than ${maxBufferedBytes} bytes queued`));
+    } else (target as SSENodeTarget).destroy();
+    close();
+  }
 
   // Keep-alive ping
   if (pingInterval > 0) {
@@ -203,6 +294,7 @@ export function createSSEStream(request: Request, options?: SSEStreamOptions): S
     request.signal?.removeEventListener("abort", close);
     if (mode === WEB && !cancelled) controller.close();
     else if (mode === NODE) (target as SSENodeTarget).end();
+    notifyDrain();
     onClose?.();
   }
 
@@ -226,12 +318,26 @@ export function createSSEStream(request: Request, options?: SSEStreamOptions): S
 
   const channel: SSEChannel = {
     send(event: SSEEvent) {
-      if (!isOpen) return;
+      if (!isOpen) return false;
       lastActivity = Date.now();
       emit(formatSSEEvent(event));
+      const queued = buffered();
+      if (queued < highWaterMark) return true;
+      if (queued > maxBufferedBytes) {
+        overflow();
+        return false;
+      }
+      return !full(queued);
     },
     sendData(data: unknown) {
-      this.send({ data });
+      return this.send({ data });
+    },
+    drain() {
+      if (!isOpen || !full(buffered())) return Promise.resolve();
+      return new Promise<void>((resolve) => drainWaiters.push(resolve));
+    },
+    get bufferedAmount() {
+      return buffered();
     },
     close,
     get response() {

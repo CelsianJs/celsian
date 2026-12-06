@@ -94,8 +94,10 @@ cleanup timer.
 
 | `SSEChannel` member | Description |
 | --- | --- |
-| `send(event)` | Sends one `SSEEvent`. |
+| `send(event)` | Queues one `SSEEvent`. Returns `false` once the client is not keeping up (see below), or after the channel closed. |
 | `sendData(data)` | Shorthand for `send({ data })`. |
+| `drain()` | Resolves when the queued frames fall below `highWaterMark`, or the channel closes. |
+| `bufferedAmount` | Bytes sent but not yet taken by the client's connection. |
 | `close()` | Ends the stream. |
 | `response` | The `Response` to return from the handler. |
 | `open` | `false` once the client disconnects or `close()` was called. |
@@ -115,6 +117,8 @@ cleanup timer.
 | Option | Default | Notes |
 | --- | --- | --- |
 | `pingInterval` | `30000` | Comment-frame keepalive. Stops proxies idling the connection out. |
+| `highWaterMark` | `16384` | Queued bytes at which `send()` returns `false` and `drain()` waits. |
+| `maxBufferedBytes` | `8388608` (8 MiB) | Queued bytes past which the client counts as too slow: the channel closes, its queued frames are dropped and `onClose` runs. `Infinity` turns the bound off. |
 | `headers` | none | Extra response headers. |
 | `onClose` | none | Called once when the channel closes for any reason: `close()`, the client disconnecting, the hub's idle sweep, or `hub.closeAll()`. |
 
@@ -141,10 +145,23 @@ source.addEventListener('update', (e) => {
 
 - **Frames sent before the handler returns are kept.** They go out first, as soon as the
   response starts.
-- **A slow client costs memory.** `send()` never blocks and never drops a frame. Frames
-  the client has not read yet wait in server memory, in order, until it catches up or
-  disconnects (on Node in the response's write buffer, elsewhere in the stream's queue).
-  Keep events small and close channels you no longer need.
+- **Backpressure: wait for a slow client.** `send()` never blocks. Frames the client has
+  not read yet wait in server memory, in order (on Node in the response's write buffer,
+  elsewhere in the stream's queue). Once they reach `highWaterMark`, `send()` returns
+  `false`; a producer that can wait should then `await channel.drain()`:
+
+  ```ts
+  for await (const row of db.cursor()) {
+    if (!channel.send({ data: row })) await channel.drain();
+  }
+  ```
+
+  A fast client sees no difference. On Node the response's own buffer decides the exact
+  point, so a few frames past `highWaterMark` can queue before `send()` returns `false`.
+- **A client that falls too far behind is dropped.** Past `maxBufferedBytes` (8 MiB by
+  default) the channel closes, its queued frames are discarded and the connection is cut,
+  so one stalled client cannot hold unbounded memory. A hub's `broadcast()` ignores
+  `send()`'s answer, so this bound is what protects a hub.
 - **`HEAD` gets the headers and no body, and the channel is closed for you.** The route
   runs as for `GET`, then its body is cancelled: `onClose` runs once, a hub drops the
   subscriber, and later `send()` calls are ignored.

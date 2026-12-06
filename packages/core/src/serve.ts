@@ -1081,6 +1081,22 @@ function writeSSE(
       }
       resolveDone();
     },
+    destroy() {
+      if (settled) return;
+      settled = true;
+      detach();
+      res.destroy();
+      resolveDone();
+    },
+    buffered() {
+      return res.writableLength;
+    },
+    needsDrain() {
+      return res.writableNeedDrain;
+    },
+    onDrain(listener) {
+      res.on("drain", listener);
+    },
   });
   res.uncork();
   if (closeChannel === undefined && !settled) {
