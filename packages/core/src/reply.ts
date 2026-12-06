@@ -54,6 +54,22 @@ declare module "./types.js" {
 /** Key under which a reply exposes the Set-Cookie values queued by `cookie()` and `clearCookie()`. */
 const REPLY_COOKIES = Symbol.for("celsian.replyCookies");
 
+/** Key under which a reply exposes the last Response its send helpers built. */
+const REPLY_SENT_RESPONSE = Symbol.for("celsian.replySentResponse");
+
+/**
+ * The Response the reply's own helpers (`json()`, `send()`, `html()`,
+ * `stream()`, `redirect()`, and the error shortcuts) last built, if any.
+ *
+ * A handler or hook that calls `reply.json(x)` without returning the result
+ * (a common habit from Fastify) has still decided the answer. Without this
+ * the lifecycle only saw `reply.sent` and answered with an EMPTY body: a 201
+ * with no JSON, a 401 with no error document.
+ */
+export function replySentResponse(reply: CelsianReply): Response | undefined {
+  return (reply as unknown as Record<symbol, Response | null | undefined>)[REPLY_SENT_RESPONSE] ?? undefined;
+}
+
 /**
  * The Set-Cookie values queued on `reply` by `cookie()` / `clearCookie()`, in
  * order. Empty for a reply this module did not create.
@@ -359,9 +375,21 @@ export function createReply(requestUrl?: string | URL, requestHeaders?: Headers)
   const headers: Record<string, string> = {};
   const setCookies: string[] = [];
   let sent = false;
+  let sentResponse: Response | null = null;
+
+  /** Mark the reply sent and remember the Response it built (see `replySentResponse`). */
+  function settle(response: Response): Response {
+    sent = true;
+    sentResponse = response;
+    return response;
+  }
 
   const reply: CelsianReply = {
     [REPLY_COOKIES]: setCookies,
+
+    get [REPLY_SENT_RESPONSE]() {
+      return sentResponse;
+    },
 
     get statusCode() {
       return statusCode;
@@ -393,72 +421,83 @@ export function createReply(requestUrl?: string | URL, requestHeaders?: Headers)
     },
 
     send(data: unknown): Response {
-      sent = true;
       if (data instanceof Response) {
-        return data;
+        return settle(data);
       }
       // No-body status codes (204, 304) or empty data, no content-type added
       if (statusCode === 204 || statusCode === 304 || data === null || data === undefined) {
-        return fastResponse(null, statusCode, { ...headers }, setCookies);
+        return settle(fastResponse(null, statusCode, { ...headers }, setCookies));
       }
       if (typeof data === "string") {
-        return fastResponse(data, statusCode, { "content-type": "text/plain; charset=utf-8", ...headers }, setCookies);
+        return settle(
+          fastResponse(data, statusCode, { "content-type": "text/plain; charset=utf-8", ...headers }, setCookies),
+        );
       }
       // Binary payloads (Uint8Array covers Node Buffer), send raw bytes, never
       // JSON.stringify (which would produce {"0":137,...}). Default content-type
       // is application/octet-stream; an explicitly set content-type header wins.
       if (data instanceof Uint8Array) {
-        return fastResponse(data, statusCode, { "content-type": "application/octet-stream", ...headers }, setCookies);
-      }
-      if (data instanceof ArrayBuffer) {
-        return fastResponse(
-          new Uint8Array(data),
-          statusCode,
-          { "content-type": "application/octet-stream", ...headers },
-          setCookies,
+        return settle(
+          fastResponse(data, statusCode, { "content-type": "application/octet-stream", ...headers }, setCookies),
         );
       }
-      return fastResponse(
-        JSON.stringify(data),
-        statusCode,
-        { "content-type": "application/json; charset=utf-8", ...headers },
-        setCookies,
+      if (data instanceof ArrayBuffer) {
+        return settle(
+          fastResponse(
+            new Uint8Array(data),
+            statusCode,
+            { "content-type": "application/octet-stream", ...headers },
+            setCookies,
+          ),
+        );
+      }
+      return settle(
+        fastResponse(
+          JSON.stringify(data),
+          statusCode,
+          { "content-type": "application/json; charset=utf-8", ...headers },
+          setCookies,
+        ),
       );
     },
 
     html(content: string): Response {
-      sent = true;
-      return fastResponse(content, statusCode, { "content-type": "text/html; charset=utf-8", ...headers }, setCookies);
+      return settle(
+        fastResponse(content, statusCode, { "content-type": "text/html; charset=utf-8", ...headers }, setCookies),
+      );
     },
 
     json(data: unknown): Response {
-      sent = true;
-      return fastResponse(
-        JSON.stringify(data),
-        statusCode,
-        { "content-type": "application/json; charset=utf-8", ...headers },
-        setCookies,
+      return settle(
+        fastResponse(
+          JSON.stringify(data),
+          statusCode,
+          { "content-type": "application/json; charset=utf-8", ...headers },
+          setCookies,
+        ),
       );
     },
 
     stream(readable: ReadableStream): Response {
-      sent = true;
-      return new Response(readable, {
-        status: statusCode,
-        headers: buildHeaders({
-          "content-type": "application/octet-stream",
-          ...headers,
+      return settle(
+        new Response(readable, {
+          status: statusCode,
+          headers: buildHeaders({
+            "content-type": "application/octet-stream",
+            ...headers,
+          }),
         }),
-      });
+      );
     },
 
     redirect(url: string, code = 302, options?: RedirectOptions): Response {
       const location = safeRedirectLocation(url, options?.allowedHosts);
-      sent = true;
-      return new Response(null, {
-        status: code,
-        headers: buildHeaders({ location, ...headers }),
-      });
+      return settle(
+        new Response(null, {
+          status: code,
+          headers: buildHeaders({ location, ...headers }),
+        }),
+      );
     },
 
     cookie(name: string, value: string, options?: CookieOptions) {

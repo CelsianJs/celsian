@@ -1,5 +1,6 @@
 // @celsian/core, Hook store + execution
 
+import { replySentResponse } from "./reply.js";
 import type { CelsianReply, CelsianRequest, HookHandler, OnErrorHandler } from "./types.js";
 
 /** Storage for all lifecycle hook arrays in the 8-hook pipeline. */
@@ -54,7 +55,9 @@ export async function runHooks(
       return result;
     }
     if (reply.sent) {
-      return reply.send(null);
+      // A hook that called e.g. `reply.unauthorized()` without returning it
+      // still answered: send what it built, not an empty body.
+      return replySentResponse(reply) ?? reply.send(null);
     }
   }
   return null;

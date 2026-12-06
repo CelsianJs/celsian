@@ -12,7 +12,7 @@ import { runHooks, runHooksFireAndForget, runOnSendHooks } from "./hooks.js";
 import { createInject, type InjectOptions } from "./inject.js";
 import { createLogger, generateRequestId, type Logger } from "./logger.js";
 import { MemoryQueue, type QueueBackend } from "./queue.js";
-import { createReply, replyCookies } from "./reply.js";
+import { createReply, replyCookies, replySentResponse } from "./reply.js";
 import {
   applyForwardedAuthority,
   buildRequest,
@@ -1156,7 +1156,9 @@ export class CelsianApp {
     if (handlerResult instanceof Response) {
       response = handlerResult;
     } else if (reply.sent) {
-      response = new Response(null, { status: reply.statusCode });
+      // `reply.json(x)` (or any send helper) called without `return`: the
+      // handler still chose the answer, so send it rather than an empty body.
+      response = replySentResponse(reply) ?? new Response(null, { status: reply.statusCode });
     } else if (handlerResult !== null && handlerResult !== undefined) {
       // Auto-serialize non-Response return values (strings → text, objects → JSON)
       if (typeof handlerResult === "string") {
@@ -1188,9 +1190,12 @@ export class CelsianApp {
       response = await this.validateResponse(response, handlerResult, route);
     }
 
-    // 9. preSerialization hooks (skip if empty)
+    // 9. preSerialization hooks (skip if empty). Headers and cookies they set
+    // on the reply are carried onto the response here; they used to reach it
+    // only when some onSend hook happened to be registered too.
     if (scope.preSerialization.length > 0) {
       await runHooks(scope.preSerialization, request, reply);
+      response = mergeReplyIntoResponse(response, reply, null);
     }
 
     // 10. onSend hooks, the resolved chain already runs root → plugin → route.

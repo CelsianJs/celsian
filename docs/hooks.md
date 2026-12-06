@@ -126,12 +126,11 @@ app.route({
 
 ### preSerialization
 
-Runs after the handler returns but before the response body is serialized. Use this to transform response data.
+Runs after the handler returns, before `onSend`. It cannot change the body, which is already built, but headers and cookies it sets on `reply` are applied to the response.
 
 ```typescript
 app.addHook('preSerialization', async (req, reply) => {
-  // Add metadata to all responses
-  // (Note: this hook runs but doesn't currently alter serialization)
+  reply.header('x-served-by', 'api-1');
 });
 ```
 
