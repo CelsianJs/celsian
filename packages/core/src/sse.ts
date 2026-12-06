@@ -95,6 +95,35 @@ export interface SSEChannel {
 }
 
 /**
+ * Where a channel's frames go. Until a consumer shows up they wait as strings;
+ * a Web reader pulling the body takes them as encoded chunks; serve() on Node
+ * can instead claim the body and take them as strings (see claimSSEBody).
+ */
+const PENDING = 0;
+const WEB = 1;
+const NODE = 2;
+
+/** What serve() on Node gives a claimed channel: write a frame, end the response. */
+export interface SSENodeTarget {
+  write(frame: string): void;
+  end(): void;
+}
+
+const claims = new WeakMap<ReadableStream<Uint8Array>, (target: SSENodeTarget) => (() => void) | undefined>();
+
+/**
+ * Let serve() on Node write a channel's frames straight to the response
+ * instead of reading its body stream. Succeeds only for an SSE body nobody has
+ * read, locked or cancelled. Frames sent so far are written at once (and the
+ * response ended if the channel is already closed). Returns the channel's
+ * close, for when the client goes away, or undefined to read the body as usual.
+ */
+export function claimSSEBody(body: ReadableStream<Uint8Array>, target: SSENodeTarget): (() => void) | undefined {
+  const claim = claims.get(body);
+  return claim === undefined || body.locked ? undefined : claim(target);
+}
+
+/**
  * Create an SSE stream for a request.
  */
 export function createSSEStream(request: Request, options?: SSEStreamOptions): SSEChannel {
@@ -103,17 +132,53 @@ export function createSSEStream(request: Request, options?: SSEStreamOptions): S
   let isOpen = true;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
 
-  const stream = new TransformStream<Uint8Array, Uint8Array>();
-  const writer = stream.writable.getWriter();
+  let mode = PENDING;
+  let pending: string[] = [];
+  let cancelled = false;
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let target: SSENodeTarget | undefined;
+
+  function emit(frame: string): void {
+    if (mode === PENDING) pending.push(frame);
+    else if (mode === WEB) controller.enqueue(encoder.encode(frame));
+    else (target as SSENodeTarget).write(frame);
+  }
+
+  const body = new ReadableStream<Uint8Array>(
+    {
+      start(c) {
+        controller = c;
+      },
+      // A reader is waiting: hand it everything sent so far, then each frame as it is sent.
+      pull() {
+        if (mode !== PENDING) return;
+        mode = WEB;
+        for (const frame of pending) controller.enqueue(encoder.encode(frame));
+        pending = [];
+        if (!isOpen) controller.close();
+      },
+      cancel() {
+        cancelled = true;
+        close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+
+  claims.set(body, (claimant) => {
+    if (mode !== PENDING || cancelled) return undefined;
+    mode = NODE;
+    target = claimant;
+    for (const frame of pending) claimant.write(frame);
+    pending = [];
+    if (!isOpen) claimant.end();
+    return close;
+  });
 
   // Keep-alive ping
   if (pingInterval > 0) {
     pingTimer = setInterval(() => {
-      if (isOpen) {
-        writer.write(encoder.encode(": ping\n\n")).catch(() => {
-          close();
-        });
-      }
+      if (isOpen) emit(": ping\n\n");
     }, pingInterval);
   }
 
@@ -127,14 +192,10 @@ export function createSSEStream(request: Request, options?: SSEStreamOptions): S
     }
 
     request.signal?.removeEventListener("abort", close);
-    writer.close().catch(() => {});
+    if (mode === WEB && !cancelled) controller.close();
+    else if (mode === NODE) (target as SSENodeTarget).end();
     onClose?.();
   }
-
-  // Cancelling the readable side rejects writer.closed even when no write or
-  // keep-alive ping is pending. Observe it to release the channel immediately.
-  // Callback errors must not become an unhandled rejection in this observer.
-  writer.closed.then(close, close).catch(() => {});
 
   // Detect client disconnect via abort signal
   if (request.signal?.aborted) close();
@@ -147,7 +208,7 @@ export function createSSEStream(request: Request, options?: SSEStreamOptions): S
     ...options?.headers,
   };
 
-  const response = new Response(stream.readable as ReadableStream<Uint8Array>, {
+  const response = new Response(body, {
     status: 200,
     headers,
   });
@@ -158,10 +219,7 @@ export function createSSEStream(request: Request, options?: SSEStreamOptions): S
     send(event: SSEEvent) {
       if (!isOpen) return;
       lastActivity = Date.now();
-      const formatted = formatSSEEvent(event);
-      writer.write(encoder.encode(formatted)).catch(() => {
-        close();
-      });
+      emit(formatSSEEvent(event));
     },
     sendData(data: unknown) {
       this.send({ data });

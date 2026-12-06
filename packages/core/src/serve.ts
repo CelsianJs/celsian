@@ -9,6 +9,7 @@ import { decodedRangeError, hasDecodedFetchBody, removeEncodedMetadata } from ".
 import { createNodeRequest, finishNodeRequest, type NodeRequest, nodeTargetUrl } from "./node-request.js";
 import { readConfinedFile } from "./reply.js";
 import { setRemoteAddress } from "./request.js";
+import { claimSSEBody } from "./sse.js";
 import { authorizeWSUpgrade, type WSAllowedOrigins, WSConnectionLimiter } from "./websocket.js";
 
 /** Options for `serve()` -- port, host, static files, graceful shutdown. */
@@ -938,6 +939,9 @@ async function writeNodeResponse(res: ServerResponse, response: Response): Promi
   }
 
   if (response.body) {
+    const sse = writeSSE(res, response.body, applyHeaders);
+    if (sse !== undefined) return sse;
+
     const reader = response.body.getReader();
     let disconnected = false;
     let failure: Error | undefined;
@@ -988,4 +992,70 @@ async function writeNodeResponse(res: ServerResponse, response: Response): Promi
     if (!res.headersSent) applyHeaders();
     res.end();
   }
+}
+
+/**
+ * Write an SSE channel's frames straight to `res` (see claimSSEBody), or
+ * return undefined when the body is not an unread SSE stream. Settles as the
+ * stream path did: when the channel closes, or when the client goes away
+ * (rejecting with the response's error, if it has one).
+ */
+function writeSSE(
+  res: ServerResponse,
+  body: ReadableStream<Uint8Array>,
+  applyHeaders: () => void,
+): Promise<void> | undefined {
+  let settled = false;
+  let resolveDone!: () => void;
+  let rejectDone!: (error: Error) => void;
+  const done = new Promise<void>((resolve, reject) => {
+    resolveDone = resolve;
+    rejectDone = reject;
+  });
+  let failure: Error | undefined;
+  let closeChannel: (() => void) | undefined;
+  const detach = () => {
+    res.off("close", onClose);
+    res.off("error", onError);
+  };
+  const onClose = () => {
+    if (settled) return;
+    settled = true;
+    detach();
+    failure ??= res.errored ?? undefined;
+    closeChannel?.();
+    if (failure) rejectDone(failure);
+    else resolveDone();
+  };
+  const onError = (error: Error) => {
+    failure = error;
+    onClose();
+  };
+  res.once("close", onClose);
+  res.once("error", onError);
+  // Frames sent before the handler returned go out in one socket write.
+  res.cork();
+  closeChannel = claimSSEBody(body, {
+    write(frame) {
+      if (settled || res.destroyed) return;
+      if (!res.headersSent) applyHeaders();
+      res.write(frame);
+    },
+    end() {
+      if (settled) return;
+      settled = true;
+      detach();
+      if (!res.destroyed) {
+        if (!res.headersSent) applyHeaders();
+        res.end();
+      }
+      resolveDone();
+    },
+  });
+  res.uncork();
+  if (closeChannel === undefined && !settled) {
+    detach();
+    return undefined;
+  }
+  return done;
 }
