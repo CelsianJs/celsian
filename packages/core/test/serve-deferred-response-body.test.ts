@@ -173,3 +173,40 @@ describe("a deferred response body", () => {
     }
   });
 });
+
+describe("a fast response that gains headers in onSend", () => {
+  function hookedApp(): CelsianApp {
+    const app = createApp();
+    app.addHook("onSend", (_req, reply) => {
+      reply.header("x-app", "bench");
+      reply.header("x-version", "2");
+      reply.cookie("seen", "1", { path: "/" });
+    });
+    app.get("/hooked", (_req, reply) => reply.header("x-version", "1").json({ ok: true }));
+    return app;
+  }
+
+  it("is still written in one piece with its length, the hook's headers and cookie", async () => {
+    const base = await listen(hookedApp());
+    const res = await fetch(`${base}/hooked`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-length")).toBe("11");
+    expect(res.headers.get("transfer-encoding")).toBeNull();
+    expect(res.headers.get("x-app")).toBe("bench");
+    expect(res.headers.get("x-version")).toBe("2");
+    expect(res.headers.getSetCookie()).toEqual(["seen=1; HttpOnly; Path=/; SameSite=Lax"]);
+    expect(await res.text()).toBe('{"ok":true}');
+  });
+
+  it("matches what inject() returns", async () => {
+    const app = hookedApp();
+    const injected = await app.inject({ method: "GET", url: "/hooked" });
+    const base = await listen(app);
+    const served = await fetch(`${base}/hooked`);
+    for (const name of ["content-type", "x-app", "x-version"]) {
+      expect(served.headers.get(name)).toBe(injected.headers.get(name));
+    }
+    expect(served.headers.getSetCookie()).toEqual(injected.headers.getSetCookie());
+    expect(await served.text()).toBe(await injected.text());
+  });
+});

@@ -212,6 +212,21 @@ export function fastResponse(
   return res;
 }
 
+/**
+ * `response` with `headers` instead of its own, still written from its payload
+ * by the Node adapter. Only for a deferred fast response whose body nobody has
+ * built (otherwise undefined, and the caller copies the Response as usual).
+ */
+export function withFastHeaders(response: Response, headers: Headers): Response | undefined {
+  const payload = getFastPayload(response);
+  if (payload === undefined || !payload.deferred || payload.materialized !== undefined) return undefined;
+  const plain: Record<string, string> = {};
+  for (const [key, value] of headers) {
+    if (key !== "set-cookie") plain[key] = value;
+  }
+  return fastResponse(payload.body, response.status, plain, headers.getSetCookie(), true);
+}
+
 /** Retrieve the fast-write payload from a Response, or undefined if it has none. */
 export function getFastPayload(res: Response): FastPayload | undefined {
   return (res as unknown as Record<symbol, FastPayload | undefined>)[FAST];

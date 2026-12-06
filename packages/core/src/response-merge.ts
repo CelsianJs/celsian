@@ -1,6 +1,6 @@
 // @celsian/core -- Carry the reply's headers and cookies onto a finished Response
 
-import { peekHeaders } from "./fast-response.js";
+import { peekHeaders, withFastHeaders } from "./fast-response.js";
 import { copyResponseWithHeaders } from "./fetch-representation.js";
 import { replyCookies } from "./reply.js";
 import type { CelsianReply } from "./types.js";
@@ -45,7 +45,8 @@ function setCookiesOf(headers: Headers): string[] {
  * appended, each at most once, never overwritten.
  *
  * Returns `response` itself when there is nothing to add, so the common path
- * allocates nothing and keeps the Node adapter's fast-write payload.
+ * allocates nothing and keeps the Node adapter's fast-write payload. A
+ * deferred fast response that gains headers stays a fast response.
  */
 export function mergeReplyIntoResponse(
   response: Response,
@@ -94,5 +95,5 @@ export function mergeReplyIntoResponse(
   }
 
   if (merged === null) return response;
-  return copyResponseWithHeaders(response, merged);
+  return withFastHeaders(response, merged) ?? copyResponseWithHeaders(response, merged);
 }
