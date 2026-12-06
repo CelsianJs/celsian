@@ -31,6 +31,21 @@ describe("SSE framing", () => {
   });
 });
 
+describe("SSE single-line fields", () => {
+  it.each(["\n", "\r\n", "\r"])("strips %j from event and id", async (newline) => {
+    const channel = createSSEStream(new Request("http://localhost/events"), { pingInterval: 0 });
+    const reader = bodyOf(channel.response).getReader();
+    try {
+      channel.send({ event: `tick${newline}data: forged`, id: `7${newline}retry: 1`, data: "ok" });
+      const { value } = await reader.read();
+      expect(new TextDecoder().decode(value)).toBe("event: tickdata: forged\nid: 7retry: 1\ndata: ok\n\n");
+    } finally {
+      await reader.cancel();
+      channel.close();
+    }
+  });
+});
+
 describe("SSE connection ownership", () => {
   it("does not retain a pre-aborted subscriber or allocate a surviving ping timer", async () => {
     vi.useFakeTimers();

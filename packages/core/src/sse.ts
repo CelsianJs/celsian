@@ -31,7 +31,11 @@ const encoder = new TextEncoder();
  * into the victim's stream, so they are removed rather than trusted.
  */
 function sanitizeSSEField(value: string): string {
-  return value.replace(/[\r\n]/g, "");
+  return hasLineBreak(value) ? value.replace(/[\r\n]/g, "") : value;
+}
+
+function hasLineBreak(value: string): boolean {
+  return value.indexOf("\n") !== -1 || value.indexOf("\r") !== -1;
 }
 
 /**
@@ -57,9 +61,12 @@ function formatSSEEvent(event: SSEEvent): string {
   // EventSource treats LF, CRLF and lone CR as line endings. Prefix every
   // logical line so a CR in application data cannot forge another SSE field.
   const data = typeof event.data === "string" ? event.data : JSON.stringify(event.data);
-  const lines = data.split(/\r\n|[\r\n]/);
-  for (const line of lines) {
-    result += `data: ${line}\n`;
+  if (!hasLineBreak(data)) {
+    result += `data: ${data}\n`;
+  } else {
+    for (const line of data.split(/\r\n|[\r\n]/)) {
+      result += `data: ${line}\n`;
+    }
   }
 
   result += "\n"; // Empty line terminates the event
