@@ -11,11 +11,13 @@ packages/
   core/        -- Router, hooks, context, errors, logger, plugins (zero runtime deps)
   schema/      -- Schema validation adapters (Zod, TypeBox, Valibot) via StandardSchema
   rpc/         -- Type-safe RPC with client generation and OpenAPI output
-  cli/         -- Dev server, build, scaffolding, route listing
+  cli/         -- `celsian` CLI: dev, build, create, generate, routes, openapi, validate, deploy
+  mcp/         -- MCP server (stdio, `celsian-mcp`): routes, OpenAPI, request validation, docs search
   jwt/         -- JWT auth plugin (jose)
   cache/       -- Response cache, session store
   compress/    -- Gzip/Deflate compression middleware
   rate-limit/  -- Fixed-window rate limiter
+  ws-redis/    -- Redis fan-out for WebSocket broadcasts across nodes
   adapter-*/   -- Platform-specific HTTP adapters
   platform/    -- Deployment providers (stub implementations)
   queue-redis/ -- Redis-backed task queue
@@ -44,6 +46,17 @@ pnpm lint             # Biome linter
 pnpm lint:fix         # Biome auto-fix
 pnpm typecheck        # TypeScript type checking (tsc --noEmit)
 pnpm bench            # Run benchmarks
+```
+
+The CLI inspects an app without starting it. Every command takes `--help`, and
+`routes`, `openapi`, `validate`, `generate` and `create` take `--json` (one JSON
+document on stdout, stable error codes, exit 1 on failure):
+
+```bash
+npx celsian routes --json              # route table of src/index.ts (or --entry <file>)
+npx celsian openapi                    # the app's OpenAPI document
+npx celsian validate POST /users --body '{"name":"Ada"}'   # check a request against the route's schemas
+npx celsian-mcp --cwd .                # the same, plus docs search, over MCP (stdio)
 ```
 
 ## Testing
@@ -115,7 +128,18 @@ The SSE hub uses `hub.subscribe(request)` which returns an `SSEChannel` with a `
 const channel = hub.subscribe(req);
 return channel.response;
 ```
-There is NO `hub.connect()` method.
+There is NO `hub.connect()` method. `channel.send()` returns `false` when the client is
+not keeping up; `await channel.drain()` before sending more. A client more than
+`maxBufferedBytes` (8 MiB) behind is disconnected.
+
+### Request body
+`req.parsedBody` holds the parsed JSON, form, multipart or text body. The raw readers
+(`req.text()`, `req.json()`, `req.formData()`, `req.arrayBuffer()`, `req.bytes()`, ...)
+still work after parsing: they replay the bytes the parser kept.
+
+### Hook errors
+A throwing `onSend` hook fails the request (the error handler answers). Throws in
+`onResponse`, `onError` and the error handler are logged with the request id.
 
 ### JWT Plugin Types
 `@celsian/jwt` uses declaration merging to type `app.jwt` and `request.user`. After `import { jwt } from '@celsian/jwt'`, TypeScript knows `app.jwt.sign()` and `app.jwt.verify()` exist. `createJWTGuard()` can be called with no arguments if the JWT plugin is registered.

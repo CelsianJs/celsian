@@ -30,6 +30,8 @@ throw new HttpError(403, 'Admin access required');
 throw new HttpError(409, 'Email already registered', { code: 'EMAIL_TAKEN' });
 ```
 
+`@celsian/rpc` answers procedure calls with its own codes (`PARSE_ERROR`, `NOT_FOUND`, ...), listed in its README.
+
 ## Codes the framework emits
 
 These codes come from CelsianJS itself (request parsing, routing, and validation) before your handler runs, or when it throws a known error type.
@@ -44,6 +46,12 @@ These codes come from CelsianJS itself (request parsing, routing, and validation
 | `METHOD_NOT_ALLOWED` | 405 | The path matched a route, but not for this HTTP method. | Use a method the route defines. The `Allow` header lists permitted methods. |
 | `PAYLOAD_TOO_LARGE` | 413 | A body Celsian parses (JSON, form, multipart, text, or a custom content-type parser) exceeded the app's `bodyLimit` (default 1 MB). A body your handler reads itself, for a content type Celsian does not parse, is not capped. | Reduce the payload, or raise it with `createApp({ bodyLimit })` (`0` disables the check). |
 | `GATEWAY_TIMEOUT` | 504 | The route's hooks, body parsing and handler did not produce a response within the app's `requestTimeout` (default 30 s). `req.signal` aborts at the same moment. | Make the work faster, stop it when `req.signal` aborts, or raise it with `createApp({ requestTimeout })`. `0` or `Infinity` disables the timeout, and values above 2^31-1 ms (about 24.8 days) are honoured as given. |
+| `INVALID_PATH_PARAM` | 400 | A `Router` built with `new Router({ strictParams: true })` matched a parameter that decodes to a value containing `/`, `\` or a NUL byte (for example `%2F`), which would let one segment carry a path. The app's own router does not set `strictParams`. | Encode the value without separators, or leave `strictParams` off if the route really accepts them. |
+| `INVALID_REDIRECT` | 400 | `reply.redirect()` was given a URL that is protocol-relative (`//host`), contains control characters, or does not start with `/`, `http://` or `https://`. Often the URL came from user input such as `?next=`. | Redirect to a path or an absolute `http(s)` URL you have checked. |
+| `RESPONSE_VALIDATION_FAILED` | 500 | A route that declares `schema.response` returned a body that does not match it. The response body is generic; the issues go to the app's logger (or stderr without one). | Fix the handler or the schema. Turn the check off with `createApp({ validateResponses: false })` if you only want the schema for OpenAPI. |
+| `TOO_MANY_FILES` | 413 | A multipart upload handled by the `upload()` plugin had more files than its `maxFiles`. | Send fewer files, or raise `maxFiles`. |
+| `FILE_TOO_LARGE` | 413 | A file in a multipart upload handled by `upload()` was larger than its `maxFileSize`. | Send a smaller file, or raise `maxFileSize` (and `bodyLimit`, which caps the whole body first). |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | A file handled by `upload()` has a type outside its `allowedMimeTypes`, or its content does not match the type it declares. | Send an allowed type, or add it to `allowedMimeTypes`. |
 
 ## Codes from `HttpError`
 
@@ -88,7 +96,7 @@ The convenience methods on `reply` set both the status and a fixed code:
 
 ## Unhandled errors
 
-If a handler throws something that is not an `HttpError` or `ValidationError` (a plain `Error`, or a thrown non-Error value), CelsianJS responds with status `500` and code `INTERNAL_SERVER_ERROR`. In production the message is `"Internal Server Error"`; in development the real message and stack are included to aid debugging.
+If a handler throws something that is not an `HttpError` or `ValidationError` (a plain `Error`, or a thrown non-Error value), CelsianJS responds with status `500` and code `INTERNAL_SERVER_ERROR`, or the error's own `code` property when it has one: `CACHE_ERROR` from `@celsian/cache` (for example an empty session id), or a Node system error code such as `ECONNREFUSED`. Map those in `setErrorHandler` if clients should not see them. In production the message is `"Internal Server Error"`; in development the real message and stack are included to aid debugging.
 
 A thrown error that is answered with a `5xx` is always recorded on the server. With a logger (`createApp({ logger: true })`) it goes through the request log as `request error`. Without one, CelsianJS writes it to `console.error` with the method, path and full error, so a production `500` is never left without a trace. `4xx` errors are not written to `console.error`, and neither is a `5xx` response your handler returns itself (for example `reply.internalServerError()`). If your own `setErrorHandler` or `onError` hook returns the response, logging it is up to you.
 
