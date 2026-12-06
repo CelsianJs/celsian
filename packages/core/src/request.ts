@@ -115,6 +115,8 @@ export function deferTimeoutSignal(request: CelsianRequest): DeferredSignal | nu
  * order, behind a single timer armed for the earliest deadline. Replaces a
  * `setTimeout` (with its closure and Timeout object) per request.
  */
+const MAX_TIMER_DELAY = 2_147_483_647;
+
 export class TimeoutQueue {
   private head: DeferredSignal | null = null;
   private tail: DeferredSignal | null = null;
@@ -188,21 +190,27 @@ export class TimeoutQueue {
       clearTimeout(this.timer);
     }
     this.timerAt = head.deadline;
-    this.timer = setTimeout(() => this.expire(), Math.max(0, Math.ceil(head.deadline - performance.now())));
+    // setTimeout turns a delay past 2^31 - 1 ms into 1 ms; cap it and re-arm.
+    const delay = Math.min(MAX_TIMER_DELAY, Math.max(0, Math.ceil(head.deadline - performance.now())));
+    this.timer = setTimeout(() => this.expire(), delay);
   }
 
   private expire(): void {
     this.timer = null;
     const now = performance.now();
-    let entry = this.head;
-    while (entry !== null && entry.deadline <= now) {
-      const reject = entry.reject;
-      this.remove(entry);
-      entry.abort(new HttpError(504, "Gateway Timeout"));
-      reject?.(new HttpError(504, "Gateway Timeout"));
-      entry = this.head;
+    try {
+      let entry = this.head;
+      while (entry !== null && entry.deadline <= now) {
+        const reject = entry.reject;
+        this.remove(entry);
+        entry.abort(new HttpError(504, "Gateway Timeout"));
+        reject?.(new HttpError(504, "Gateway Timeout"));
+        entry = this.head;
+      }
+    } finally {
+      // Whatever happened to one request, the rest keep their timer.
+      this.arm();
     }
-    this.arm();
   }
 }
 

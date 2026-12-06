@@ -90,6 +90,28 @@ describe("TimeoutQueue", () => {
   });
 });
 
+describe("TimeoutQueue with a timeout longer than setTimeout allows", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("neither fires early nor spins its timer", async () => {
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const queue = new TimeoutQueue();
+    const result = settle(
+      queue.run(
+        entry(Number.POSITIVE_INFINITY),
+        sleep(40).then(() => new Response("done")),
+      ),
+    );
+    expect(await result).toBe("ok 200");
+    const queueTimers = timers.mock.calls.filter(([, delay]) => (delay as number) > 1000);
+    expect(queueTimers.length).toBe(1);
+    expect(timers.mock.calls.filter(([, delay]) => delay === 0 || delay === 1).length).toBe(0);
+    expect(pendingTimer(queue)).toBeNull();
+  });
+});
+
 describe("the request timeout under load", () => {
   let server: ServeResult | undefined;
 
