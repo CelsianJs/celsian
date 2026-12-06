@@ -1,7 +1,7 @@
 // @celsian/core, CelsianReply implementation
 
 import { type CookieOptions, serializeCookie } from "./cookie.js";
-import { HttpError } from "./errors.js";
+import { CelsianError, HttpError } from "./errors.js";
 import { fastResponse } from "./fast-response.js";
 import type { CelsianReply } from "./types.js";
 
@@ -398,6 +398,19 @@ function errorResponse(
   return r.status(status).json({ error: safeMessage, statusCode: status, code });
 }
 
+/** A character above U+00FF: not a byte, so no runtime can put it in a header. */
+const NOT_A_BYTE = /[\u0100-\uffff]/;
+
+/**
+ * True for a header value that cannot be sent: NUL, which fetch `Headers`
+ * refuses, or a character that is not a byte. Refused when it is set, so the
+ * handler fails with the app's normal 500 instead of every Response built
+ * from the reply (the error response included) throwing later.
+ */
+function isUnsendableHeaderValue(value: string): boolean {
+  return value.includes("\0") || NOT_A_BYTE.test(value);
+}
+
 /**
  * The reply's helpers. They run with `this` bound to the reply, and every
  * reply sees them as its own methods: see the accessors installed on
@@ -411,7 +424,11 @@ const HELPERS = {
 
   header(this: Reply, key: string, value: string) {
     // Prevent CRLF header injection by stripping \r and \n
-    this.headers[key.toLowerCase()] = value.replace(/[\r\n]/g, "");
+    const clean = value.replace(/[\r\n]/g, "");
+    if (isUnsendableHeaderValue(clean)) {
+      throw new CelsianError(`Invalid character in the value of response header "${key}"`);
+    }
+    this.headers[key.toLowerCase()] = clean;
     return this;
   },
 
