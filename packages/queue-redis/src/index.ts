@@ -1,6 +1,12 @@
 // @celsian/queue-redis, Redis-backed queue for CelsianJS task system
 
-import type { DeadLetterEntry, QueueBackend, QueueMessage, TaskFailure } from "@celsian/core";
+import {
+  CelsianError,
+  type DeadLetterEntry,
+  type QueueBackend,
+  type QueueMessage,
+  type TaskFailure,
+} from "@celsian/core";
 import Redis from "ioredis";
 
 // Re-exported so consumers of the Redis backend get the dead-letter types
@@ -20,9 +26,11 @@ export interface RedisQueueOptions {
   /** Maximum dead-letter entries retained; oldest are trimmed away (default: 10000) */
   maxDeadLetters?: number;
   /**
-   * Optional callback for connection-level errors emitted by an owned ioredis
-   * client. Defaults to logging via console.error. Ignored when an external
-   * `client` is supplied (the caller owns its own error handling).
+   * Called with errors the queue cannot hand to a caller: connection errors
+   * emitted by an owned ioredis client, and an unparseable entry the queue
+   * deletes (a dead letter being re-driven, or a message whose lease expired).
+   * Defaults to logging via console.error. Connection errors of an external
+   * `client` never reach it: the caller owns its own error handling.
    */
   onError?: (error: Error) => void;
 }
@@ -240,12 +248,18 @@ export class RedisQueue implements QueueBackend {
   private delayedKey: string; // SORTED SET, delayed messages (score = availableAt)
   private reclaimKey: string; // LIST, staging area for expired leases
   private deadKey: string; // LIST, dead-letter entries (newest first)
+  private readonly reportError: (error: Error) => void;
 
   constructor(options: RedisQueueOptions = {}) {
     const onError =
       options.onError ??
       ((error: Error) => {
         console.error("[celsian:queue-redis] redis client error:", error.message);
+      });
+    this.reportError =
+      options.onError ??
+      ((error: Error) => {
+        console.error("[celsian:queue-redis]", error.message);
       });
 
     if (options.client) {
@@ -444,7 +458,10 @@ export class RedisQueue implements QueueBackend {
         await this.redis.lpush(this.pendingKey, JSON.stringify(resetForRedrive(entry.message)));
         moved++;
       } catch {
-        // Unparseable entry, drop it rather than spinning on it forever.
+        // Unparseable entry: drop it rather than spinning on it forever, but say so.
+        this.reportError(
+          new CelsianError(`queue-redis dropped an unparseable dead-letter entry: ${raw.slice(0, 200)}`),
+        );
       }
     }
     return moved;
@@ -501,8 +518,9 @@ export class RedisQueue implements QueueBackend {
       try {
         message = JSON.parse(raw);
       } catch {
-        // Unparseable payload: drop it from staging rather than blocking the queue.
+        // Unparseable payload: drop it from staging rather than blocking the queue, but say so.
         await this.redis.lrem(this.reclaimKey, 1, entry);
+        this.reportError(new CelsianError(`queue-redis dropped an unparseable expired message: ${raw.slice(0, 200)}`));
         continue;
       }
 

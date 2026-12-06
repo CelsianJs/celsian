@@ -4,7 +4,7 @@ import { fromSchema, type InferOutput, type StandardSchema } from "@celsian/sche
 import { parseBody } from "./body-parser.js";
 import { EncapsulationContext, type ScopeRegistry } from "./context.js";
 import { type CronJob, CronScheduler } from "./cron.js";
-import { handleError as handleErrorFn } from "./error-handler.js";
+import { handleError as handleErrorFn, reportHookError } from "./error-handler.js";
 import { assertPlugin, CelsianError, HttpError, ValidationError, wrapNonError } from "./errors.js";
 import { DEFER_RESPONSE_BODY, fastResponse, getFastPayload, peekHeaders } from "./fast-response.js";
 import { isThenable, runHooks, runHooksFireAndForget, runHooksSyncFirst, runOnSendHooksSyncFirst } from "./hooks.js";
@@ -1249,7 +1249,7 @@ export class CelsianApp {
         const pending = runOnSendHooksSyncFirst(scope.onSend, request, reply);
         if (pending !== undefined) await pending;
       } catch (err) {
-        this.log.error("onSend hook error", { error: err instanceof Error ? err.message : String(err) });
+        reportHookError(this.hasLogger ? this.log : null, "onSend hook error", err, request);
         return response;
       }
       response = mergeReplyIntoResponse(response, reply, shown);
@@ -1276,26 +1276,29 @@ export class CelsianApp {
     return { request: celsianRequest, reply };
   }
 
-  /** Run an already-resolved onSend chain against a response built outside the normal lifecycle. */
+  /**
+   * Run an already-resolved onSend chain against a response built outside the
+   * normal lifecycle. A hook that throws is logged, and the response is sent
+   * without the chain's changes.
+   */
   private async applyOnSend(
     response: Response,
     request: CelsianRequest,
     reply: CelsianReply,
     hooks: HookHandler[],
   ): Promise<Response> {
-    let merged = mergeReplyIntoResponse(response, reply, null);
+    const merged = mergeReplyIntoResponse(response, reply, null);
     reply.statusCode = merged.status;
     if (hooks.length === 0) return merged;
     const shown = { ...reply.headers };
     try {
       const pending = runOnSendHooksSyncFirst(hooks, request, reply);
       if (pending !== undefined) await pending;
-    } catch (err) {
-      this.log.error("onSend hook error", { error: err instanceof Error ? err.message : String(err) });
+    } catch (thrown) {
+      reportHookError(this.hasLogger ? this.log : null, "onSend hook error", thrown, request);
       return merged;
     }
-    merged = mergeReplyIntoResponse(merged, reply, shown);
-    return merged;
+    return mergeReplyIntoResponse(merged, reply, shown);
   }
 
   /**
@@ -1305,7 +1308,7 @@ export class CelsianApp {
    */
   private finish(response: Response, request: CelsianRequest, reply: CelsianReply, hooks: HookHandler[]): Response {
     reply.statusCode = response.status;
-    if (hooks.length > 0) runHooksFireAndForget(hooks, request, reply, this.log);
+    if (hooks.length > 0) runHooksFireAndForget(hooks, request, reply, this.hasLogger ? this.log : null);
     return response;
   }
 

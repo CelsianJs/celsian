@@ -4,12 +4,25 @@ import { HttpError, ValidationError } from "./errors.js";
 import type { Logger } from "./logger.js";
 import type { CelsianReply, CelsianRequest, OnErrorHandler } from "./types.js";
 
-/** Log an error through the structured logger when available, else console. */
-function logHandlerError(logger: Logger | null | undefined, message: string, err: unknown): void {
+/**
+ * Record a failure that cannot reach the client: a hook or error handler that
+ * threw while a response was already decided. Through the app's logger with
+ * the request id when the app has one, else on stderr with the request line,
+ * so it is never silent.
+ */
+export function reportHookError(
+  logger: Pick<Logger, "error"> | null | undefined,
+  message: string,
+  err: unknown,
+  request: CelsianRequest,
+): void {
   if (logger) {
-    logger.error(message, { error: err instanceof Error ? err.message : String(err) });
+    logger.error(message, {
+      requestId: request?.requestId,
+      error: err instanceof Error ? err.message : String(err),
+    });
   } else {
-    console.error("[celsian]", err);
+    console.error(`[celsian] ${message} (${describeRequest(request)}):`, err);
   }
 }
 
@@ -61,7 +74,7 @@ export async function handleError(
       const result = await customHandler(error, request, reply);
       if (result instanceof Response) return result;
     } catch (handlerError) {
-      logHandlerError(logger, "custom error handler failed", handlerError);
+      reportHookError(logger, "custom error handler failed", handlerError, request);
     }
   }
 
@@ -72,7 +85,7 @@ export async function handleError(
         return result;
       }
     } catch (hookError) {
-      logHandlerError(logger, "onError hook failed", hookError);
+      reportHookError(logger, "onError hook failed", hookError, request);
     }
   }
 

@@ -61,3 +61,24 @@ describe("RedisQueue client ownership", () => {
     consoleError.mockRestore();
   });
 });
+
+describe("RedisQueue: entries it deletes are reported", () => {
+  it("reports an unparseable dead letter it drops while re-driving", async () => {
+    const raws = ["{not json"];
+    const external = {
+      on: vi.fn(),
+      status: "ready",
+      rpop: vi.fn(async () => raws.shift() ?? null),
+      lpush: vi.fn(async () => 1),
+    };
+    const onError = vi.fn();
+    const queue = new RedisQueue({ client: external as never, onError });
+
+    expect(await queue.redriveDeadLetters()).toBe(0);
+    expect(external.lpush).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+    expect((onError.mock.calls[0][0] as Error).message).toBe(
+      "queue-redis dropped an unparseable dead-letter entry: {not json",
+    );
+  });
+});

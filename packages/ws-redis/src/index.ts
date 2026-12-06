@@ -22,10 +22,11 @@ export interface RedisWSAdapterOptions {
   /** Existing ioredis subscriber client */
   subscriber?: Redis;
   /**
-   * Optional callback for connection-level errors emitted by owned ioredis
-   * clients. Defaults to logging via console.error. Ignored when external
-   * publisher/subscriber clients are supplied (the caller owns error handling
-   * for clients they created).
+   * Called with errors the adapter cannot hand to a caller: connection errors
+   * emitted by owned ioredis clients, a failed subscription, and a message from
+   * Redis that could not be parsed or delivered. Defaults to logging via
+   * console.error. Connection errors of external publisher/subscriber clients
+   * never reach it: the caller owns error handling for clients they created.
    */
   onError?: (error: Error) => void;
 }
@@ -67,6 +68,7 @@ export class RedisWSAdapter {
   private registry: WSRegistry;
   private subscribedChannels = new Set<string>();
   private closed = false;
+  private readonly reportError: (error: Error) => void;
 
   constructor(registry: WSRegistry, options: RedisWSAdapterOptions) {
     this.nodeId = `node-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -87,6 +89,11 @@ export class RedisWSAdapter {
     // Attach 'error' listeners to BOTH owned clients so a connection failure
     // degrades (logs) instead of emitting an unhandled 'error' event that would
     // crash the process. Skipped for external clients -- the caller owns those.
+    this.reportError =
+      options.onError ??
+      ((error: Error) => {
+        console.error("[celsian:ws-redis]", error.message);
+      });
     if (this.ownsClients) {
       const onError =
         options.onError ??
@@ -105,9 +112,10 @@ export class RedisWSAdapter {
     // Subscribe to the global fan-out channel so cross-node broadcastAll works
     // regardless of which paths exist locally. Errors are handled by the
     // 'error' listener above; we intentionally don't await here (constructor).
-    void this.sub.subscribe(FANOUT_CHANNEL).catch(() => {
-      // Subscription failure is surfaced via the 'error' listener; broadcastAll
-      // will simply not reach this node until the connection recovers.
+    // A rejected subscription is not an 'error' event, so report it here:
+    // broadcastAll from other nodes does not reach this one without it.
+    void this.sub.subscribe(FANOUT_CHANNEL).catch((error: unknown) => {
+      this.reportError(asError(error, `could not subscribe to ${FANOUT_CHANNEL}`));
     });
     this.subscribedChannels.add(FANOUT_CHANNEL);
   }
@@ -225,10 +233,17 @@ export class RedisWSAdapter {
       } else {
         this.registry.broadcast(parsed.path, data, parsed.exclude);
       }
-    } catch {
-      // Malformed message -- ignore
+    } catch (error) {
+      // Thrown inside ioredis's 'message' listener, it would crash the process.
+      this.reportError(asError(error, `dropped a message on ${channel}`));
     }
   }
+}
+
+/** `error` as an Error whose message says what the adapter was doing. */
+function asError(error: unknown, doing: string): Error {
+  const reason = error instanceof Error ? error.message : String(error);
+  return new CelsianError(`ws-redis ${doing}: ${reason}`);
 }
 
 /**

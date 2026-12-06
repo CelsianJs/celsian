@@ -1,5 +1,7 @@
 // @celsian/core, Hook store + execution
 
+import { reportHookError } from "./error-handler.js";
+import type { Logger } from "./logger.js";
 import { replySentResponse } from "./reply.js";
 import type { CelsianReply, CelsianRequest, HookHandler, OnErrorHandler } from "./types.js";
 
@@ -156,31 +158,22 @@ export function runHooksFireAndForget(
   hooks: HookHandler[],
   request: CelsianRequest,
   reply: CelsianReply,
-  logger?: { error: (msg: string, meta?: Record<string, unknown>) => void },
+  logger?: Pick<Logger, "error"> | null,
 ): void {
   for (const hook of hooks) {
     try {
       const result = hook(request, reply);
       // If the hook returns a thenable, log errors instead of silently swallowing
       if (result && typeof (result as any).catch === "function") {
-        (result as Promise<unknown>).catch((err: unknown) => reportHookError(err, logger));
+        (result as Promise<unknown>).catch((err: unknown) =>
+          reportHookError(logger, "fire-and-forget hook error", err, request),
+        );
       }
     } catch (err) {
       // A synchronous throw must not abort the remaining hooks, but it is still
       // a bug, report it through the same path as an async rejection instead of
       // letting it vanish.
-      reportHookError(err, logger);
+      reportHookError(logger, "fire-and-forget hook error", err, request);
     }
-  }
-}
-
-function reportHookError(
-  err: unknown,
-  logger?: { error: (msg: string, meta?: Record<string, unknown>) => void },
-): void {
-  if (logger) {
-    logger.error("fire-and-forget hook error", { error: err instanceof Error ? err.message : String(err) });
-  } else {
-    console.error("[celsian] fire-and-forget hook error:", err);
   }
 }

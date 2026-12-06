@@ -325,17 +325,25 @@ describe("fire-and-forget hook errors", () => {
   });
 
   it("reports a synchronous throw from an onResponse hook during a request", async () => {
+    // The default app has no logger: the error goes to stderr. It used to go
+    // to the silent no-op logger and vanish.
     const app = createApp();
-    const errorSpy = vi.spyOn(app.log, "error");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     app.addHook("onResponse", () => {
       throw new Error("onResponse boom");
     });
     app.get("/x", () => ({ ok: true }));
 
-    const res = await app.inject({ url: "/x" });
-
-    expect(res.status).toBe(200);
-    expect(errorSpy).toHaveBeenCalledWith("fire-and-forget hook error", { error: "onResponse boom" });
+    try {
+      const res = await app.inject({ url: "/x" });
+      expect(res.status).toBe(200);
+      expect(errorSpy).toHaveBeenCalledWith(
+        "[celsian] fire-and-forget hook error (GET /x):",
+        expect.objectContaining({ message: "onResponse boom" }),
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

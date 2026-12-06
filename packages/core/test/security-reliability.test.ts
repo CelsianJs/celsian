@@ -300,7 +300,7 @@ describe("runHooksFireAndForget structured logging", () => {
 
     await new Promise((r) => setTimeout(r, 50));
 
-    expect(consoleSpy).toHaveBeenCalledWith("[celsian] fire-and-forget hook error:", expect.any(Error));
+    expect(consoleSpy).toHaveBeenCalledWith("[celsian] fire-and-forget hook error (GET /test):", expect.any(Error));
     consoleSpy.mockRestore();
   });
 });

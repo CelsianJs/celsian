@@ -347,3 +347,38 @@ describe("RedisWSAdapter -- owned-client error handling", () => {
     expect(onError).toHaveBeenCalled();
   });
 });
+
+describe("RedisWSAdapter: failures it cannot hand to a caller are reported", () => {
+  it("reports a malformed message from Redis to onError instead of dropping it silently", () => {
+    const pub = createMockRedis();
+    const sub = createMockRedis();
+    const onError = vi.fn();
+    new RedisWSAdapter(new WSRegistry(), {
+      publisher: pub.instance as never,
+      subscriber: sub.instance as never,
+      onError,
+    });
+
+    sub.simulateMessage("celsian:ws:/chat", "{not json");
+
+    expect(onError).toHaveBeenCalledOnce();
+    expect((onError.mock.calls[0][0] as Error).message).toMatch(/^ws-redis dropped a message on celsian:ws:\/chat: /);
+  });
+
+  it("reports a rejected fan-out subscription to onError, external clients included", async () => {
+    const pub = createMockRedis();
+    const sub = createMockRedis();
+    sub.instance.subscribe.mockRejectedValueOnce(new Error("NOPERM"));
+    const onError = vi.fn();
+    new RedisWSAdapter(new WSRegistry(), {
+      publisher: pub.instance as never,
+      subscriber: sub.instance as never,
+      onError,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(onError).toHaveBeenCalledOnce();
+    expect((onError.mock.calls[0][0] as Error).message).toContain("could not subscribe");
+    expect((onError.mock.calls[0][0] as Error).message).toContain("NOPERM");
+  });
+});
