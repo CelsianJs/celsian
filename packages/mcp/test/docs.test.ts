@@ -2,7 +2,7 @@
 
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { collectDocs, type Doc, findDoc, searchDocs } from "../src/project.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
@@ -45,7 +45,12 @@ describe("searchDocs", () => {
 });
 
 describe("collectDocs", () => {
-  const work = mkdtempSync(join(REPO_ROOT, ".tmp-mcp-docs-"));
+  let work: string;
+  // Created in beforeAll, not at collection time: a filtered run collects this
+  // suite without running its hooks, which left empty temp dirs behind.
+  beforeAll(() => {
+    work = mkdtempSync(join(REPO_ROOT, ".tmp-mcp-docs-"));
+  });
   afterAll(() => rmSync(work, { recursive: true, force: true }));
 
   it("reads AGENTS.md and the READMEs of installed Celsian packages and their Celsian dependencies", () => {
