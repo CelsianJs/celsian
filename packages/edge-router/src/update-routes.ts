@@ -6,6 +6,42 @@ const VALID_HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HE
 const MAX_PATTERN_LENGTH = 500;
 
 /**
+ * The `Bearer` scheme and the spaces before the token. An auth scheme is
+ * case-insensitive (RFC 9110 section 11.1), the same rule `@celsian/jwt` uses.
+ */
+const BEARER_SCHEME = /^bearer +/i;
+
+const encoder = new TextEncoder();
+
+/**
+ * Whether `token` equals `apiKey`, in time that depends on neither their
+ * lengths nor their contents: both are hashed to 32 bytes and every byte is
+ * compared. Web Crypto, so it runs on Workers and in Node alike.
+ */
+async function matchesApiKey(token: string, apiKey: string): Promise<boolean> {
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(token)),
+    crypto.subtle.digest("SHA-256", encoder.encode(apiKey)),
+  ]);
+  const x = new Uint8Array(a);
+  const y = new Uint8Array(b);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+/**
+ * Whether the request carries `Authorization: Bearer <apiKey>`. A bare key
+ * without the scheme, another scheme and an empty configured key never match.
+ */
+async function isAuthorized(request: Request, apiKey: string): Promise<boolean> {
+  const header = request.headers.get("Authorization");
+  const scheme = header === null ? null : BEARER_SCHEME.exec(header);
+  if (scheme === null || apiKey === "") return false;
+  return matchesApiKey((header as string).slice(scheme[0].length), apiKey);
+}
+
+/**
  * Validate a single route entry. Returns an error message string or null if valid.
  */
 function validateRouteEntry(route: RouteEntry): string | null {
@@ -56,18 +92,17 @@ function validateRouteEntry(route: RouteEntry): string | null {
  * Handle a POST to /__routes -- updates the routing table at runtime.
  *
  * Expects JSON body: { routes: RouteEntry[] }
- * Optionally protected by an API key via the `apiKey` parameter.
+ * When `apiKey` is set (an empty string included), the request must send
+ * `Authorization: Bearer <apiKey>`; anything else gets a 401 and the body is
+ * not read.
  */
 export async function handleUpdateRoutes(
   request: Request,
   _currentRoutes: CompiledRoute[],
   apiKey?: string,
 ): Promise<{ response: Response; routes?: CompiledRoute[] }> {
-  // Verify API key if configured
-  if (apiKey) {
-    const authHeader = request.headers.get("Authorization");
-    const token = authHeader?.replace(/^Bearer\s+/, "");
-    if (token !== apiKey) {
+  if (apiKey !== undefined) {
+    if (!(await isAuthorized(request, apiKey))) {
       return {
         response: Response.json({ success: false, error: "Unauthorized", routeCount: 0 } satisfies UpdateRoutesResult, {
           status: 401,
