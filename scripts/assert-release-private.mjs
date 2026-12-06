@@ -20,6 +20,7 @@ const allowedPublicNames = new Set([
   '@celsian/compress',
   '@celsian/core',
   '@celsian/jwt',
+  '@celsian/mcp',
   '@celsian/queue-redis',
   '@celsian/rate-limit',
   '@celsian/rpc',
