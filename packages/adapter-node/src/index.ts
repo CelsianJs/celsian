@@ -2,7 +2,8 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, resolve } from "node:path";
-import { type CelsianApp, HttpError, nodeToWebRequest, readConfinedFile, writeWebResponse } from "@celsian/core";
+import { type CelsianApp, HttpError, readConfinedFile, writeWebResponse } from "@celsian/core";
+import { createNodeRequest, finishNodeRequest, type NodeRequest, nodeTargetUrl } from "@celsian/core/node-request";
 
 // Keep stream ownership and HTTP conversion identical to the built-in Node server.
 export { nodeToWebRequest, writeWebResponse } from "@celsian/core";
@@ -27,10 +28,14 @@ export interface NodeAdapterOptions {
 
 // ─── Runtime: Start a Node server from a CelsianApp ───
 
-function requestUrl(target: string, baseUrl: string): URL {
+/**
+ * The request URL: a string for an origin-form target (what `new URL(origin + target).href`
+ * gives, computed without parsing when nothing needs rewriting), a URL for absolute-form.
+ */
+function requestUrl(target: string, origin: string): string | URL {
   if (target.includes("#") || target.includes("\\")) throw new HttpError(400, "Bad Request");
   // Even leading // is an origin-form path, not a network-path authority.
-  if (target.charCodeAt(0) === 47) return new URL(baseUrl + target);
+  if (target.charCodeAt(0) === 47) return nodeTargetUrl(origin + target, origin.length);
   const authority = /^https?:\/\/([^/?#]+)/i.exec(target)?.[1];
   if (!authority || authority.includes("@")) throw new HttpError(400, "Bad Request");
   const url = new URL(target);
@@ -44,6 +49,8 @@ export function serve(app: CelsianApp, options: NodeAdapterOptions = {}): void {
   const staticDir = options.staticDir;
   const displayHost = host.includes(":") ? `[${host}]` : host;
   let baseUrl = `http://${displayHost}:${port}`;
+  // As the WHATWG serializer writes it, so origin + path is the URL new Request() reports.
+  let origin = normalizedOrigin(baseUrl);
 
   const MIME_TYPES: Record<string, string> = {
     ".html": "text/html",
@@ -59,17 +66,19 @@ export function serve(app: CelsianApp, options: NodeAdapterOptions = {}): void {
   };
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    let webRequest: NodeRequest | undefined;
     try {
       const target = req.url ?? "/";
-      let url: URL;
+      let requestTarget: string | URL;
       try {
-        url = requestUrl(target, baseUrl);
+        requestTarget = requestUrl(target, origin);
       } catch {
         throw new HttpError(400, "Bad Request");
       }
 
       // Try static files
       if (staticDir) {
+        const url = typeof requestTarget === "string" ? new URL(requestTarget) : requestTarget;
         // Decode URI and resolve to prevent path traversal (e.g., /../../../etc/passwd).
         // Malformed percent-encoding (e.g. "/%ZZ") throws URIError, respond 400
         // instead of letting it escape the async server callback.
@@ -104,16 +113,15 @@ export function serve(app: CelsianApp, options: NodeAdapterOptions = {}): void {
         }
       }
 
-      // Convert Node request to Web Standard Request
-      let webRequest: Request;
+      // The same lazy Web Request core's serve() hands the app: the undici Request,
+      // body stream and abort signal are built only if the app uses them. For an
+      // absolute-form target the URL's authority replaces the received Host.
       try {
-        webRequest = nodeToWebRequest(req, url);
-        // Absolute-form target authority takes precedence over the received Host.
-        if (target.charCodeAt(0) !== 47) webRequest.headers.set("host", url.host);
+        webRequest = createNodeRequest(req, requestTarget);
       } catch {
         throw new HttpError(400, "Bad Request");
       }
-      const response = await app.handle(webRequest);
+      const response = await app.handle(webRequest as unknown as Request);
       await writeWebResponse(res, response);
     } catch (error) {
       if (!res.destroyed) {
@@ -130,6 +138,8 @@ export function serve(app: CelsianApp, options: NodeAdapterOptions = {}): void {
           res.destroy();
         }
       }
+    } finally {
+      if (webRequest !== undefined) finishNodeRequest(webRequest);
     }
   });
 
@@ -137,8 +147,17 @@ export function serve(app: CelsianApp, options: NodeAdapterOptions = {}): void {
     const address = server.address();
     const boundPort = address && typeof address === "object" ? address.port : port;
     baseUrl = `http://${displayHost}:${boundPort}`;
+    origin = normalizedOrigin(baseUrl);
     console.log(`[celsian] Server running at ${baseUrl}`);
   });
+}
+
+function normalizedOrigin(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).origin;
+  } catch {
+    return baseUrl;
+  }
 }
 
 export default serve;

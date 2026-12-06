@@ -105,6 +105,24 @@ describe("adapter serve request boundary", () => {
     expect(result.startupLine).toContain(`http://[::1]:${result.port}`);
   });
 
+  it("reports the URL new Request() reports for targets the URL parser rewrites", () => {
+    const result = probe([
+      "GET /a/./b/../healthy HTTP/1.1",
+      "GET /%2e%2e/healthy?x=1 HTTP/1.1",
+      "GET /plain/path?q=%2F&a=1 HTTP/1.1",
+    ]);
+    expect(result.results[0].response).toContain(`"rawUrl":"http://127.0.0.1:${result.port}/a/healthy"`);
+    expect(result.results[1].response).toContain(`"rawUrl":"http://127.0.0.1:${result.port}/healthy?x=1"`);
+    expect(result.results[2].response).toContain(`"rawUrl":"http://127.0.0.1:${result.port}/plain/path?q=%2F&a=1"`);
+  });
+
+  it("writes the listener address in request URLs as the URL serializer does", async ({ skip }) => {
+    const unavailable = await ipv6UnavailableReason();
+    if (unavailable) skip(unavailable);
+    const result = probe(["GET /healthy HTTP/1.1"], "0:0:0:0:0:0:0:1");
+    expect(result.results[0].response).toContain(`"rawUrl":"http://[::1]:${result.port}/healthy"`);
+  });
+
   it.each(["EAFNOSUPPORT", "EADDRNOTAVAIL", "EPROTONOSUPPORT"])(
     "recognizes an independently probed %s IPv6 capability failure",
     async (code) => {

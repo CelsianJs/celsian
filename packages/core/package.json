@@ -50,6 +50,11 @@
       "types": "./dist/fetch-representation.d.ts",
       "import": "./dist/fetch-representation.js",
       "default": "./dist/fetch-representation.js"
+    },
+    "./node-request": {
+      "types": "./dist/node-request.d.ts",
+      "import": "./dist/node-request.js",
+      "default": "./dist/node-request.js"
     }
   },
   "files": [
