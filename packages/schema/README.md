@@ -71,7 +71,19 @@ All three produce the same `StandardSchema` shape and validate equivalently. Eac
 
 ## Query-string coercion
 
-Query params arrive as strings. `coerceString` and `coerceQueryParams` convert them before validation.
+Query params and path params arrive as strings.
+
+**In a route, a TypeBox schema converts them for you.** `@celsian/core` runs `coerceToSchema` on `schema.querystring` and `schema.params` before validating: a property declared `Type.Number()` or `Type.Integer()` gets a numeric string as a number, `Type.Boolean()` gets `true`/`false`/`1`/`0` as a boolean, and `Type.Array(...)` of those gets each value converted (a single value becomes a one-element array). A value that does not convert stays a string and fails validation with 400 as before.
+
+```ts
+app.get('/items', {
+  schema: { querystring: Type.Object({ page: Type.Number(), archived: Type.Optional(Type.Boolean()) }) },
+}, (req) => req.query); // GET /items?page=3&archived=false -> { page: 3, archived: false }
+```
+
+Zod and Valibot schemas are validated as written, because those libraries have their own coercion: use `z.coerce.number()`, or a Valibot `pipe` with `transform(Number)`. A plain `z.number()` rejects `?page=3`.
+
+`coerceString` and `coerceQueryParams` are the manual tools, for code outside a route schema:
 
 ```ts
 import { coerceString, coerceQueryParams } from '@celsian/schema';
@@ -185,7 +197,7 @@ can return a proper error.
 
 ## Exports
 
-`fromSchema`, `fromZod`, `fromTypeBox`, `fromValibot`, `coerceString`, `coerceQueryParams`, `SchemaError`, and the types `StandardSchema`, `SchemaResult`, `SchemaIssue`, `InferOutput`.
+`fromSchema`, `fromZod`, `fromTypeBox`, `fromValibot`, `coerceString`, `coerceQueryParams`, `coerceToSchema`, `SchemaError`, and the types `StandardSchema`, `SchemaResult`, `SchemaIssue`, `InferOutput`.
 
 ## License
 

@@ -1,6 +1,6 @@
 // @celsian/core, CelsianApp: hook-based server with plugin encapsulation
 
-import { fromSchema, type InferOutput, type StandardSchema } from "@celsian/schema";
+import { coerceToSchema, fromSchema, type InferOutput, type StandardSchema } from "@celsian/schema";
 import { parseBody } from "./body-parser.js";
 import { EncapsulationContext, type ScopeRegistry } from "./context.js";
 import { type CronJob, CronScheduler } from "./cron.js";
@@ -1331,9 +1331,12 @@ export class CelsianApp {
       request.parsedBody = result.data;
     }
 
+    // Query strings and path params arrive as strings. A JSON Schema (TypeBox)
+    // that declares a number, integer or boolean gets them converted first;
+    // see coerceToSchema.
     if (schema.querystring) {
       const querySchema = adapted(schema.querystring);
-      const result = querySchema.validate(request.query);
+      const result = querySchema.validate(coerceToSchema(request.query, schema.querystring));
       if (!result.success) {
         throw new ValidationError(result.issues ?? []);
       }
@@ -1347,7 +1350,7 @@ export class CelsianApp {
 
     if (schema.params) {
       const paramsSchema = adapted(schema.params);
-      const result = paramsSchema.validate(request.params);
+      const result = paramsSchema.validate(coerceToSchema(request.params, schema.params));
       if (!result.success) {
         throw new ValidationError(result.issues ?? []);
       }

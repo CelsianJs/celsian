@@ -1,5 +1,6 @@
+import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
-import { coerceQueryParams, coerceString } from "../src/coerce.js";
+import { coerceQueryParams, coerceString, coerceToSchema } from "../src/coerce.js";
 
 describe("coerceString", () => {
   it("should coerce string to number", () => {
@@ -63,5 +64,58 @@ describe("coerceQueryParams", () => {
       page: 1,
       extra: "value",
     });
+  });
+});
+
+describe("coerceToSchema", () => {
+  const Query = Type.Object({
+    page: Type.Number(),
+    limit: Type.Optional(Type.Integer()),
+    active: Type.Optional(Type.Boolean()),
+    ids: Type.Optional(Type.Array(Type.Number())),
+    q: Type.Optional(Type.String()),
+  });
+
+  it("converts the strings a TypeBox schema declares as numbers, integers and booleans", () => {
+    expect(coerceToSchema({ page: "3", limit: "10", active: "true", q: "7" }, Query)).toEqual({
+      page: 3,
+      limit: 10,
+      active: true,
+      q: "7",
+    });
+    expect(coerceToSchema({ page: "0", active: "0" }, Query)).toEqual({ page: 0, active: false });
+  });
+
+  it("converts each element of an array, and wraps a single value", () => {
+    expect(coerceToSchema({ page: "1", ids: ["1", "2"] }, Query)).toEqual({ page: 1, ids: [1, 2] });
+    expect(coerceToSchema({ page: "1", ids: "5" }, Query)).toEqual({ page: 1, ids: [5] });
+  });
+
+  it("leaves what does not convert as the string, for the validator to reject", () => {
+    expect(coerceToSchema({ page: "abc", active: "yes" }, Query)).toEqual({ page: "abc", active: "yes" });
+    expect(coerceToSchema({ page: "" }, Query)).toEqual({ page: "" });
+    expect(coerceToSchema({ page: "Infinity" }, Query)).toEqual({ page: "Infinity" });
+  });
+
+  it("returns the same object when nothing converts, and never mutates the input", () => {
+    const strings = { q: "x" };
+    expect(coerceToSchema(strings, Type.Object({ q: Type.String() }))).toBe(strings);
+    const input = { page: "2" };
+    coerceToSchema(input, Query);
+    expect(input).toEqual({ page: "2" });
+  });
+
+  it("keeps a null-prototype query object null-prototype", () => {
+    const query = Object.assign(Object.create(null), { page: "4" }) as Record<string, unknown>;
+    const out = coerceToSchema(query, Query);
+    expect(Object.getPrototypeOf(out)).toBe(null);
+    expect(out.page).toBe(4);
+  });
+
+  it("leaves values alone for schemas that are not JSON Schema objects", () => {
+    const zodLike = { _def: {}, shape: { page: {} } };
+    const values = { page: "3" };
+    expect(coerceToSchema(values, zodLike)).toBe(values);
+    expect(coerceToSchema(values, null)).toBe(values);
   });
 });
