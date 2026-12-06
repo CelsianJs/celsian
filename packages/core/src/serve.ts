@@ -6,6 +6,7 @@ import type { CelsianApp } from "./app.js";
 import { HttpError } from "./errors.js";
 import { getFastPayload, peekHeaders } from "./fast-response.js";
 import { decodedRangeError, hasDecodedFetchBody, removeEncodedMetadata } from "./fetch-representation.js";
+import { createNodeRequest, finishNodeRequest, type NodeRequest, nodeTargetUrl } from "./node-request.js";
 import { readConfinedFile } from "./reply.js";
 import { setRemoteAddress } from "./request.js";
 import { authorizeWSUpgrade, type WSAllowedOrigins, WSConnectionLimiter } from "./websocket.js";
@@ -297,7 +298,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
   const pendingUpgradeSockets = new Set<Socket>();
 
   // Cache the listener authority; update the actual address after binding port 0.
-  let baseUrl = `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
+  let baseUrl = normalizedOrigin(`http://${host.includes(":") ? `[${host}]` : host}:${port}`);
   const hasStaticDir = !!options.staticDir;
 
   const server = http.createServer(async (req: IncomingMessage, res: ServerResponse) => {
@@ -308,6 +309,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
     }
 
     inFlight++;
+    let webRequest: NodeRequest | undefined;
 
     try {
       const requestUrl = nodeRequestUrl(req.url ?? "/", baseUrl);
@@ -351,15 +353,18 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
         }
       }
 
-      // Build Web Request with raw path (let app.handle() do fast URL parsing)
-      let webRequest: Request;
+      // A Web Request whose real undici Request, body stream and abort signal
+      // are built only if the app uses them (see NodeRequest).
       try {
-        webRequest = nodeToWebRequestFast(req, requestUrl);
+        webRequest = createNodeRequest(
+          req,
+          typeof requestUrl === "string" ? nodeTargetUrl(requestUrl, baseUrl.length) : requestUrl,
+        );
       } catch {
         throw new HttpError(400, "Bad Request");
       }
 
-      const response = await app.handle(webRequest);
+      const response = await app.handle(webRequest as unknown as Request);
       await writeWebResponse(res, response);
     } catch (error) {
       if (!res.destroyed) {
@@ -377,7 +382,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
         }
       }
     } finally {
-      requestSignalCleanup.get(req)?.();
+      if (webRequest !== undefined) finishNodeRequest(webRequest);
       inFlight--;
     }
   });
@@ -639,7 +644,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
   const boundPort = addr !== null && typeof addr === "object" ? addr.port : port;
   const boundFamily = addr !== null && typeof addr === "object" ? addr.family : "";
   const displayHost = boundAddress.includes(":") ? `[${boundAddress}]` : boundAddress;
-  baseUrl = `http://${displayHost}:${boundPort}`;
+  baseUrl = normalizedOrigin(`http://${displayHost}:${boundPort}`);
   // When binding a hostname (e.g. "localhost"), show which family it resolved to.
   const familyNote =
     host !== boundAddress && boundFamily ? ` ("${host}" resolved to ${boundFamily} ${boundAddress})` : "";
@@ -780,6 +785,19 @@ function warnWSUnsupported(app: CelsianApp, runtime: string): void {
 
 const requestSignalCleanup = new WeakMap<IncomingMessage, () => void>();
 
+/**
+ * The origin as the WHATWG URL serializer writes it (default port dropped,
+ * host lowercased, IPv6 compressed), so `origin + path` is the URL a
+ * `new Request()` reports for a path that needs no rewriting.
+ */
+function normalizedOrigin(origin: string): string {
+  try {
+    return new URL(origin).origin;
+  } catch {
+    return origin;
+  }
+}
+
 /** Preserve the origin-form hot path; validate and parse only absolute-form. */
 function nodeRequestUrl(target: string, baseUrl: string): string | URL {
   // Leading // is still an origin-form path, never a network-path authority.
@@ -833,52 +851,6 @@ export function nodeToWebRequest(req: IncomingMessage, url: URL): Request {
   const hasBody = method !== "GET" && method !== "HEAD";
 
   const request = new Request(url.toString(), {
-    method,
-    headers,
-    body: hasBody ? (req as unknown as ReadableStream) : undefined,
-    duplex: hasBody ? "half" : undefined,
-    signal: nodeRequestSignal(req),
-  });
-  return setRemoteAddress(request, req.socket?.remoteAddress);
-}
-
-/**
- * Fast variant of nodeToWebRequest using a prebuilt URL string for origin-form.
- * Absolute-form uses its parsed authority instead of the received Host header.
- */
-function nodeToWebRequestFast(req: IncomingMessage, url: string | URL): Request {
-  const raw = req.headers;
-  // Common case: every header value is a string (Node coalesces duplicates,
-  // leaving only set-cookie and a handful as arrays). Pass the plain record
-  // straight to the Request constructor so it builds Headers once, instead of
-  // building an intermediate Headers ourselves and having Request copy it again.
-  let headers: Headers | Record<string, string> = raw as unknown as Record<string, string>;
-  for (const k in raw) {
-    if (Array.isArray(raw[k])) {
-      // An array-valued header (e.g. set-cookie), build Headers explicitly.
-      const h = new Headers();
-      for (const key in raw) {
-        const value = raw[key];
-        if (typeof value === "string") h.set(key, value);
-        else if (Array.isArray(value)) for (const v of value) h.append(key, v);
-      }
-      headers = h;
-      break;
-    }
-  }
-
-  // Absolute-form carries its own authority; the received Host must not
-  // replace it when the app resolves the effective URL. Origin-form is unchanged.
-  if (typeof url !== "string") {
-    headers = new Headers(headers);
-    headers.set("host", url.host);
-  }
-
-  const method = req.method ?? "GET";
-  const hasBody = method !== "GET" && method !== "HEAD";
-
-  // Origin-form's full URL was built by concatenation, without a URL allocation.
-  const request = new Request(url, {
     method,
     headers,
     body: hasBody ? (req as unknown as ReadableStream) : undefined,

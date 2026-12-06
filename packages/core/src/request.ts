@@ -32,13 +32,15 @@ class DeferredSignal {
   /** Whether the transport had already aborted when the timeout fired. */
   private transportFirst = false;
 
-  constructor(private readonly incoming: AbortSignal) {}
+  // The source's signal is read only when needed: on Node, serve() builds it
+  // lazily too (see NodeRequest).
+  constructor(private readonly source: Request) {}
 
   get(): AbortSignal {
     if (this.combined !== null) return this.combined;
     const controller = new AbortController();
     this.controller = controller;
-    const incoming = this.incoming;
+    const incoming = this.source.signal;
     // Whichever aborted first decides the reason, exactly as with a signal
     // combined eagerly at the start of the request.
     const timeoutFirst = this.timedOut && !this.transportFirst;
@@ -67,9 +69,20 @@ class DeferredSignal {
     if (this.timedOut) return;
     this.timedOut = true;
     this.reason = reason;
-    this.transportFirst = this.incoming.aborted;
+    this.transportFirst = transportAborted(this.source);
     this.controller?.abort(reason);
   }
+}
+
+/**
+ * Method a source Request may carry to report whether its client has gone
+ * away without building its signal (NodeRequest does).
+ */
+export const PEEK_ABORTED = Symbol("celsian.peekAborted");
+
+function transportAborted(source: Request): boolean {
+  const peek = (source as unknown as Record<symbol, unknown>)[PEEK_ABORTED];
+  return typeof peek === "function" ? (peek as () => boolean).call(source) : source.signal.aborted;
 }
 
 /**
@@ -82,7 +95,7 @@ export function deferTimeoutSignal(request: CelsianRequest): ((reason: unknown) 
   const req = request as unknown as Record<symbol, unknown>;
   const source = req[SRC] as Request | undefined;
   if (source === undefined || req[SIGNAL] !== undefined) return null;
-  const deferred = new DeferredSignal(source.signal);
+  const deferred = new DeferredSignal(source);
   req[SIGNAL] = deferred;
   return (reason) => deferred.abort(reason);
 }

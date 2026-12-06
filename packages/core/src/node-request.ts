@@ -1,0 +1,303 @@
+// @celsian/core -- the Web Request that serve() hands the app on Node
+
+import type { IncomingMessage } from "node:http";
+import { HttpError } from "./errors.js";
+import { PEEK_ABORTED, setRemoteAddress } from "./request.js";
+
+const INCOMING = Symbol("celsian.incoming");
+const URL_STRING = Symbol("celsian.url");
+const METHOD = Symbol("celsian.method");
+const HEADERS = Symbol("celsian.headers");
+const REAL = Symbol("celsian.realRequest");
+const CONTROLLER = Symbol("celsian.controller");
+const DETACH = Symbol("celsian.detach");
+const DONE = Symbol("celsian.done");
+const ABORTED_AT_DONE = Symbol("celsian.abortedAtDone");
+
+/** Methods undici refuses in `new Request()`; the eager adapter answered them 400. */
+const FORBIDDEN_METHODS = new Set(["CONNECT", "TRACE", "TRACK"]);
+
+/**
+ * A Web `Request` for a Node `IncomingMessage` that builds the expensive parts
+ * only when something uses them.
+ *
+ * `url`, `method` and `headers` are plain values read straight from the
+ * `IncomingMessage`. The real undici `Request` (with its body stream) and the
+ * abort signal that follows the client connection are created on first use:
+ * `signal`, `body`, a body method (`text()`, `json()`, ...), `clone()`, or any
+ * other `Request` member. Building them eagerly cost about a quarter of the
+ * framework's CPU per request on a small route, and passing a `signal` to
+ * `new Request()` registers the request in a FinalizationRegistry, which
+ * promotes per-request objects to the old generation.
+ *
+ * The prototype chains to `Request.prototype`, so `instanceof Request` holds,
+ * and every `Request` member that is not defined here delegates to the real
+ * `Request`.
+ */
+export class NodeRequest {
+  declare [INCOMING]: IncomingMessage;
+  declare [URL_STRING]: string;
+  declare [METHOD]: string;
+  declare [HEADERS]: Headers;
+  declare [REAL]: Request | undefined;
+  declare [CONTROLLER]: AbortController | undefined;
+  declare [DETACH]: (() => void) | undefined;
+  declare [DONE]: boolean;
+  declare [ABORTED_AT_DONE]: boolean;
+
+  constructor(incoming: IncomingMessage, url: string, method: string, headers: Headers) {
+    this[INCOMING] = incoming;
+    this[URL_STRING] = url;
+    this[METHOD] = method;
+    this[HEADERS] = headers;
+    this[REAL] = undefined;
+    this[CONTROLLER] = undefined;
+    this[DETACH] = undefined;
+    this[DONE] = false;
+    this[ABORTED_AT_DONE] = false;
+  }
+
+  get url(): string {
+    return this[URL_STRING];
+  }
+
+  get method(): string {
+    return this[METHOD];
+  }
+
+  get headers(): Headers {
+    return this[HEADERS];
+  }
+
+  /**
+   * Aborts when the client goes away while the request is in flight: the
+   * request is aborted or its socket closes. Once the response is written the
+   * signal no longer changes, exactly as the eager signal stopped listening then.
+   */
+  get signal(): AbortSignal {
+    let controller = this[CONTROLLER];
+    if (controller === undefined) {
+      controller = new AbortController();
+      this[CONTROLLER] = controller;
+      if (this[DONE]) {
+        if (this[ABORTED_AT_DONE]) controller.abort();
+      } else {
+        const incoming = this[INCOMING];
+        const socket = incoming.socket;
+        const ctrl = controller;
+        const abort = () => {
+          ctrl.abort();
+          detach();
+        };
+        const detach = () => {
+          incoming.off("aborted", abort);
+          socket.off("close", abort);
+          this[DETACH] = undefined;
+        };
+        this[DETACH] = detach;
+        incoming.once("aborted", abort);
+        socket.once("close", abort);
+        if (incoming.aborted || socket.destroyed) abort();
+      }
+    }
+    return controller.signal;
+  }
+
+  get body(): ReadableStream<Uint8Array> | null {
+    if (this[REAL] === undefined && !hasBody(this[METHOD])) return null;
+    return materialize(this).body;
+  }
+
+  get bodyUsed(): boolean {
+    const real = this[REAL];
+    return real === undefined ? false : real.bodyUsed;
+  }
+
+  /** A clone carries the headers as they are now, as with the eager Request. */
+  clone(): Request {
+    const copy = materialize(this).clone();
+    syncHeaders(this[HEADERS], copy.headers);
+    return copy;
+  }
+
+  formData(): Promise<FormData> {
+    return syncedForContentType(this).formData();
+  }
+
+  blob(): Promise<Blob> {
+    return syncedForContentType(this).blob();
+  }
+
+  /** Whether the client has gone away, without creating the signal. */
+  [PEEK_ABORTED](): boolean {
+    const controller = this[CONTROLLER];
+    if (controller !== undefined) return controller.signal.aborted;
+    if (this[DONE]) return this[ABORTED_AT_DONE];
+    const incoming = this[INCOMING];
+    return incoming.aborted || incoming.socket.destroyed;
+  }
+}
+
+/**
+ * Freeze the signal once the response is written: stop watching the
+ * connection, and remember whether the client had gone away by then so a
+ * signal first read later reports the same state.
+ */
+export function finishNodeRequest(request: NodeRequest): void {
+  if (request[DONE]) return;
+  request[DONE] = true;
+  const detach = request[DETACH];
+  if (detach !== undefined) detach();
+  else if (request[CONTROLLER] === undefined) {
+    const incoming = request[INCOMING];
+    request[ABORTED_AT_DONE] = incoming.aborted || incoming.socket.destroyed;
+  }
+}
+
+function hasBody(method: string): boolean {
+  return method !== "GET" && method !== "HEAD";
+}
+
+function materialize(request: NodeRequest): Request {
+  let real = request[REAL];
+  if (real === undefined) {
+    const method = request[METHOD];
+    const withBody = hasBody(method);
+    real = new Request(request[URL_STRING], {
+      method,
+      headers: request[HEADERS],
+      body: withBody ? (request[INCOMING] as unknown as ReadableStream) : undefined,
+      duplex: withBody ? "half" : undefined,
+      signal: request.signal,
+    } as RequestInit);
+    request[REAL] = real;
+  }
+  return real;
+}
+
+/**
+ * `formData()` and `blob()` read `content-type` from the Request's own headers.
+ * The eager adapter shared one Headers object with `request.headers`, so a
+ * change made there was seen. Carry it over to the real Request.
+ */
+function syncedForContentType(request: NodeRequest): Request {
+  const real = materialize(request);
+  const wanted = request[HEADERS].get("content-type");
+  if (real.headers.get("content-type") !== wanted) {
+    if (wanted === null) real.headers.delete("content-type");
+    else real.headers.set("content-type", wanted);
+  }
+  return real;
+}
+
+function syncHeaders(from: Headers, to: Headers): void {
+  for (const key of [...to.keys()]) to.delete(key);
+  for (const [key, value] of from) to.append(key, value);
+}
+
+// Every other Request member (cache, credentials, mode, text(), json(),
+// arrayBuffer(), bytes(), ...) delegates to the real Request.
+const OWN = new Set<PropertyKey>(Object.getOwnPropertyNames(NodeRequest.prototype));
+for (const key of Reflect.ownKeys(Request.prototype)) {
+  if (OWN.has(key) || key === Symbol.toStringTag) continue;
+  const descriptor = Object.getOwnPropertyDescriptor(Request.prototype, key);
+  if (descriptor === undefined) continue;
+  if (typeof descriptor.get === "function") {
+    Object.defineProperty(NodeRequest.prototype, key, {
+      get(this: NodeRequest) {
+        return (materialize(this) as unknown as Record<PropertyKey, unknown>)[key];
+      },
+      configurable: true,
+      enumerable: descriptor.enumerable,
+    });
+  } else if (typeof descriptor.value === "function") {
+    Object.defineProperty(NodeRequest.prototype, key, {
+      value(this: NodeRequest, ...args: unknown[]) {
+        const real = materialize(this) as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>;
+        return real[key as string](...args);
+      },
+      configurable: true,
+      writable: true,
+      enumerable: descriptor.enumerable,
+    });
+  }
+}
+Object.setPrototypeOf(NodeRequest.prototype, Request.prototype);
+
+/**
+ * Characters the WHATWG URL parser rewrites in a path or query (percent-encode
+ * sets, `\` as a separator, fragments), plus `/.` and `%2e`, which may be dot
+ * segments. A target free of all of them serializes to itself.
+ */
+function needsUrlParsing(target: string, from: number): boolean {
+  for (let i = from; i < target.length; i++) {
+    const code = target.charCodeAt(i);
+    if (code <= 0x20 || code >= 0x7f) return true;
+    switch (code) {
+      case 0x22: // "
+      case 0x23: // #
+      case 0x27: // '
+      case 0x3c: // <
+      case 0x3e: // >
+      case 0x5b: // [
+      case 0x5c: // \
+      case 0x5d: // ]
+      case 0x5e: // ^
+      case 0x60: // `
+      case 0x7b: // {
+      case 0x7c: // |
+      case 0x7d: // }
+        return true;
+      case 0x2e: // .
+        if (target.charCodeAt(i - 1) === 0x2f /* / */) return true;
+        break;
+      case 0x25: // %
+        if (target.charCodeAt(i + 1) === 0x32 /* 2 */ && (target.charCodeAt(i + 2) | 0x20) === 0x65 /* e */) {
+          return true;
+        }
+        break;
+    }
+  }
+  return false;
+}
+
+/**
+ * The URL undici's `new Request()` reports for `url`: an origin-form target
+ * appended to the server's normalized origin, which ends at `pathStart`.
+ * Throws HttpError 400 where `new Request()` threw.
+ */
+export function nodeTargetUrl(url: string, pathStart: number): string {
+  if (!needsUrlParsing(url, pathStart)) return url;
+  try {
+    return new URL(url).href;
+  } catch {
+    throw new HttpError(400, "Bad Request");
+  }
+}
+
+/**
+ * The lazy request for `req`. `url` is the request URL (see {@link nodeTargetUrl})
+ * or the parsed URL of an absolute-form target, whose authority replaces `Host`.
+ * Throws where the eager `new Request()` threw: a method undici refuses, or a
+ * header value it rejects.
+ */
+export function createNodeRequest(req: IncomingMessage, url: string | URL): NodeRequest {
+  const method = req.method ?? "GET";
+  if (FORBIDDEN_METHODS.has(method)) throw new HttpError(400, "Bad Request");
+  const raw = req.headers;
+  const headers = new Headers();
+  for (const key in raw) {
+    const value = raw[key];
+    if (typeof value === "string") headers.append(key, value);
+    else if (Array.isArray(value)) for (const v of value) headers.append(key, v);
+  }
+  let href: string;
+  if (typeof url === "string") href = url;
+  else {
+    headers.set("host", url.host);
+    href = url.href;
+  }
+  const request = new NodeRequest(req, href, method, headers);
+  setRemoteAddress(request as unknown as Request, req.socket?.remoteAddress);
+  return request;
+}
