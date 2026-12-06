@@ -2,10 +2,17 @@
 // Measures KV store throughput, TTL overhead, response cache hit/miss, and session management.
 // Thresholds are set conservatively for CI runners (~2x slower than local machines).
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, expect, it, describe as vitestDescribe } from "vitest";
 import { createResponseCache } from "../src/response-cache.js";
 import { createSessionManager } from "../src/session.js";
 import { MemoryKVStore } from "../src/store.js";
+
+// Wall-clock thresholds fail on a busy machine for reasons unrelated to the
+// code, so these run only through `pnpm test:bench`, which sets this variable.
+// The script always set it, but nothing read it, so `pnpm test` ran them too.
+// The functional behaviour asserted here (cache hits, unique session ids) is
+// covered by the other tests in this directory.
+const describe = process.env.CELSIAN_INCLUDE_BENCH === "1" ? vitestDescribe : vitestDescribe.skip;
 
 function percentile(sorted: number[], p: number): number {
   const index = Math.ceil((p / 100) * sorted.length) - 1;
