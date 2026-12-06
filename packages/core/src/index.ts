@@ -38,8 +38,8 @@ export type { DatabaseOptions, DatabasePool, TransactionCapablePool, Transaction
 export { database, transactionLifecycle, withTransaction } from "./plugins/database.js";
 export type { ETagOptions } from "./plugins/etag.js";
 export { withETag } from "./plugins/etag.js";
-export type { OpenAPIOptions, OpenAPISecurityScheme } from "./plugins/openapi.js";
-export { openapi } from "./plugins/openapi.js";
+export type { OpenAPIDocument, OpenAPIOptions, OpenAPISecurityScheme } from "./plugins/openapi.js";
+export { generateOpenAPISpec, openapi } from "./plugins/openapi.js";
 export type { SecurityOptions } from "./plugins/security.js";
 export { security } from "./plugins/security.js";
 export type { UploadedFile, UploadOptions } from "./plugins/upload.js";

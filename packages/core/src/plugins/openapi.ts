@@ -49,7 +49,8 @@ const SWAGGER_UI: SwaggerUIAssets = {
   cssIntegrity: "sha384-wxLW6kwyHktdDGr6Pv1zgm/VGJh99lfUbzSn6HNHBENZlCN7W602k9VkGdxuFvPn",
 };
 
-interface OpenAPISpec {
+/** An OpenAPI 3.1 document, as served by the {@link openapi} plugin. */
+export interface OpenAPIDocument {
   openapi: string;
   info: { title: string; version: string; description?: string };
   servers?: Array<{ url: string; description?: string }>;
@@ -249,7 +250,18 @@ function mergeParameters(parameters: Array<Record<string, unknown>>): Array<Reco
   return [...merged.values()];
 }
 
-function generateSpec(routes: InternalRoute[], options: OpenAPIOptions): OpenAPISpec {
+/**
+ * Build the OpenAPI 3.1 document for `routes`, exactly as the {@link openapi}
+ * plugin serves it. Exposed for tooling (`celsian openapi`) that needs the
+ * document without a running server or without the plugin registered. Only
+ * the document fields of `options` (title, version, description, servers,
+ * securitySchemes) are read.
+ */
+export function generateOpenAPISpec(routes: InternalRoute[], options: OpenAPIOptions = {}): OpenAPIDocument {
+  return generateSpec(routes, options);
+}
+
+function generateSpec(routes: InternalRoute[], options: OpenAPIOptions): OpenAPIDocument {
   const paths: Record<string, Record<string, unknown>> = {};
 
   for (const route of routes) {
@@ -316,7 +328,7 @@ function generateSpec(routes: InternalRoute[], options: OpenAPIOptions): OpenAPI
     (paths[openAPIPath] as Record<string, unknown>)[method] = operation;
   }
 
-  const spec: OpenAPISpec = {
+  const spec: OpenAPIDocument = {
     openapi: "3.1.0",
     info: {
       title: options.title ?? "CelsianJS API",
