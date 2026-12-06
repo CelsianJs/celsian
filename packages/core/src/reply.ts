@@ -416,6 +416,19 @@ function isUnsendableHeaderValue(value: string): boolean {
 }
 
 /**
+ * `value` without leading and trailing SP and HTAB, as fetch `Headers` stores
+ * it. The Node fast path writes the reply's header object as it is, so without
+ * this it sent the spaces `inject()` and the fetch runtimes drop. Not `trim()`:
+ * that also removes U+00A0, a byte a value may hold.
+ */
+function trimHeaderValue(value: string): string {
+  const first = value.charCodeAt(0);
+  const last = value.charCodeAt(value.length - 1);
+  if (first !== 0x20 && first !== 0x09 && last !== 0x20 && last !== 0x09) return value;
+  return value.replace(/^[\t ]+|[\t ]+$/g, "");
+}
+
+/**
  * The reply's helpers. They run with `this` bound to the reply, and every
  * reply sees them as its own methods: see the accessors installed on
  * `Reply.prototype` below.
@@ -432,7 +445,7 @@ const HELPERS = {
     if (isUnsendableHeaderValue(clean)) {
       throw new CelsianError(`Invalid character in the value of response header "${key}"`);
     }
-    this.headers[key.toLowerCase()] = clean;
+    this.headers[key.toLowerCase()] = trimHeaderValue(clean);
     return this;
   },
 
