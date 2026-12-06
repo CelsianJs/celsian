@@ -186,21 +186,19 @@ export function fastResponse(
   cookies: string[] = [],
   deferBody = false,
 ): Response {
-  let resHeaders: Record<string, string> | Headers;
-  if (cookies.length === 0) {
-    resHeaders = headers;
-  } else {
-    const h = new Headers(headers);
-    for (const c of cookies) h.append("set-cookie", c);
-    resHeaders = h;
-  }
   // With `deferBody` (the Node adapter, which writes `body` straight from the
   // payload) the Response gets no body stream: encoding the string and
   // wrapping it in a ReadableStream nobody reads cost 3 to 4% of a small
   // request. A status that cannot carry a body still goes through the
   // constructor with it, so it throws as it does without `deferBody`.
   const deferred = deferBody && body !== null && !NULL_BODY_STATUS.has(status);
-  const res = new FastResponse(deferred ? null : body, { status, headers: resHeaders });
+  const res = new FastResponse(deferred ? null : body, { status, headers });
+  // Cookies go straight onto the Response's own headers, after the plain ones
+  // as before, instead of through a Headers built only to be copied.
+  if (cookies.length > 0) {
+    const own = peekHeaders(res);
+    for (const c of cookies) own.append("set-cookie", c);
+  }
   Object.defineProperty(res, FAST, {
     value: {
       body,
