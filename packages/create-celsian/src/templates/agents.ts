@@ -33,6 +33,7 @@ const NODE_COMMANDS = `| Command | What it does |
 | \`npm test\` | Run the Vitest suite once |
 | \`npm run lint\` | Type-check with \`tsc --noEmit\` |
 | \`npm run build\` | Compile to \`dist/\` |
+| \`npm start\` | Run the compiled server with settings from the host environment (does not load \`.env\`) |
 | \`npx celsian routes --json\` | The route table: method, URL, and which parts each route validates |
 | \`npx celsian openapi\` | The OpenAPI 3.1 document, as JSON on stdout |
 | \`npx celsian validate POST /users --body '{"name":"Ada"}'\` | Check a request against its route's schemas without running any handler |
