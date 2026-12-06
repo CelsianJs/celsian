@@ -3,7 +3,7 @@
 import type { IncomingMessage } from "node:http";
 import { HttpError } from "./errors.js";
 import { DEFER_RESPONSE_BODY } from "./fast-response.js";
-import { PEEK_ABORTED, setRemoteAddress } from "./request.js";
+import { PEEK_ABORTED, setRemoteAddress, TAKE_BODY_CHUNKS } from "./request.js";
 
 const INCOMING = Symbol("celsian.incoming");
 const URL_STRING = Symbol("celsian.url");
@@ -14,6 +14,7 @@ const CONTROLLER = Symbol("celsian.controller");
 const DETACH = Symbol("celsian.detach");
 const DONE = Symbol("celsian.done");
 const ABORTED_AT_DONE = Symbol("celsian.abortedAtDone");
+const BODY_CHUNKS = Symbol("celsian.bodyChunks");
 
 /** Methods undici refuses in `new Request()`; the eager adapter answered them 400. */
 const FORBIDDEN_METHODS = new Set(["CONNECT", "TRACE", "TRACK"]);
@@ -45,6 +46,7 @@ export class NodeRequest {
   declare [DETACH]: (() => void) | undefined;
   declare [DONE]: boolean;
   declare [ABORTED_AT_DONE]: boolean;
+  declare [BODY_CHUNKS]: AsyncIterator<Uint8Array> | undefined;
 
   constructor(incoming: IncomingMessage, url: string, method: string, headers: Headers) {
     this[INCOMING] = incoming;
@@ -56,6 +58,7 @@ export class NodeRequest {
     this[DETACH] = undefined;
     this[DONE] = false;
     this[ABORTED_AT_DONE] = false;
+    this[BODY_CHUNKS] = undefined;
   }
 
   get url(): string {
@@ -111,7 +114,7 @@ export class NodeRequest {
 
   get bodyUsed(): boolean {
     const real = this[REAL];
-    return real === undefined ? false : real.bodyUsed;
+    return real === undefined ? this[BODY_CHUNKS] !== undefined : real.bodyUsed;
   }
 
   /**
@@ -130,6 +133,19 @@ export class NodeRequest {
 
   blob(): Promise<Blob> {
     return syncedForContentType(this).blob();
+  }
+
+  /**
+   * The body for the body parser, from the same async iterator undici's body
+   * stream pulls (so the same chunks), without the stream. Only while no real
+   * Request exists; afterwards the body counts as used (see materialize).
+   * The iterator is never returned early: that would destroy the socket.
+   */
+  [TAKE_BODY_CHUNKS](): AsyncIterator<Uint8Array> | undefined {
+    if (this[REAL] !== undefined || this[BODY_CHUNKS] !== undefined || !hasBody(this[METHOD])) return undefined;
+    const chunks = this[INCOMING][Symbol.asyncIterator]() as AsyncIterator<Uint8Array>;
+    this[BODY_CHUNKS] = chunks;
+    return chunks;
   }
 
   /** Whether the client has gone away, without creating the signal. */
@@ -167,18 +183,50 @@ function materialize(request: NodeRequest): Request {
   if (real === undefined) {
     const method = request[METHOD];
     const withBody = hasBody(method);
+    const taken = request[BODY_CHUNKS];
     // No `signal`: undici would register the Request in a FinalizationRegistry
     // for it. Nothing reads the real Request's signal (NodeRequest serves its
     // own), except a clone, which gets the signal in clone().
     real = new Request(request[URL_STRING], {
       method,
       headers: request[HEADERS],
-      body: withBody ? (request[INCOMING] as unknown as ReadableStream) : undefined,
+      body: !withBody
+        ? undefined
+        : taken === undefined
+          ? (request[INCOMING] as unknown as ReadableStream)
+          : continuedBody(taken),
       duplex: withBody ? "half" : undefined,
     } as RequestInit);
+    if (taken !== undefined) {
+      // The parser already read from the body: mark it used, as the reads
+      // through the eager Request's stream did, by taking the empty first chunk.
+      const reader = (real.body as ReadableStream<Uint8Array>).getReader();
+      void reader.read();
+      reader.releaseLock();
+    }
     request[REAL] = real;
   }
   return real;
+}
+
+/**
+ * A body stream that continues where the body parser stopped reading, led by
+ * one empty chunk that materialize() reads to mark the body used.
+ */
+function continuedBody(chunks: AsyncIterator<Uint8Array>): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        controller.enqueue(new Uint8Array(0));
+      },
+      async pull(controller) {
+        const { value, done } = await chunks.next();
+        if (done) controller.close();
+        else controller.enqueue(new Uint8Array(value));
+      },
+    },
+    { highWaterMark: 0 },
+  );
 }
 
 /**

@@ -90,6 +90,21 @@ export class DeferredSignal {
  */
 export const PEEK_ABORTED = Symbol("celsian.peekAborted");
 
+/**
+ * Method a source Request may carry to hand the body parser its body as the
+ * transport delivers it (an async iterator of byte chunks), skipping the Web
+ * body stream. It returns undefined when that is not possible, and once it has
+ * returned an iterator the body counts as used. serve() on Node provides it.
+ */
+export const TAKE_BODY_CHUNKS = Symbol("celsian.takeBodyChunks");
+
+/** The source Request's body chunks for the body parser, when its transport can provide them. */
+export function takeBodyChunks(request: CelsianRequest): AsyncIterator<Uint8Array> | undefined {
+  const source = (request as unknown as Record<symbol, unknown>)[SRC] as Record<symbol, unknown> | undefined;
+  const take = source?.[TAKE_BODY_CHUNKS];
+  return typeof take === "function" ? (take as () => AsyncIterator<Uint8Array> | undefined).call(source) : undefined;
+}
+
 function transportAborted(source: Request): boolean {
   const peek = (source as unknown as Record<symbol, unknown>)[PEEK_ABORTED];
   return typeof peek === "function" ? (peek as () => boolean).call(source) : source.signal.aborted;

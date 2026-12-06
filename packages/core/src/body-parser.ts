@@ -1,6 +1,7 @@
 // @celsian/core -- Body parsing with content-type detection and streaming size limits
 
 import { HttpError } from "./errors.js";
+import { takeBodyChunks } from "./request.js";
 import type { CelsianRequest } from "./types.js";
 
 /**
@@ -47,6 +48,10 @@ export async function readBodyText(request: Request, limit: number): Promise<str
     throw payloadTooLarge(limit, parseInt(contentLength, 10));
   }
 
+  // On Node, read the IncomingMessage directly instead of through a Web stream.
+  const chunks = takeBodyChunks(request as unknown as CelsianRequest);
+  if (chunks !== undefined) return readChunksText(chunks, limit);
+
   if (!request.body) {
     return request.text();
   }
@@ -72,6 +77,34 @@ export async function readBodyText(request: Request, limit: number): Promise<str
   }
 
   return result;
+}
+
+const utf8 = new TextDecoder();
+
+/** readBodyText over the transport's chunks: the same limit check per chunk and the same decoding. */
+async function readChunksText(chunks: AsyncIterator<Uint8Array>, limit: number): Promise<string> {
+  const parts: Uint8Array[] = [];
+  let totalBytes = 0;
+  for (;;) {
+    const { done, value } = await chunks.next();
+    if (done) break;
+    totalBytes += value.byteLength;
+    if (totalBytes > limit) {
+      throw payloadTooLarge(limit, totalBytes);
+    }
+    parts.push(value);
+  }
+  return utf8.decode(parts.length === 1 ? parts[0] : concatBytes(parts, totalBytes));
+}
+
+function concatBytes(chunks: Uint8Array[], totalBytes: number): Uint8Array {
+  const out = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 /**
@@ -111,13 +144,7 @@ async function readBodyBytes(request: Request, limit: number): Promise<Uint8Arra
     reader.releaseLock();
   }
 
-  const out = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
+  return concatBytes(chunks, totalBytes);
 }
 
 /**
