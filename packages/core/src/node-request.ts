@@ -114,9 +114,12 @@ export class NodeRequest {
     return real === undefined ? false : real.bodyUsed;
   }
 
-  /** A clone carries the headers as they are now, as with the eager Request. */
+  /**
+   * A clone carries the headers as they are now and a signal that follows
+   * this request's, as with the eager Request.
+   */
   clone(): Request {
-    const copy = materialize(this).clone();
+    const copy = new Request(materialize(this).clone(), { signal: this.signal });
     syncHeaders(this[HEADERS], copy.headers);
     return copy;
   }
@@ -164,12 +167,14 @@ function materialize(request: NodeRequest): Request {
   if (real === undefined) {
     const method = request[METHOD];
     const withBody = hasBody(method);
+    // No `signal`: undici would register the Request in a FinalizationRegistry
+    // for it. Nothing reads the real Request's signal (NodeRequest serves its
+    // own), except a clone, which gets the signal in clone().
     real = new Request(request[URL_STRING], {
       method,
       headers: request[HEADERS],
       body: withBody ? (request[INCOMING] as unknown as ReadableStream) : undefined,
       duplex: withBody ? "half" : undefined,
-      signal: request.signal,
     } as RequestInit);
     request[REAL] = real;
   }
