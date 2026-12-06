@@ -10,7 +10,7 @@
 import { connect, type Socket } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CelsianApp, createApp } from "../src/app.js";
-import { nodeTargetUrl } from "../src/node-request.js";
+import { NodeRequest, nodeTargetUrl } from "../src/node-request.js";
 import { type ServeResult, serve } from "../src/serve.js";
 
 let server: ServeResult | undefined;
@@ -654,5 +654,40 @@ describe("a clone of the request", () => {
     await Promise.race([firedPromise, sleep(2000)]);
     expect(text).toBe("body");
     expect(fired).toBe(true);
+  });
+});
+
+describe("a request that matches no route", () => {
+  it("builds the transport signal only when something reads it", async () => {
+    const signalGetter = vi.spyOn(NodeRequest.prototype, "signal", "get");
+    const app = createApp();
+    app.get("/known", () => "known");
+    const base = await listen(app);
+    const miss = await fetch(`${base}/missing`);
+    expect(miss.status).toBe(404);
+    await miss.text();
+    expect(signalGetter).not.toHaveBeenCalled();
+
+    app.setNotFoundHandler((req, reply) => reply.status(404).json({ aborted: req.signal.aborted }));
+    const read = await fetch(`${base}/missing`);
+    expect(await read.json()).toEqual({ aborted: false });
+    expect(signalGetter).toHaveBeenCalled();
+  });
+
+  it("keeps request.signal an enumerable key that a hook can replace", async () => {
+    const app = createApp();
+    const replacement = new AbortController().signal;
+    let listedBefore = false;
+    app.addHook("onRequest", (req) => {
+      listedBefore = Object.keys(req).includes("signal");
+      (req as { signal: AbortSignal }).signal = replacement;
+    });
+    app.setNotFoundHandler((req, reply) =>
+      reply.status(404).json({ listed: Object.keys(req).includes("signal"), replaced: req.signal === replacement }),
+    );
+    const base = await listen(app);
+    const res = await fetch(`${base}/missing`);
+    expect(await res.json()).toEqual({ listed: true, replaced: true });
+    expect(listedBefore).toBe(true);
   });
 });

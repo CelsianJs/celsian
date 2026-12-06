@@ -463,6 +463,26 @@ export function resolveEffectiveUrl(rawUrl: string, headers: Headers, options: F
  * `url` is authoritative for `request.url`: callers pass the *effective* URL (see
  * {@link resolveEffectiveUrl}), not the adapter's bind-address URL.
  */
+// The Request whose signal `request.signal` reports, on requests built by buildRequest.
+const SIGNAL_SOURCE = Symbol("celsian.signalSource");
+
+/**
+ * `signal` on requests built by buildRequest: the source Request's signal,
+ * read only when something asks for it (on Node, building it costs an
+ * AbortController and two listeners). Assigning replaces it with a plain
+ * value, as with the data property it stands in for.
+ */
+const LAZY_SIGNAL: PropertyDescriptor = {
+  get(this: Record<symbol, Request>): AbortSignal {
+    return this[SIGNAL_SOURCE].signal;
+  },
+  set(this: object, value: AbortSignal) {
+    Object.defineProperty(this, "signal", { value, writable: true, enumerable: true, configurable: true });
+  },
+  enumerable: true,
+  configurable: true,
+};
+
 export function buildRequest(request: Request, url: URL, params: Record<string, string>): CelsianRequest {
   // Use frozen empty object when there's no query string to avoid per-request allocation
   let query: Record<string, string | string[]>;
@@ -489,7 +509,8 @@ export function buildRequest(request: Request, url: URL, params: Record<string, 
   req.headers = request.headers;
   req.method = request.method;
   req.url = url.href;
-  req.signal = request.signal;
+  (req as Record<symbol, unknown>)[SIGNAL_SOURCE] = request;
+  Object.defineProperty(req, "signal", LAZY_SIGNAL);
   req.params = params;
   req.query = query;
   req.parsedBody = undefined;
