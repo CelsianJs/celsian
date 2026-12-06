@@ -502,6 +502,36 @@ describe("@celsian/adapter-lambda (ALB)", () => {
     expect(result.headers?.["set-cookie"]).toContain("session=albcookie");
   });
 
+  it("keeps both cookies when a single-value ALB event gets more than one", async () => {
+    // Plain headers cannot repeat a key, so the first cookie goes there as a
+    // fallback and the full list goes in multiValueHeaders.
+    const app = createApp();
+    app.get("/cookies", (_req, reply) => reply.cookie("a", "1").cookie("b", "2").json({ ok: true }));
+
+    const result = (await createLambdaHandler(app)(createALBEvent({ path: "/cookies" }))) as APIGatewayProxyResultV1;
+
+    expect(result.headers?.["set-cookie"]).toContain("a=1");
+    const all = result.multiValueHeaders?.["set-cookie"];
+    expect(all).toHaveLength(2);
+    expect(all?.[1]).toContain("b=2");
+  });
+
+  it("prefers every multiValueHeaders value over the single last value in headers", async () => {
+    // API Gateway sends a repeated header twice: all values in multiValueHeaders,
+    // only the LAST in headers. The single value must not overwrite the list.
+    const app = createApp();
+    app.get("/hello", (req) => ({ accept: req.headers.get("accept") }));
+
+    const result = (await createLambdaHandler(app)(
+      createALBEvent({
+        headers: { host: "alb.example.com", accept: "text/html" },
+        multiValueHeaders: { host: ["alb.example.com"], accept: ["application/json", "text/html"] },
+      }),
+    )) as APIGatewayProxyResultV1;
+
+    expect(JSON.parse(result.body ?? "{}")).toEqual({ accept: "application/json, text/html" });
+  });
+
   it("should put set-cookie in multiValueHeaders for multi-value ALB events", async () => {
     const app = createApp();
     app.get("/cookies", (_req, reply) => reply.cookie("a", "1").cookie("b", "2").json({ ok: true }));

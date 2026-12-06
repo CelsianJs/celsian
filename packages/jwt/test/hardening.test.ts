@@ -39,6 +39,42 @@ describe("issuer / audience / subject verification", () => {
     expect((await inject(foreignToken)).status).toBe(401);
   });
 
+  it("rejects a token whose issuer alone differs, and one whose audience alone differs", async () => {
+    // The test above changes both claims at once, so removing either check
+    // alone still passed it. Each check has to hold on its own.
+    const sign = (issuer: string, audience: string) =>
+      new jose.SignJWT({ sub: "user-1" })
+        .setProtectedHeader({ alg: "HS256" })
+        .setIssuedAt()
+        .setExpirationTime("1h")
+        .setIssuer(issuer)
+        .setAudience(audience)
+        .sign(new TextEncoder().encode(SECRET));
+
+    const inject = protectedApp(createJWTGuard({ secret: SECRET, issuer: "https://api.example.com", audience: "api" }));
+    expect((await inject(await sign("https://api.example.com", "api"))).status).toBe(200);
+    expect((await inject(await sign("https://other.example", "api"))).status).toBe(401);
+    expect((await inject(await sign("https://api.example.com", "other"))).status).toBe(401);
+  });
+
+  it("accepts only the Bearer scheme, not another scheme carrying a valid token", async () => {
+    const token = await jwt({ secret: SECRET }).sign({ sub: "user-1" });
+    const app = createApp();
+    app.route({
+      method: "GET",
+      url: "/protected",
+      preHandler: createJWTGuard({ secret: SECRET }),
+      handler: () => ({ ok: true }),
+    });
+    const withHeader = (authorization: string) => app.inject({ url: "/protected", headers: { authorization } });
+
+    expect((await withHeader(`Bearer ${token}`)).status).toBe(200);
+    // "Digest " is as long as "Bearer ", so a check that only stripped seven
+    // characters would accept it.
+    expect((await withHeader(`Digest ${token}`)).status).toBe(401);
+    expect((await withHeader(token)).status).toBe(401);
+  });
+
   it("accepts a token whose iss/aud match, and sign() sets them from the same config", async () => {
     const realm = jwt({ secret: SECRET, issuer: "https://api.example.com", audience: "api" });
     const token = await realm.sign({ sub: "user-1" });
