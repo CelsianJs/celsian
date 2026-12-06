@@ -192,7 +192,21 @@ export function fastResponse(
   // request. A status that cannot carry a body still goes through the
   // constructor with it, so it throws as it does without `deferBody`.
   const deferred = deferBody && body !== null && !NULL_BODY_STATUS.has(status);
-  const res = new FastResponse(deferred ? null : body, { status, headers });
+  let res: Response;
+  if (deferred && Object.getOwnPropertySymbols(headers).length === 0) {
+    // No body, so no Content-Type the constructor would add: append the
+    // headers to the Response's own, in the order and with the checks the
+    // constructor's record conversion uses, without its intermediate record
+    // and property descriptors. A symbol key keeps the constructor, which
+    // refuses it.
+    res = new FastResponse(null, { status });
+    const own = peekHeaders(res);
+    for (const name in headers) {
+      if (Object.hasOwn(headers, name)) own.append(name, headers[name] as string);
+    }
+  } else {
+    res = new FastResponse(deferred ? null : body, { status, headers });
+  }
   // Cookies go straight onto the Response's own headers, after the plain ones
   // as before, instead of through a Headers built only to be copied.
   if (cookies.length > 0) {

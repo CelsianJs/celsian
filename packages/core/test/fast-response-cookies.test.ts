@@ -1,4 +1,8 @@
-// @celsian/core, Set-Cookie on a fast response, without the reply merge behind it
+// @celsian/core, a fast response's headers and Set-Cookie, without the reply merge behind it
+//
+// A deferred fast response (the Node adapter's) appends its plain headers to
+// its own Headers instead of handing the object to the constructor. Its
+// headers must be exactly what the constructor would make of the same object.
 //
 // fastResponse() puts the cookies on the Response's own headers, after the
 // plain ones, and keeps them out of the plain payload headers the Node writer
@@ -34,5 +38,34 @@ describe("fastResponse with cookies", () => {
 
   it("still refuses an invalid header value", () => {
     expect(() => fastResponse("x", 200, { "x-bad": "a\nb" }, ["a=1"])).toThrow(TypeError);
+  });
+});
+
+describe("a deferred fast response's own headers", () => {
+  const constructed = (headers: Record<string, string>) => [...new Response(null, { status: 200, headers }).headers];
+
+  it("equal what the Response constructor makes of the same object", () => {
+    const cases: Array<Record<string, string>> = [
+      { "content-type": "application/json; charset=utf-8" },
+      { "content-type": "text/plain", "X-Mixed": "1", "x-mixed": "2", "123": "numeric", vary: "a" },
+      {},
+      { "x-empty": "", "x-obs": "caf\u00e9" },
+    ];
+    for (const headers of cases) {
+      const res = fastResponse("body", 200, { ...headers }, [], true);
+      expect([...res.headers]).toEqual(constructed(headers));
+    }
+  });
+
+  it("adds no Content-Type when the object has none", () => {
+    expect(fastResponse("body", 200, { "x-a": "1" }, [], true).headers.get("content-type")).toBeNull();
+  });
+
+  it("refuses what the constructor refuses", () => {
+    expect(() => fastResponse("x", 200, { "x-bad": "a\nb" }, [], true)).toThrow(TypeError);
+    expect(() => fastResponse("x", 200, { "bad name": "1" }, [], true)).toThrow(TypeError);
+    expect(() => fastResponse("x", 200, { "x-wide": "\u0100" }, [], true)).toThrow(TypeError);
+    const withSymbol = { "x-a": "1", [Symbol("s")]: "2" } as unknown as Record<string, string>;
+    expect(() => fastResponse("x", 200, withSymbol, [], true)).toThrow(TypeError);
   });
 });
