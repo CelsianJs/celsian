@@ -440,10 +440,15 @@ const HELPERS = {
   },
 
   header(this: Reply, key: string, value: string) {
-    // Prevent CRLF header injection by stripping \r and \n
-    const clean = value.replace(/[\r\n]/g, "");
-    if (isUnsendableHeaderValue(clean)) {
-      throw new CelsianError(`Invalid character in the value of response header "${key}"`);
+    // A value with no CR, LF or unsendable character passes both checks
+    // below unchanged, so one test settles it.
+    let clean = value;
+    if (INVALID_HEADER_VALUE.test(value)) {
+      // Prevent CRLF header injection by stripping \r and \n
+      clean = value.replace(/[\r\n]/g, "");
+      if (isUnsendableHeaderValue(clean)) {
+        throw new CelsianError(`Invalid character in the value of response header "${key}"`);
+      }
     }
     this.headers[key.toLowerCase()] = trimHeaderValue(clean);
     return this;
