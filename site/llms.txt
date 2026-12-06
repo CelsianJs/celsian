@@ -1,0 +1,50 @@
+# CelsianJS
+
+> CelsianJS is a TypeScript backend framework built on the Web `Request`/`Response` APIs, with a Fastify-style hook lifecycle, encapsulated plugins and schema validation (Zod, TypeBox, Valibot). The same app runs on Node.js, Bun, Deno, Cloudflare Workers, AWS Lambda, Vercel, Fly.io and Railway. `@celsian/core` has no third-party runtime dependencies.
+
+Facts that are easy to get wrong:
+
+- Test with `app.inject({ method, url, headers, payload, query, cookies })`. It returns a standard `Response`: read `res.status` (not `statusCode`) and `await res.json()`. The body option is `payload`; `body` sends nothing.
+- Handlers are `(req, reply)`. Return an object (JSON), a string (text), a `Response`, or nothing (204). The validated body is `req.parsedBody`.
+- Schemas go in `schema: { body, querystring, params, response }` on the route. Invalid input is a 400 before the handler runs.
+- Plugins are encapsulated: hooks and decorations added inside `app.register(plugin)` stay inside unless it is registered with `{ encapsulate: false }`.
+- `serve()` starts the background task worker and cron. Without `serve()` (tests, serverless) call `app.startWorker()` yourself.
+- Scaffolded projects (`npm create celsian@latest`) ship an `AGENTS.md`. `npx celsian routes --json`, `npx celsian openapi` and `npx celsian validate <method> <path> --body <json>` inspect an app without starting a server.
+
+## Docs
+
+- [Quick start](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/quickstart.md): install, first route, first server, deploy
+- [Hooks lifecycle](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/hooks.md): the 8 hooks, their order, short-circuiting, route-level hooks
+- [Plugins and encapsulation](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/plugins.md): scoping rules, prefixes, decorators
+- [Error reference](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/errors.md): every error `code`, its cause and fix
+- [Migrating from Fastify](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/migration-from-fastify.md): side-by-side conversion of routes, hooks, plugins and validation
+- [Server-sent events](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/sse.md): streams and broadcast hubs
+- [Database plugin](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/database.md): pooling, transactions, query analytics
+- [Deployment](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/deployment.md): entry points and adapters for every supported platform
+
+## Packages
+
+- [@celsian/core](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/core/README.md): router, hooks, plugins, reply helpers, inject(), tasks, cron, SSE, WebSocket, built-in plugins (cors, csrf, security, openapi, upload)
+- [@celsian/schema](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/schema/README.md): Zod, TypeBox and Valibot adapters behind one interface
+- [@celsian/rpc](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/rpc/README.md): typed RPC procedures, client, and OpenAPI output
+- [@celsian/jwt](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/jwt/README.md): JWT plugin and route guard
+- [@celsian/rate-limit](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/rate-limit/README.md): fixed-window rate limiting with memory and Redis stores
+- [@celsian/cli](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/cli/README.md): dev server, routes, openapi, validate, build, generate, deploy; `--json` output
+- [create-celsian](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/create-celsian/README.md): project templates (full, basic, rest-api, rpc-api, bun)
+- [celsian](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/celsian/README.md): the umbrella package re-exporting core and schema
+
+## Optional
+
+- [@celsian/cache](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/cache/README.md): response cache and sessions
+- [@celsian/compress](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/compress/README.md): gzip and deflate responses
+- [@celsian/queue-redis](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/queue-redis/README.md): Redis-backed task queue
+- [@celsian/ws-redis](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/ws-redis/README.md): Redis pub/sub for WebSocket broadcast
+- [@celsian/adapter-node](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/adapter-node/README.md): Node.js adapter
+- [@celsian/adapter-bun](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/adapter-bun/README.md): Bun adapter
+- [@celsian/adapter-deno](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/adapter-deno/README.md): Deno adapter
+- [@celsian/adapter-cloudflare](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/adapter-cloudflare/README.md): Cloudflare Workers adapter
+- [@celsian/adapter-lambda](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/adapter-lambda/README.md): AWS Lambda adapter (API Gateway v1/v2, ALB)
+- [@celsian/adapter-vercel](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/adapter-vercel/README.md): Vercel adapter
+- [@celsian/adapter-fly](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/adapter-fly/README.md): Fly.io config generation
+- [@celsian/adapter-railway](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/adapter-railway/README.md): Railway config generation
+- [Changelog](https://raw.githubusercontent.com/CelsianJs/celsian/main/CHANGELOG.md): release history
