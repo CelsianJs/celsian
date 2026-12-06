@@ -541,6 +541,64 @@ export function buildRequest(request: Request, url: URL, params: Record<string, 
   return celsianRequest;
 }
 
+/** Add one query pair the way every parser here does: blocked keys dropped, repeats collected. */
+function addQueryPair(query: Record<string, string | string[]>, key: string, value: string): void {
+  if (BLOCKED_KEYS.has(key)) return;
+  const existing = query[key];
+  if (existing === undefined) query[key] = value;
+  else if (Array.isArray(existing)) existing.push(value);
+  else query[key] = [existing, value];
+}
+
+/** Parse a query string with URLSearchParams (handles encoding, `+`, malformed escapes). */
+function parseQueryWithSearchParams(queryString: string): Record<string, string | string[]> {
+  const query: Record<string, string | string[]> = Object.create(null);
+  for (const [key, value] of new URLSearchParams(queryString)) addQueryPair(query, key, value);
+  return query;
+}
+
+const NON_ASCII = /[\u0080-\uffff]/;
+
+/** One name or value: `+` is a space, then percent-decoding; undefined when an escape is malformed. */
+function decodeQueryPart(part: string): string | undefined {
+  const spaced = part.includes("+") ? part.replaceAll("+", " ") : part;
+  if (!spaced.includes("%")) return spaced;
+  try {
+    return decodeURIComponent(spaced);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * {@link parseQueryWithSearchParams} for an ASCII query string, without the
+ * URLSearchParams object and its entry arrays. It splits and decodes the way
+ * application/x-www-form-urlencoded parsing does (one leading `?` dropped,
+ * empty pairs skipped, a pair without `=` has an empty value). It returns
+ * undefined for anything it cannot decode exactly the same way, a non-ASCII
+ * string or a malformed or non-UTF-8 escape, which URLSearchParams then parses.
+ */
+function parseQueryAscii(queryString: string): Record<string, string | string[]> | undefined {
+  if (NON_ASCII.test(queryString)) return undefined;
+  const query: Record<string, string | string[]> = Object.create(null);
+  const end = queryString.length;
+  let start = queryString.charCodeAt(0) === 0x3f ? 1 : 0;
+  while (start < end) {
+    let amp = queryString.indexOf("&", start);
+    if (amp === -1) amp = end;
+    if (amp > start) {
+      const eq = queryString.indexOf("=", start);
+      const split = eq !== -1 && eq < amp;
+      const key = decodeQueryPart(queryString.slice(start, split ? eq : amp));
+      const value = split ? decodeQueryPart(queryString.slice(eq + 1, amp)) : "";
+      if (key === undefined || value === undefined) return undefined;
+      addQueryPair(query, key, value);
+    }
+    start = amp + 1;
+  }
+  return query;
+}
+
 /**
  * Fast request builder that accepts pre-parsed pathname and query string,
  * avoiding URL object creation on the hot path.
@@ -564,18 +622,7 @@ export function buildRequestFast(
   if (!queryString) {
     query = EMPTY_QUERY as Record<string, string | string[]>;
   } else {
-    query = Object.create(null);
-    // Use URLSearchParams for correct parsing (handles encoding, +, etc.)
-    const searchParams = new URLSearchParams(queryString);
-    for (const [key, value] of searchParams) {
-      if (BLOCKED_KEYS.has(key)) continue;
-      const existing = query[key];
-      if (existing !== undefined) {
-        query[key] = Array.isArray(existing) ? [...existing, value] : [existing, value];
-      } else {
-        query[key] = value;
-      }
-    }
+    query = parseQueryAscii(queryString) ?? parseQueryWithSearchParams(queryString);
   }
 
   // Construct from a shared prototype: body/bodyUsed and the body-consuming
