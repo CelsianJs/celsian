@@ -14,6 +14,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > notices. `pnpm check:root-changelog` now fails CI when this file's newest entry is
 > behind `packages/core/package.json`, so the third time cannot happen quietly.
 
+## [Unreleased]
+
+Planned as 0.7.1, a patch release.
+
+### Fixed
+
+- Projects generated from the `full`, `basic`, `rest-api` and `rpc-api` starters no longer exit on `npm start` when the project has no `.env` file. A deploy from Git never has one, because the starters ignore `.env`, and Node refuses to start when `--env-file` names a missing file. `npm start` now runs `node --require ./start-mode.cjs dist/index.js` and reads its settings from the host environment. It defaults to production error handling and listens on `0.0.0.0`. Set `HOST` and `PORT` to change the address.
+- The `full` starter applies its deployment checks unless `NODE_ENV=development` is set explicitly. Before this release a host that left `NODE_ENV` unset skipped the signing secret and proxy checks and registered the demo `GET /auth/token` route.
+- The `full` starter's Docker image starts with the same command as `npm start`.
+
+### Migration for existing apps
+
+`create-celsian` only writes new projects. An app generated with 0.7.0 or earlier keeps its old scripts after a dependency update, so apply these steps by hand:
+
+1. Add a file `start-mode.cjs` at the project root with this one line:
+   `if (process.env.NODE_ENV !== 'development') process.env.NODE_ENV = 'production';`
+2. In `package.json`, change the start script to `"start": "node --require ./start-mode.cjs dist/index.js"`.
+3. Add `NODE_ENV=development` to your local `.env`. `npm run dev` still loads that file. `npm start` no longer does.
+4. Give the deployment its settings through the host: `PORT`, `HOST`, `CORS_ORIGIN` and any others your app reads from `.env`.
+5. `full` starter only: in `src/plugins/auth.ts`, `src/plugins/security.ts` and `src/routes/auth.ts`, change each `process.env.NODE_ENV === 'production'` check to `process.env.NODE_ENV !== 'development'`. Then set a `JWT_SECRET` of at least 32 random bytes and `TRUST_PROXY=true` on the host (plus `TRUSTED_PROXY_HOPS` when more than one proxy sits in front of the app). In the `Dockerfile`, add `COPY start-mode.cjs ./` to the final stage and change the command to `CMD ["node", "--require", "./start-mode.cjs", "dist/index.js"]`. Add a `vitest.config.ts` that sets `JWT_SECRET`, `TRUST_PROXY` and `TRUSTED_PROXY_HOPS` under `test.env` so the test run passes the same checks.
+6. After deploying, check that `/health` returns 200 and, for the `full` starter, that `/auth/token` returns 404.
+
 ## [0.7.0]
 
 - Generate a Bun HTTP starter with either create command. The starter includes a health route and Bun tests and reports the bound address at startup.
