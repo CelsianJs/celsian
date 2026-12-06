@@ -83,13 +83,13 @@ describe("adapter-node request", () => {
     await expect(aborted).resolves.toBe(true);
   });
 
-  it("reads a JSON body and refuses a second read, like the eager Request", async () => {
+  it("reads a JSON body and replays it to a second read", async () => {
     const app = createApp();
     app.post("/echo", async (req, reply) => {
       const request = req as unknown as Request;
       const body = req.parsedBody;
       const again = await request.text().then(
-        () => "read",
+        (text) => text,
         (error: Error) => error.name,
       );
       return reply.json({ body, again, used: request.bodyUsed });
@@ -103,6 +103,6 @@ describe("adapter-node request", () => {
     const response = await first;
     socket.destroy();
     expect(response).toMatch(/^HTTP\/1\.1 200/);
-    expect(response).toContain('{"body":{"a":1},"again":"TypeError","used":true}');
+    expect(response).toContain('{"body":{"a":1},"again":"{\\"a\\":1}","used":false}');
   });
 });

@@ -74,6 +74,10 @@ app.post('/users', { schema: { body: CreateUser } }, (req, reply) => {
 });
 ```
 
+### Reading the raw body
+
+Celsian parses JSON, form, multipart and `text/*` bodies before the handler runs and keeps the bytes it read. `req.text()`, `req.json()`, `req.formData()`, `req.arrayBuffer()`, `req.blob()`, `req.bytes()`, `req.body` and `req.clone()` replay them, as often as you call them, so a webhook handler can verify a signature over the exact bytes. `req.bodyUsed` stays `false` for a body that can be replayed. A body Celsian does not parse (no or another content type) is read straight from the connection and works like a Web `Request`: one read. A custom parser registered with `addContentTypeParser()` receives a Request over the kept bytes; with `bodyLimit: 0` it receives the request itself and nothing is kept.
+
 ## Hooks
 
 Lifecycle order: `onRequest` -> `preHandler` -> handler -> `onSend` -> `onResponse`. Thrown errors go to `onError`.

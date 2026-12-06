@@ -245,10 +245,35 @@ export const LAZY_COOKIES: PropertyDescriptor = {
   enumerable: true,
 };
 
+/**
+ * Where the body parser keeps the bytes it read. The body readers on the
+ * requests handle() builds replay them, so `text()`, `json()`, `formData()`
+ * and the rest still work after the framework parsed the body, as often as
+ * they are called. Set only on requests whose body was parsed.
+ */
+export const KEPT_BODY = Symbol("celsian.keptBody");
+
+/** A Response over the kept body with the request's content-type, whose readers decode it as the Request's would. */
+function keptBody(request: Record<string | symbol, unknown>): Response | undefined {
+  const kept = request[KEPT_BODY] as Uint8Array | undefined;
+  if (kept === undefined) return undefined;
+  const type = (request.headers as Headers).get("content-type");
+  return new Response(kept, type === null ? undefined : { headers: { "content-type": type } });
+}
+
+type RequestWrapper = Record<string | symbol, unknown> & { [SRC]: Request };
+
+/** What a body reader on a request wrapper reads: the kept body, or else the source Request. */
+function bodySource(wrapper: object): Request | Response {
+  const self = wrapper as RequestWrapper;
+  return keptBody(self) ?? self[SRC];
+}
+
 // Shared prototype for fast request wrappers: body-consuming methods and the
-// live body/bodyUsed accessors delegate to the source Request via `this[SRC]`.
-// Using a prototype avoids per-request `.bind()` (×6) and `Object.defineProperty`
-// (×2) -- ~10× cheaper to construct than per-request property definition.
+// live body/bodyUsed accessors delegate to the source Request via `this[SRC]`,
+// or replay the body the parser kept. Using a prototype avoids per-request
+// `.bind()` (x6) and `Object.defineProperty` (x2), about ten times cheaper to
+// construct than per-request property definition.
 const REQUEST_PROTO = {
   get signal(): AbortSignal {
     const own = (this as Record<symbol, unknown>)[SIGNAL];
@@ -259,28 +284,43 @@ const REQUEST_PROTO = {
     (this as Record<symbol, unknown>)[SIGNAL] = value;
   },
   get body() {
-    return (this as Record<symbol, Request>)[SRC].body;
+    return bodySource(this).body;
   },
   get bodyUsed() {
-    return (this as Record<symbol, Request>)[SRC].bodyUsed;
+    const self = this as unknown as RequestWrapper;
+    return self[KEPT_BODY] === undefined ? self[SRC].bodyUsed : false;
   },
   json() {
-    return (this as Record<symbol, Request>)[SRC].json();
+    return bodySource(this).json();
   },
   text() {
-    return (this as Record<symbol, Request>)[SRC].text();
+    return bodySource(this).text();
   },
   formData() {
-    return (this as Record<symbol, Request>)[SRC].formData();
+    return bodySource(this).formData();
   },
   arrayBuffer() {
-    return (this as Record<symbol, Request>)[SRC].arrayBuffer();
+    return bodySource(this).arrayBuffer();
   },
   blob() {
-    return (this as Record<symbol, Request>)[SRC].blob();
+    return bodySource(this).blob();
+  },
+  bytes(): Promise<Uint8Array> {
+    const self = this as unknown as RequestWrapper;
+    const kept = self[KEPT_BODY] as Uint8Array | undefined;
+    return kept === undefined ? self[SRC].bytes() : Promise.resolve(new Uint8Array(kept));
   },
   clone() {
-    return (this as Record<symbol, Request>)[SRC].clone();
+    const self = this as unknown as RequestWrapper;
+    const source = self[SRC];
+    const kept = self[KEPT_BODY] as Uint8Array | undefined;
+    if (kept === undefined) return source.clone();
+    return new Request(source.url, {
+      method: source.method,
+      headers: self.headers as Headers,
+      body: new Uint8Array(kept),
+      signal: (this as { signal: AbortSignal }).signal,
+    });
   },
 };
 

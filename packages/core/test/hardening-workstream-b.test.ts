@@ -5,7 +5,7 @@ import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
-import { readBodyText } from "../src/body-parser.js";
+import { parseBody } from "../src/body-parser.js";
 import { handleError } from "../src/error-handler.js";
 import { CelsianError, HttpError } from "../src/errors.js";
 import { withETag } from "../src/plugins/etag.js";
@@ -508,9 +508,10 @@ describe("error handler status trust", () => {
 
 describe("body limit errors", () => {
   it("names the limit and the config key", async () => {
-    const request = new Request("http://localhost/", { method: "POST", body: "0123456789" });
-    await expect(readBodyText(request, 4)).rejects.toThrow(/4 byte limit/);
-    const second = new Request("http://localhost/", { method: "POST", body: "0123456789" });
-    await expect(readBodyText(second, 4)).rejects.toThrow(/bodyLimit/);
+    const text = { "content-type": "text/plain" };
+    const request = new Request("http://localhost/", { method: "POST", headers: text, body: "0123456789" });
+    await expect(parseBody(request as CelsianRequest, 4, new Map())).rejects.toThrow(/4 byte limit/);
+    const second = new Request("http://localhost/", { method: "POST", headers: text, body: "0123456789" });
+    await expect(parseBody(second as CelsianRequest, 4, new Map())).rejects.toThrow(/bodyLimit/);
   });
 });

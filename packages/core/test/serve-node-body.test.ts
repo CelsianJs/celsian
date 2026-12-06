@@ -211,7 +211,7 @@ describe("a body over the limit", () => {
 });
 
 describe("a parsed body", () => {
-  it("refuses a second read, a clone and reports bodyUsed, as the eager Request did", async () => {
+  it("replays to a second read and a clone, and reports the body unused", async () => {
     const app = createApp();
     app.post("/again", async (req) => {
       const outcome = async (fn: () => unknown) => {
@@ -237,18 +237,14 @@ describe("a parsed body", () => {
       headers: { "content-type": "application/json" },
       body: '{"a":1}',
     });
-    expect(await res.json()).toMatchInlineSnapshot(`
-      {
-        "clone": "TypeError: unusable",
-        "got": {
-          "a": 1,
-        },
-        "hasBody": true,
-        "json": "TypeError: Body is unusable: Body has already been read",
-        "text": "TypeError: Body is unusable: Body has already been read",
-        "used": true,
-      }
-    `);
+    expect(await res.json()).toEqual({
+      clone: "ok",
+      got: { a: 1 },
+      hasBody: true,
+      json: "ok",
+      text: "ok",
+      used: false,
+    });
   });
 
   it("can be cloned in a hook before parsing, and both read", async () => {
