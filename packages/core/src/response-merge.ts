@@ -1,6 +1,6 @@
 // @celsian/core -- Carry the reply's headers and cookies onto a finished Response
 
-import { peekHeaders, withFastHeaders } from "./fast-response.js";
+import { type FastPayload, fastResponse, getFastPayload, peekHeaders, withFastHeaders } from "./fast-response.js";
 import { copyResponseWithHeaders } from "./fetch-representation.js";
 import { replyCookies } from "./reply.js";
 import type { CelsianReply } from "./types.js";
@@ -53,6 +53,84 @@ export function mergeReplyIntoResponse(
   reply: CelsianReply,
   shown: Record<string, string> | null,
 ): Response {
+  const payload = getFastPayload(response);
+  if (payload !== undefined && plainMergeable(payload, reply)) {
+    const plain = mergeIntoPlain(payload.headers, reply.headers, shown);
+    if (plain === null) return response;
+    if (plain !== undefined) return fastResponse(payload.body, response.status, plain, [], true);
+  }
+  return mergeThroughHeaders(response, reply, shown);
+}
+
+// A header token, lower case: what `Headers` accepts as a name once lowered.
+const LOWER_TOKEN = /^[!#$%&'*+\-.^_`|~0-9a-z]+$/;
+// A value `Headers` would refuse (NUL, CR, LF, above U+00FF) or change (SP or
+// HTAB at either end, which it strips).
+const UNSTABLE_VALUE = /[\0\r\n\u0100-\uffff]|^[\t ]|[\t ]$/;
+
+/**
+ * True when `payload` still describes its Response exactly and the merge needs
+ * no cookie work, so it can be done on plain objects: a deferred, unread fast
+ * response (the Node adapter writes it from `payload.headers`) whose headers
+ * are all lower-case tokens with values `Headers` stores unchanged, and no
+ * Set-Cookie on either side. Anything else goes through `Headers`.
+ */
+function plainMergeable(payload: FastPayload, reply: CelsianReply): boolean {
+  if (!payload.deferred || payload.materialized !== undefined || payload.headersExposed) return false;
+  if (payload.cookies.length > 0 || replyCookies(reply).length > 0) return false;
+  if (typeof reply.headers["set-cookie"] === "string") return false;
+  const headers = payload.headers;
+  for (const name in headers) {
+    const value = headers[name];
+    if (typeof value !== "string" || name === "set-cookie" || !LOWER_TOKEN.test(name) || UNSTABLE_VALUE.test(value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The header loop of {@link mergeThroughHeaders} on plain objects. Returns the
+ * merged headers in the order `Headers` iterates them (sorted by name), null
+ * when nothing changes, or undefined when a reply header needs `Headers` to
+ * normalize or refuse it.
+ */
+function mergeIntoPlain(
+  base: Record<string, string>,
+  replyHeaders: Record<string, string>,
+  shown: Record<string, string> | null,
+): Record<string, string> | null | undefined {
+  let next: Record<string, string> | null = null;
+  for (const key in replyHeaders) {
+    const value = replyHeaders[key];
+    if (typeof value !== "string") continue;
+    const name = key.toLowerCase();
+    if (name === "set-cookie") continue;
+    if (!LOWER_TOKEN.test(name) || UNSTABLE_VALUE.test(value)) return undefined;
+    const source = next ?? base;
+    const current = Object.hasOwn(source, name) ? (source[name] as string) : null;
+    if (current === value) continue;
+    if (current === null) {
+      next ??= { ...base };
+      next[name] = value;
+    } else if (name === "vary") {
+      const union = unionVary(current, value);
+      if (union !== current) {
+        next ??= { ...base };
+        next[name] = union;
+      }
+    } else if (shown !== null && shown[key] === current) {
+      next ??= { ...base };
+      next[name] = value;
+    }
+  }
+  if (next === null) return null;
+  const sorted: Record<string, string> = {};
+  for (const name of Object.keys(next).sort()) sorted[name] = next[name] as string;
+  return sorted;
+}
+
+function mergeThroughHeaders(response: Response, reply: CelsianReply, shown: Record<string, string> | null): Response {
   const replyHeaders = reply.headers;
   let merged: Headers | null = null;
   // The Response's own headers are only ever READ below (a change is always
