@@ -132,8 +132,16 @@ export function resolveSecureDefault(contextOrUrl: CookieSecurityContext | strin
   const forwardedProto = headers?.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
   if (forwardedProto === "https" || forwardedProto === "wss") return true;
 
+  const hostHeader = headers?.get("host")?.trim();
+
+  // A plain `http://` URL string decides nothing below once a Host header is
+  // present: its protocol is `http:` (or it does not parse, which skips the
+  // same checks), and its host is only the fallback for a missing header. So
+  // the common shape, the Node adapter's request URL, is not parsed.
+  const plainHttpWithHost = !!hostHeader && typeof requestUrl === "string" && requestUrl.startsWith("http://");
+
   let url: URL | undefined;
-  if (requestUrl) {
+  if (requestUrl && !plainHttpWithHost) {
     try {
       url = typeof requestUrl === "string" ? new URL(requestUrl) : requestUrl;
     } catch {
@@ -154,7 +162,6 @@ export function resolveSecureDefault(contextOrUrl: CookieSecurityContext | strin
   // caller's own browser, since a browser sets `Host` from the URL it was given
   // and an attacker cannot make a victim's browser lie. There is no cross-user
   // downgrade here.
-  const hostHeader = headers?.get("host")?.trim();
   const browserFacingHost = hostHeader || url?.host;
   if (!browserFacingHost) return true;
 

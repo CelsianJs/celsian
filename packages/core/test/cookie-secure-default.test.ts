@@ -199,3 +199,26 @@ describe("wildcard bind addresses are not development", () => {
     expect(res.headers.get("set-cookie")).toContain("Secure");
   });
 });
+
+describe("resolveSecureDefault with a URL string and a Host header", () => {
+  const host = (value: string) => new Headers({ host: value });
+
+  it("lets the Host header decide for a plain http:// URL, parseable or not", () => {
+    expect(resolveSecureDefault({ url: "http://example.com/x", headers: host("localhost:3000") })).toBe(false);
+    expect(resolveSecureDefault({ url: "http://exa mple/x", headers: host("localhost") })).toBe(false);
+    expect(resolveSecureDefault({ url: "http://localhost/x", headers: host("app.example.com") })).toBe(true);
+  });
+
+  it("still reads the URL's host when there is no Host header", () => {
+    expect(resolveSecureDefault({ url: "http://localhost:3000/x" })).toBe(false);
+    expect(resolveSecureDefault({ url: "http://localhost:3000/x", headers: host("  ") })).toBe(false);
+  });
+
+  it("still lets an https or other non-http URL force Secure whatever Host says", () => {
+    expect(resolveSecureDefault({ url: "https://localhost/x", headers: host("localhost") })).toBe(true);
+    expect(resolveSecureDefault({ url: "wss://localhost/x", headers: host("localhost") })).toBe(true);
+    expect(resolveSecureDefault({ url: "ftp://localhost/x", headers: host("localhost") })).toBe(true);
+    expect(resolveSecureDefault({ url: "HTTPS://localhost/x", headers: host("localhost") })).toBe(true);
+    expect(resolveSecureDefault({ url: " https://localhost/x", headers: host("localhost") })).toBe(true);
+  });
+});
