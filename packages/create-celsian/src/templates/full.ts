@@ -1,4 +1,5 @@
 import { CELSIAN_VERSION, DEPS, DEV_DEPS } from "../versions.js";
+import { agentsMd, CLAUDE_MD } from "./agents.js";
 import { START_ARGS, START_MODE } from "./node-start.js";
 import { NPMRC } from "./npmrc.js";
 
@@ -55,6 +56,8 @@ export const fullTemplate: Record<string, string> = {
         tsx: DEV_DEPS.tsx,
         vitest: DEV_DEPS.vitest,
         "@types/node": DEV_DEPS.typesNode,
+        // `npx celsian routes|openapi|validate` work offline, for people and agents.
+        "@celsian/cli": CELSIAN_VERSION,
       },
     },
     null,
@@ -869,6 +872,8 @@ CMD ${JSON.stringify(START_ARGS)}
 `,
 
   // ─── README.md ───
+  "AGENTS.md": agentsMd("full"),
+  "CLAUDE.md": CLAUDE_MD,
   "README.md": `# {{name}}
 
 A full-stack API built with [CelsianJS](https://github.com/CelsianJs/celsian), the fast, modular Node.js framework.

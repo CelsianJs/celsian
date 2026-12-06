@@ -1,4 +1,5 @@
 import { CELSIAN_VERSION, DEPS, DEV_DEPS } from "../versions.js";
+import { agentsMd, CLAUDE_MD } from "./agents.js";
 import { START_ARGS, START_MODE } from "./node-start.js";
 import { NPMRC } from "./npmrc.js";
 
@@ -25,6 +26,8 @@ export const restApiTemplate = {
         tsx: DEV_DEPS.tsx,
         vitest: DEV_DEPS.vitest,
         "@types/node": DEV_DEPS.typesNode,
+        // `npx celsian routes|openapi|validate` work offline, for people and agents.
+        "@celsian/cli": CELSIAN_VERSION,
       },
     },
     null,
@@ -156,6 +159,8 @@ dist/
 *.tsbuildinfo
 .env
 `,
+  "AGENTS.md": agentsMd("rest-api"),
+  "CLAUDE.md": CLAUDE_MD,
   "README.md": `# {{name}}
 
 A REST API built with [CelsianJS](https://github.com/CelsianJs/celsian) and TypeBox schema validation.

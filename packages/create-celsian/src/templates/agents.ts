@@ -1,0 +1,184 @@
+// create-celsian: AGENTS.md for generated projects
+//
+// Written for coding agents (and the humans who read the same file). Every
+// code block tagged `ts` is compiled against the real packages by
+// test/agents-md.test.ts, so an API rename breaks the build here instead of
+// silently teaching agents the old spelling.
+
+export type AgentsTemplate = "full" | "basic" | "rest-api" | "rpc-api" | "bun";
+
+const FENCE = "```";
+
+const LAYOUT: Record<AgentsTemplate, string> = {
+  basic: `- \`src/index.ts\`: creates and exports \`app\`, registers CORS and security headers, defines the routes.
+- \`test/app.test.ts\`: Vitest tests that drive \`app\` with \`app.inject()\`.`,
+  "rest-api": `- \`src/index.ts\`: creates and exports \`app\`, defines the \`/users\` routes and their TypeBox schemas.
+- \`test/users.test.ts\`: Vitest tests that drive \`app\` with \`app.inject()\`.`,
+  "rpc-api": `- \`src/index.ts\`: creates and exports \`app\`, defines \`appRouter\` (the RPC procedures) and mounts it at \`/_rpc/*\`. Exports \`type AppRouter\` for typed clients.
+- \`test/rpc.test.ts\`: Vitest tests that call procedures through \`app.inject()\`.`,
+  full: `- \`src/index.ts\`: creates and exports \`app\`, registers plugins, routes, tasks and cron jobs.
+- \`src/plugins/security.ts\`: CORS, CSRF (double-submit cookie), security headers, rate limiting.
+- \`src/plugins/auth.ts\`: JWT plugin and the \`requireAuth\` guard for protected routes.
+- \`src/plugins/database.ts\`: in-memory store standing in for a database.
+- \`src/routes/*.ts\`: one plugin per route group (health, users, rpc, auth).
+- \`src/tasks/*.ts\`: background task and cron job handlers.
+- \`test/api.test.ts\`: Vitest tests that drive the app with \`app.inject()\`.`,
+  bun: `- \`src/index.js\`: creates and exports \`app\`, and calls \`Bun.serve\` when run directly.
+- \`test/app.test.js\`: \`bun:test\` tests that drive \`app\` with \`app.inject()\`.`,
+};
+
+const NODE_COMMANDS = `| Command | What it does |
+|---------|--------------|
+| \`npm run dev\` | Start with reload, loading \`.env\` |
+| \`npm test\` | Run the Vitest suite once |
+| \`npm run lint\` | Type-check with \`tsc --noEmit\` |
+| \`npm run build\` | Compile to \`dist/\` |
+| \`npx celsian routes --json\` | The route table: method, URL, and which parts each route validates |
+| \`npx celsian openapi\` | The OpenAPI 3.1 document, as JSON on stdout |
+| \`npx celsian validate POST /users --body '{"name":"Ada"}'\` | Check a request against its route's schemas without running any handler |
+| \`npx celsian generate route <name>\` | Write a starter route plugin to \`src/routes/<name>.ts\` |
+
+Every \`celsian\` command takes \`--help\`. With \`--json\`, stdout is exactly one JSON document, errors included (\`{ "ok": false, "error": { "code", "message" } }\`), and failures exit 1. Prefer these over starting the server and curling it.`;
+
+const BUN_COMMANDS = `| Command | What it does |
+|---------|--------------|
+| \`bun run dev\` | Start with reload |
+| \`bun test\` | Run the tests |
+| \`bun start\` | Serve without reload |`;
+
+const SPECIFIC: Record<AgentsTemplate, string> = {
+  basic: "",
+  "rest-api": `
+## This template
+
+- Request bodies are validated with TypeBox schemas (\`@sinclair/typebox\`). Add \`schema: { body }\` to a route and the handler only runs for valid input.
+- The \`users\` array in \`src/index.ts\` is an in-memory store. It resets on every restart and is shared by every test in a run.
+`,
+  "rpc-api": `
+## This template
+
+- Procedures live in \`appRouter\`. Add one with \`procedure.input(Type.Object({...})).query(...)\` for reads or \`.mutation(...)\` for writes. \`input\` is typed from the schema.
+- Queries are \`GET /_rpc/<namespace>.<procedure>?input=<url-encoded JSON>\`. Mutations are \`POST /_rpc/<namespace>.<procedure>\` with a JSON body. The reply is \`{ "result": ... }\`.
+- \`celsian routes\` shows the two \`/_rpc/*path\` routes, not each procedure. Read \`appRouter\` for the procedure list.
+`,
+  full: `
+## This template
+
+- **Auth:** protected routes attach \`onRequest: requireAuth\` from \`src/plugins/auth.ts\`. In development, \`GET /auth/token\` returns a token to send as \`Authorization: Bearer <token>\`. The app refuses to start in production with the placeholder \`JWT_SECRET\`.
+- **CSRF:** every POST, PUT, PATCH and DELETE outside \`/_rpc\` needs an \`x-csrf-token\` header equal to the \`_csrf\` cookie that a previous GET set. A 403 on your first POST means the header is missing. Tests show the full flow in \`test/api.test.ts\`.
+- **Rate limiting** is on for every route. Behind a proxy set \`TRUST_PROXY=true\` (required with \`NODE_ENV=production\`).
+- **OpenAPI:** the served document is at \`/docs/openapi.json\` and Swagger UI at \`/docs\`. Route \`openapi\` metadata documents auth; it never enforces it.
+- **Tasks and cron:** \`app.task()\` and \`app.cron()\` are registered in \`src/index.ts\`. \`serve()\` starts the worker and scheduler. Code that runs without \`serve()\` (tests, serverless) must call \`app.startWorker()\` itself, or enqueued tasks never run.
+`,
+  bun: "",
+};
+
+const ROUTE_EXAMPLE = `${FENCE}ts
+import { Type } from '@sinclair/typebox';
+import { createApp, HttpError } from 'celsian';
+
+export const app = createApp();
+
+const CreateItem = Type.Object({ name: Type.String({ minLength: 1 }) });
+const items = new Map<string, { id: string; name: string }>();
+
+// Validated before the handler runs: an invalid body is a 400 with \`issues\`.
+app.post('/items', { schema: { body: CreateItem } }, (req, reply) => {
+  const item = { id: String(items.size + 1), name: req.parsedBody.name };
+  items.set(item.id, item);
+  return reply.status(201).json(item);
+});
+
+app.get('/items/:id', (req) => {
+  const item = items.get(req.params.id);
+  if (!item) throw new HttpError(404, 'Item not found');
+  return item; // a plain object is sent as JSON with status 200
+});
+${FENCE}`;
+
+const BUN_ROUTE_EXAMPLE = `${FENCE}js
+import { createApp, HttpError } from '@celsian/core';
+
+export const app = createApp();
+
+const items = new Map();
+
+app.post('/items', (req, reply) => {
+  const item = { id: String(items.size + 1), name: req.parsedBody.name };
+  items.set(item.id, item);
+  return reply.status(201).json(item);
+});
+
+app.get('/items/:id', (req) => {
+  const item = items.get(req.params.id);
+  if (!item) throw new HttpError(404, 'Item not found');
+  return item; // a plain object is sent as JSON with status 200
+});
+${FENCE}`;
+
+const TEST_EXAMPLE = `${FENCE}ts
+import { expect, it } from 'vitest';
+import { app } from './items.js';
+
+it('creates an item', async () => {
+  // \`payload\`, not \`body\`: an object is JSON-encoded and content-type is set.
+  const res = await app.inject({ method: 'POST', url: '/items', payload: { name: 'Ada' } });
+  expect(res.status).toBe(201); // \`status\`, not Fastify's \`statusCode\`
+  expect(await res.json()).toEqual({ id: '1', name: 'Ada' });
+});
+${FENCE}`;
+
+const BUN_TEST_EXAMPLE = `${FENCE}js
+import { expect, test } from 'bun:test';
+import { app } from '../src/index.js';
+
+test('POST /items', async () => {
+  const res = await app.inject({ method: 'POST', url: '/items', payload: { name: 'Ada' } });
+  expect(res.status).toBe(201);
+  expect(await res.json()).toEqual({ id: '1', name: 'Ada' });
+});
+${FENCE}`;
+
+/**
+ * CLAUDE.md for generated projects: Claude Code reads CLAUDE.md, and an
+ * `@path` line imports another file, so this keeps a single source of truth.
+ */
+export const CLAUDE_MD = "@AGENTS.md\n";
+
+/** The AGENTS.md written into a project scaffolded from `template`. */
+export function agentsMd(template: AgentsTemplate): string {
+  const isBun = template === "bun";
+  return `# Working on {{name}}
+
+{{name}} is a [CelsianJS](https://github.com/CelsianJs/celsian) 0.7 API: a TypeScript web framework built on the Web \`Request\`/\`Response\` APIs, with a Fastify-style hook lifecycle and plugins. This file is for coding agents and the people working with them.
+
+## Commands
+
+${isBun ? BUN_COMMANDS : NODE_COMMANDS}
+
+## Layout
+
+${LAYOUT[template]}
+
+The app is created and exported from \`src/index.${isBun ? "js" : "ts"}\`, and the server starts only when that file is run directly. Keep it that way: tests${isBun ? "" : " and the `celsian` commands"} import \`app\` and must not bind a port.
+${SPECIFIC[template]}
+## Writing routes
+
+${isBun ? BUN_ROUTE_EXAMPLE : ROUTE_EXAMPLE}
+
+- Handlers receive \`(req, reply)\`. \`req.params\`, \`req.query\` and \`req.headers\` (a \`Headers\` object: \`req.headers.get('x-id')\`) are always there. The parsed body is \`req.parsedBody\`.
+- Return a plain object (JSON, 200), a string (\`text/plain\`), a \`Response\`, or nothing (204). Use \`reply.status(201).json(x)\`, \`reply.header(name, value)\`, \`reply.redirect(url)\`, \`reply.cookie(...)\` when you need more.
+- Fail with \`throw new HttpError(status, message)\` or a reply shortcut such as \`reply.notFound()\`, \`reply.badRequest()\`, \`reply.unauthorized()\`. Any other thrown error becomes a 500, and its message is hidden when \`NODE_ENV=production\`.
+- Schemas go in \`schema: { body, querystring, params, response }\`. TypeBox, Zod and Valibot are detected automatically. A bad request gets a 400 before the handler runs. A response that fails \`schema.response\` becomes a 500 \`RESPONSE_VALIDATION_FAILED\`, logged on the server.
+- Group routes in a plugin, \`async (app) => { app.get(...) }\`, and \`await app.register(plugin, { prefix: '/api' })\`. Hooks and decorations added inside a plugin stay inside it unless you register it with \`{ encapsulate: false }\`.
+- Hooks run in this order: \`onRequest\`, \`preParsing\`, \`preValidation\`, \`preHandler\`, handler, \`preSerialization\`, \`onSend\`, \`onResponse\`. Thrown errors go to \`onError\`. A hook that returns a \`Response\`, such as \`return reply.unauthorized()\`, ends the request there.
+
+## Testing
+
+${isBun ? BUN_TEST_EXAMPLE : TEST_EXAMPLE}
+
+- \`app.inject({ method, url, headers, payload, query, cookies })\` runs the whole lifecycle in-process and returns a standard \`Response\`. No server, no port.
+- Read the body with \`await res.json()\` or \`await res.text()\`. Both are async.
+- Passing \`body:\` instead of \`payload:\` sends no body at all, which looks like a framework bug and is not one.
+`;
+}

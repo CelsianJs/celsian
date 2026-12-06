@@ -68,6 +68,9 @@ The four Node templates include the following files and scripts.
 - `npm test` (Vitest, driving the app through `app.inject()` with no open port)
 - `npm run lint` (`tsc --noEmit`)
 - `npm run build` / `npm start`
+- `@celsian/cli` as a dev dependency, so `npx celsian routes --json`, `npx celsian openapi` and `npx celsian validate` work offline
+
+Every template, `bun` included, ships an `AGENTS.md` for coding agents: the commands, the project layout, and the framework rules that are easy to get wrong (`inject()` takes `payload`, responses have `status`, how hooks and plugins scope). Its examples are compiled and run against the real packages in this repo's test suite. A one-line `CLAUDE.md` imports it for Claude Code.
 
 The `full` template additionally ships `.env.example`, a multi-stage `Dockerfile`, and a much longer README.
 
