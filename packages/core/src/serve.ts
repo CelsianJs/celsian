@@ -989,8 +989,8 @@ async function writeNodeResponse(res: ServerResponse, response: Response): Promi
 
 /**
  * Write an SSE channel's frames straight to `res` (see claimSSEBody), or
- * return undefined when the body is not an unread SSE stream. Settles as the
- * stream path did: when the channel closes, or when the client goes away
+ * return undefined when the body is not an unread SSE stream. Settles like the
+ * stream path below: when the channel closes, or when the client goes away
  * (rejecting with the response's error, if it has one).
  */
 function writeSSE(

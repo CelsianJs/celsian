@@ -125,13 +125,13 @@ export function deferTimeoutSignal(request: CelsianRequest): DeferredSignal | nu
   return deferred;
 }
 
-/**
- * The requests of one app that are running under a timeout, in deadline
- * order, behind a single timer armed for the earliest deadline. Replaces a
- * `setTimeout` (with its closure and Timeout object) per request.
- */
 const MAX_TIMER_DELAY = 2_147_483_647;
 
+/**
+ * The requests of one app that are running under a timeout, in deadline
+ * order, behind a single timer armed for the earliest deadline, so a request
+ * costs no `setTimeout`, closure or Timeout object of its own.
+ */
 export class TimeoutQueue {
   private head: DeferredSignal | null = null;
   private tail: DeferredSignal | null = null;
@@ -456,13 +456,6 @@ export function resolveEffectiveUrl(rawUrl: string, headers: Headers, options: F
   return applyForwardedAuthority(rawUrl, authorityStart, authorityEnd, headers, options);
 }
 
-/**
- * Build a CelsianRequest from a Web Standard Request, parsed URL, and route params.
- * Body-consuming methods are bound to the original Request to preserve internal slots.
- *
- * `url` is authoritative for `request.url`: callers pass the *effective* URL (see
- * {@link resolveEffectiveUrl}), not the adapter's bind-address URL.
- */
 // The Request whose signal `request.signal` reports, on requests built by buildRequest.
 const SIGNAL_SOURCE = Symbol("celsian.signalSource");
 
@@ -483,6 +476,13 @@ const LAZY_SIGNAL: PropertyDescriptor = {
   configurable: true,
 };
 
+/**
+ * Build a CelsianRequest from a Web Standard Request, parsed URL, and route params.
+ * Body-consuming methods are bound to the original Request to preserve internal slots.
+ *
+ * `url` is authoritative for `request.url`: callers pass the *effective* URL (see
+ * {@link resolveEffectiveUrl}), not the adapter's bind-address URL.
+ */
 export function buildRequest(request: Request, url: URL, params: Record<string, string>): CelsianRequest {
   // Use frozen empty object when there's no query string to avoid per-request allocation
   let query: Record<string, string | string[]>;

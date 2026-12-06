@@ -99,14 +99,19 @@ function materialized(response: Response): Response | undefined {
   return real;
 }
 
-/** Copy `content-type` over, for the body readers that parse by it. */
-function withContentType(response: Response, real: Response): Response {
-  const wanted = peekHeaders(response).get("content-type");
-  if (real.headers.get("content-type") !== wanted) {
-    if (wanted === null) real.headers.delete("content-type");
-    else real.headers.set("content-type", wanted);
+/** Give `to` the headers of `from`, in order, replacing all of its own. */
+export function replaceHeaders(from: Headers, to: Headers): void {
+  for (const key of [...to.keys()]) to.delete(key);
+  for (const [key, value] of from) to.append(key, value);
+}
+
+/** Give `to` the `content-type` of `from`, for the body readers that parse by it. */
+export function syncContentType(from: Headers, to: Headers): void {
+  const wanted = from.get("content-type");
+  if (to.get("content-type") !== wanted) {
+    if (wanted === null) to.delete("content-type");
+    else to.set("content-type", wanted);
   }
-  return real;
 }
 
 // A deferred body is invisible to code that reads it through the Response's
@@ -147,14 +152,13 @@ function withContentType(response: Response, real: Response): Response {
         const real = materialized(this);
         if (real === undefined) return (native as (...a: unknown[]) => unknown).apply(this, args);
         if (name === "clone") {
-          // A clone carries the headers as they are now, as with an eager body.
+          // A clone carries the headers as they are now.
           const copy = real.clone();
-          for (const key of [...copy.headers.keys()]) copy.headers.delete(key);
-          for (const [key, value] of peekHeaders(this)) copy.headers.append(key, value);
+          replaceHeaders(peekHeaders(this), copy.headers);
           return copy;
         }
-        const target = parsesByType ? withContentType(this, real) : real;
-        return (target as unknown as Record<string, (...a: unknown[]) => unknown>)[name](...args);
+        if (parsesByType) syncContentType(peekHeaders(this), real.headers);
+        return (real as unknown as Record<string, (...a: unknown[]) => unknown>)[name](...args);
       },
     });
   }
@@ -194,7 +198,7 @@ export function fastResponse(
   // payload) the Response gets no body stream: encoding the string and
   // wrapping it in a ReadableStream nobody reads cost 3 to 4% of a small
   // request. A status that cannot carry a body still goes through the
-  // constructor with it, so it throws exactly as before.
+  // constructor with it, so it throws as it does without `deferBody`.
   const deferred = deferBody && body !== null && !NULL_BODY_STATUS.has(status);
   const res = new FastResponse(deferred ? null : body, { status, headers: resHeaders });
   Object.defineProperty(res, FAST, {

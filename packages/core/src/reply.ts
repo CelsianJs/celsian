@@ -419,88 +419,38 @@ const HELPERS = {
     if (data instanceof Response) {
       return Reply.settle(this, data);
     }
-    const statusCode = this.statusCode;
     const headers = this.headers;
-    const setCookies = this[REPLY_COOKIES];
     // No-body status codes (204, 304) or empty data, no content-type added
-    if (statusCode === 204 || statusCode === 304 || data === null || data === undefined) {
-      return Reply.settle(this, fastResponse(null, statusCode, { ...headers }, setCookies, Reply.defersBody(this)));
+    if (this.statusCode === 204 || this.statusCode === 304 || data === null || data === undefined) {
+      return Reply.sendFast(this, null, { ...headers });
     }
     if (typeof data === "string") {
-      return Reply.settle(
-        this,
-        fastResponse(
-          data,
-          statusCode,
-          { "content-type": "text/plain; charset=utf-8", ...headers },
-          setCookies,
-          Reply.defersBody(this),
-        ),
-      );
+      return Reply.sendFast(this, data, { "content-type": "text/plain; charset=utf-8", ...headers });
     }
     // Binary payloads (Uint8Array covers Node Buffer), send raw bytes, never
     // JSON.stringify (which would produce {"0":137,...}). Default content-type
     // is application/octet-stream; an explicitly set content-type header wins.
     if (data instanceof Uint8Array) {
-      return Reply.settle(
-        this,
-        fastResponse(
-          data,
-          statusCode,
-          { "content-type": "application/octet-stream", ...headers },
-          setCookies,
-          Reply.defersBody(this),
-        ),
-      );
+      return Reply.sendFast(this, data, { "content-type": "application/octet-stream", ...headers });
     }
     if (data instanceof ArrayBuffer) {
-      return Reply.settle(
-        this,
-        fastResponse(
-          new Uint8Array(data),
-          statusCode,
-          { "content-type": "application/octet-stream", ...headers },
-          setCookies,
-          Reply.defersBody(this),
-        ),
-      );
+      return Reply.sendFast(this, new Uint8Array(data), { "content-type": "application/octet-stream", ...headers });
     }
-    return Reply.settle(
-      this,
-      fastResponse(
-        JSON.stringify(data),
-        statusCode,
-        { "content-type": "application/json; charset=utf-8", ...headers },
-        setCookies,
-        Reply.defersBody(this),
-      ),
-    );
+    return Reply.sendFast(this, JSON.stringify(data), {
+      "content-type": "application/json; charset=utf-8",
+      ...headers,
+    });
   },
 
   html(this: Reply, content: string): Response {
-    return Reply.settle(
-      this,
-      fastResponse(
-        content,
-        this.statusCode,
-        { "content-type": "text/html; charset=utf-8", ...this.headers },
-        this[REPLY_COOKIES],
-        Reply.defersBody(this),
-      ),
-    );
+    return Reply.sendFast(this, content, { "content-type": "text/html; charset=utf-8", ...this.headers });
   },
 
   json(this: Reply, data: unknown): Response {
-    return Reply.settle(
-      this,
-      fastResponse(
-        JSON.stringify(data),
-        this.statusCode,
-        { "content-type": "application/json; charset=utf-8", ...this.headers },
-        this[REPLY_COOKIES],
-        Reply.defersBody(this),
-      ),
-    );
+    return Reply.sendFast(this, JSON.stringify(data), {
+      "content-type": "application/json; charset=utf-8",
+      ...this.headers,
+    });
   },
 
   stream(this: Reply, readable: ReadableStream): Response {
@@ -653,14 +603,12 @@ const HELPER_NAMES = Object.keys(HELPERS) as HelperName[];
 /**
  * The reply object. Its state is plain own properties (`statusCode`,
  * `headers`, `sent`), and its helpers live on the prototype, so building one
- * per request allocates no closures. A reply used to be an object literal
- * with about 30 closures, the largest single cost in the framework on a
- * small route.
+ * per request allocates no closures.
  *
  * Each helper is an accessor that returns the helper bound to this reply,
  * created on first access and kept, so `const { json } = reply` works and
  * `reply.json === reply.json`. Assigning a helper (a plugin wrapping
- * `reply.send`) makes the new function an own property, as before.
+ * `reply.send`) makes the new function an own property.
  */
 class Reply {
   statusCode = 200;
@@ -687,6 +635,11 @@ class Reply {
     reply.sent = true;
     reply[REPLY_SENT_RESPONSE] = response;
     return response;
+  }
+
+  /** Settle with a fast response carrying the reply's status and cookies. */
+  static sendFast(reply: Reply, body: string | Uint8Array | null, headers: Record<string, string>): Response {
+    return Reply.settle(reply, fastResponse(body, reply.statusCode, headers, reply[REPLY_COOKIES], reply.#deferBody));
   }
 
   static defersBody(reply: Reply): boolean {

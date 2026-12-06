@@ -2,7 +2,7 @@
 
 import type { IncomingMessage } from "node:http";
 import { HttpError } from "./errors.js";
-import { DEFER_RESPONSE_BODY } from "./fast-response.js";
+import { DEFER_RESPONSE_BODY, replaceHeaders, syncContentType } from "./fast-response.js";
 import { PEEK_ABORTED, setRemoteAddress, TAKE_BODY_CHUNKS } from "./request.js";
 
 const INCOMING = Symbol("celsian.incoming");
@@ -16,7 +16,7 @@ const DONE = Symbol("celsian.done");
 const ABORTED_AT_DONE = Symbol("celsian.abortedAtDone");
 const BODY_CHUNKS = Symbol("celsian.bodyChunks");
 
-/** Methods undici refuses in `new Request()`; the eager adapter answered them 400. */
+/** Methods undici refuses in `new Request()`; they are answered 400. */
 const FORBIDDEN_METHODS = new Set(["CONNECT", "TRACE", "TRACK"]);
 
 /**
@@ -76,7 +76,7 @@ export class NodeRequest {
   /**
    * Aborts when the client goes away while the request is in flight: the
    * request is aborted or its socket closes. Once the response is written the
-   * signal no longer changes, exactly as the eager signal stopped listening then.
+   * signal stops following the connection (see finishNodeRequest).
    */
   get signal(): AbortSignal {
     let controller = this[CONTROLLER];
@@ -117,22 +117,25 @@ export class NodeRequest {
     return real === undefined ? this[BODY_CHUNKS] !== undefined : real.bodyUsed;
   }
 
-  /**
-   * A clone carries the headers as they are now and a signal that follows
-   * this request's, as with the eager Request.
-   */
+  /** A clone carries the headers as they are now and a signal that follows this request's. */
   clone(): Request {
     const copy = new Request(materialize(this).clone(), { signal: this.signal });
-    syncHeaders(this[HEADERS], copy.headers);
+    replaceHeaders(this[HEADERS], copy.headers);
     return copy;
   }
 
+  // `formData()` and `blob()` parse by the real Request's own `content-type`,
+  // which must follow a change made through `request.headers`.
   formData(): Promise<FormData> {
-    return syncedForContentType(this).formData();
+    const real = materialize(this);
+    syncContentType(this[HEADERS], real.headers);
+    return real.formData();
   }
 
   blob(): Promise<Blob> {
-    return syncedForContentType(this).blob();
+    const real = materialize(this);
+    syncContentType(this[HEADERS], real.headers);
+    return real.blob();
   }
 
   /**
@@ -198,8 +201,8 @@ function materialize(request: NodeRequest): Request {
       duplex: withBody ? "half" : undefined,
     } as RequestInit);
     if (taken !== undefined) {
-      // The parser already read from the body: mark it used, as the reads
-      // through the eager Request's stream did, by taking the empty first chunk.
+      // The parser already read from the body: mark it used by taking the
+      // empty first chunk.
       const reader = (real.body as ReadableStream<Uint8Array>).getReader();
       void reader.read();
       reader.releaseLock();
@@ -227,26 +230,6 @@ function continuedBody(chunks: AsyncIterator<Uint8Array>): ReadableStream<Uint8A
     },
     { highWaterMark: 0 },
   );
-}
-
-/**
- * `formData()` and `blob()` read `content-type` from the Request's own headers.
- * The eager adapter shared one Headers object with `request.headers`, so a
- * change made there was seen. Carry it over to the real Request.
- */
-function syncedForContentType(request: NodeRequest): Request {
-  const real = materialize(request);
-  const wanted = request[HEADERS].get("content-type");
-  if (real.headers.get("content-type") !== wanted) {
-    if (wanted === null) real.headers.delete("content-type");
-    else real.headers.set("content-type", wanted);
-  }
-  return real;
-}
-
-function syncHeaders(from: Headers, to: Headers): void {
-  for (const key of [...to.keys()]) to.delete(key);
-  for (const [key, value] of from) to.append(key, value);
 }
 
 // Every other Request member (cache, credentials, mode, text(), json(),
@@ -348,8 +331,8 @@ export function nodeTargetUrl(url: string, pathStart: number): string {
 /**
  * The lazy request for `req`. `url` is the request URL (see {@link nodeTargetUrl})
  * or the parsed URL of an absolute-form target, whose authority replaces `Host`.
- * Throws where the eager `new Request()` threw: a method undici refuses, or a
- * header value it rejects.
+ * Throws where `new Request()` would: a method undici refuses, or a header
+ * value it rejects.
  */
 export function createNodeRequest(req: IncomingMessage, url: string | URL): NodeRequest {
   const method = req.method ?? "GET";
