@@ -949,14 +949,15 @@ export class CelsianApp {
     const celsianRequest = buildRequestFast(request, pathname, queryString, match.params, effectiveUrl);
     if (celsianRequest.ip === undefined) celsianRequest.ip = resolveClientIp(request, this.options.clientIp);
 
-    // Apply request decorations (skip loop if none registered)
+    // Apply request decorations (skip loop if none registered). forEach, not
+    // for...of: no [key, value] entry array per decoration per request.
     if (scope.requestDecorations.size > 0) {
-      for (const [key, value] of scope.requestDecorations) {
+      scope.requestDecorations.forEach((value, key) => {
         if (!(key in celsianRequest)) {
           (celsianRequest as unknown as Record<PropertyKey, unknown>)[key] =
             typeof value === "function" ? value() : value;
         }
-      }
+      });
     }
 
     // Lazy cookie parsing, from the source Request's headers
@@ -979,11 +980,11 @@ export class CelsianApp {
 
     // Apply reply decorations (skip loop if none registered)
     if (scope.replyDecorations.size > 0) {
-      for (const [key, value] of scope.replyDecorations) {
+      scope.replyDecorations.forEach((value, key) => {
         if (!(key in reply)) {
           (reply as Record<string, unknown>)[key] = typeof value === "function" ? value() : value;
         }
-      }
+      });
     }
 
     // Run lifecycle, inline timeout logic to avoid closure allocation
