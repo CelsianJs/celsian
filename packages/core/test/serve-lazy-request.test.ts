@@ -109,6 +109,24 @@ describe("the Web Request read late", () => {
     });
   });
 
+  it("serves url, method, headers and cookies to work that outlives the response", async () => {
+    let later: Promise<Record<string, unknown>> | undefined;
+    const app = createApp();
+    app.get("/detached", (req) => {
+      later = sleep(30).then(() => ({
+        url: req.url,
+        method: req.method,
+        header: req.headers.get("x-a"),
+        cookie: req.cookies.sid,
+      }));
+      return "sent";
+    });
+    const base = await listen(app);
+    const res = await fetch(`${base}/detached`, { headers: { "x-a": "1", cookie: "sid=abc" } });
+    expect(await res.text()).toBe("sent");
+    expect(await later).toEqual({ url: `${base}/detached`, method: "GET", header: "1", cookie: "abc" });
+  });
+
   it("works in every hook, the error handler and the not-found handler", async () => {
     const seen: Record<string, unknown> = {};
     const look = (req: Request) => ({
