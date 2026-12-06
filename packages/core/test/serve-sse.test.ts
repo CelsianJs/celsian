@@ -260,7 +260,7 @@ describe("SSE connection lifetime", () => {
     const chunks: Buffer[] = [];
     socket.write(GET("/flood"));
     socket.pause();
-    socket.on("data", (data) => chunks.push(data));
+    socket.on("data", (data) => chunks.push(data as Buffer));
     await vi.waitFor(() => expect(sentAll).toBe(true));
     await sleep(50);
     socket.resume();
