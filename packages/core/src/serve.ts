@@ -867,6 +867,21 @@ export function nodeToWebRequest(req: IncomingMessage, url: URL): Request {
 }
 
 /** Write a Web Standard Response back to a Node.js ServerResponse, preserving Set-Cookie headers. */
+const NON_ASCII_HEADER_BYTE = /[\x80-\xff]/;
+
+/** True when a header value holds a character from U+0080 to U+00FF. */
+function hasNonAsciiHeaderValue(headers: Record<string, string | string[]>): boolean {
+  for (const key in headers) {
+    const value = headers[key];
+    if (typeof value === "string") {
+      if (NON_ASCII_HEADER_BYTE.test(value)) return true;
+    } else {
+      for (const item of value) if (NON_ASCII_HEADER_BYTE.test(item)) return true;
+    }
+  }
+  return false;
+}
+
 export async function writeWebResponse(res: ServerResponse, response: Response): Promise<void> {
   try {
     await writeNodeResponse(res, response);
@@ -888,8 +903,8 @@ async function writeNodeResponse(res: ServerResponse, response: Response): Promi
   if (fast !== undefined) {
     const body = fast.body;
     // Always derived from the bytes about to be written, whatever the headers say.
-    const contentLength =
-      body === null ? undefined : String(typeof body === "string" ? Buffer.byteLength(body) : body.byteLength);
+    const byteLength = body === null ? 0 : typeof body === "string" ? Buffer.byteLength(body) : body.byteLength;
+    const contentLength = body === null ? undefined : String(byteLength);
     let headers: Record<string, string | string[]>;
     if (fast.headersExposed) {
       // Something read `response.headers` after the Response was built, so it
@@ -921,6 +936,16 @@ async function writeNodeResponse(res: ServerResponse, response: Response): Promi
     }
     res.writeHead(fast.status, headers);
     if (body === null) res.end();
+    else if (typeof body !== "string") res.end(body);
+    // Node joins its header block and a string first chunk into one string
+    // and writes it in the chunk's encoding. A header value holds one byte per
+    // character (U+0080 to U+00FF included), which only Latin-1 keeps. An
+    // ASCII body has the same bytes either way, so it goes out as Latin-1 in
+    // the same single write; the length was already measured above.
+    else if (byteLength === body.length) res.end(body, "latin1");
+    // A UTF-8 body: only when a header needs Latin-1 does the body go as bytes,
+    // so Node writes the header block on its own as Latin-1.
+    else if (hasNonAsciiHeaderValue(headers)) res.end(Buffer.from(body));
     else res.end(body);
     return;
   }
