@@ -1289,7 +1289,7 @@ export class CelsianApp {
 
   private validateRequest(request: CelsianRequest, schema: NonNullable<InternalRoute["schema"]>): void {
     if (schema.body) {
-      const bodySchema: StandardSchema = fromSchema(schema.body);
+      const bodySchema = adapted(schema.body);
       const result = bodySchema.validate(request.parsedBody);
       if (!result.success) {
         throw new ValidationError(result.issues ?? []);
@@ -1298,7 +1298,7 @@ export class CelsianApp {
     }
 
     if (schema.querystring) {
-      const querySchema: StandardSchema = fromSchema(schema.querystring);
+      const querySchema = adapted(schema.querystring);
       const result = querySchema.validate(request.query);
       if (!result.success) {
         throw new ValidationError(result.issues ?? []);
@@ -1312,7 +1312,7 @@ export class CelsianApp {
     }
 
     if (schema.params) {
-      const paramsSchema: StandardSchema = fromSchema(schema.params);
+      const paramsSchema = adapted(schema.params);
       const result = paramsSchema.validate(request.params);
       if (!result.success) {
         throw new ValidationError(result.issues ?? []);
@@ -1391,6 +1391,19 @@ export class CelsianApp {
   ): Promise<Response> {
     return handleErrorFn(error, request, reply, this.errorHandler, scope.onError, this.hasLogger ? this.log : null);
   }
+}
+
+/** The validator for each route schema, built once per schema object. */
+const ADAPTED = new WeakMap<object, StandardSchema>();
+
+function adapted(schema: unknown): StandardSchema {
+  if (schema === null || typeof schema !== "object") return fromSchema(schema);
+  let validator = ADAPTED.get(schema);
+  if (validator === undefined) {
+    validator = fromSchema(schema);
+    ADAPTED.set(schema, validator);
+  }
+  return validator;
 }
 
 /**

@@ -42,7 +42,11 @@ export function fromTypeBox<T>(typeboxSchema: any, options?: TypeBoxAdapterOptio
         );
       }
       try {
-        const errors = [...Value.Errors(typeboxSchema, input)];
+        // Value.Check is TypeBox's own verdict and much cheaper than walking
+        // Value.Errors to completion, so the error list is only built for
+        // input that fails. Both throw the same error for a schema they
+        // cannot run, which the catch below reports as before.
+        const errors = Value.Check(typeboxSchema, input) ? [] : [...Value.Errors(typeboxSchema, input)];
         if (errors.length === 0) {
           // Cast is only ever reached once Errors() is empty, so it upcasts a
           // value already known to conform, it never rescues invalid input.
