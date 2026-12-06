@@ -49,6 +49,20 @@ function requestUrl(target: string, origin: string): string | URL {
   return url;
 }
 
+/**
+ * The answer when the app's response could not be written. The failed response
+ * may have staged headers, or taken its status message (writeHead), before Node
+ * refused one of its headers; none of that is sent. Kept out of the async
+ * request listener, whose suspended frame is allocated on every request.
+ */
+function writeFallbackError(res: ServerResponse, badRequest: boolean): void {
+  for (const name of res.getHeaderNames()) res.removeHeader(name);
+  res.statusCode = badRequest ? 400 : 500;
+  res.statusMessage = badRequest ? "Bad Request" : "Internal Server Error";
+  res.setHeader("connection", "close");
+  res.end(badRequest ? "Bad Request" : "Internal Server Error");
+}
+
 export function serve(app: CelsianApp, options: NodeAdapterOptions = {}): void {
   const port = options.port ?? parseInt(process.env.PORT ?? "3000", 10);
   const host = options.host ?? "0.0.0.0";
@@ -135,11 +149,7 @@ export function serve(app: CelsianApp, options: NodeAdapterOptions = {}): void {
           const badRequest = error instanceof HttpError && error.statusCode === 400;
           if (!badRequest) console.error("[celsian] Unhandled error:", error);
           if (res.headersSent) res.destroy();
-          else {
-            res.statusCode = badRequest ? 400 : 500;
-            res.setHeader("connection", "close");
-            res.end(badRequest ? "Bad Request" : "Internal Server Error");
-          }
+          else writeFallbackError(res, badRequest);
         } catch {
           res.destroy();
         }

@@ -398,17 +398,21 @@ function errorResponse(
   return r.status(status).json({ error: safeMessage, statusCode: status, code });
 }
 
-/** A character above U+00FF: not a byte, so no runtime can put it in a header. */
-const NOT_A_BYTE = /[\u0100-\uffff]/;
+/**
+ * A character a header value cannot hold: a control other than HTAB (RFC 9110
+ * field values), DEL, or anything above U+00FF, which is not a byte. The same
+ * rule as Node's HTTP writer; fetch `Headers` refuses only NUL, CR and LF.
+ */
+const INVALID_HEADER_VALUE = /[^\t\x20-\x7e\x80-\xff]/;
 
 /**
- * True for a header value that cannot be sent: NUL, which fetch `Headers`
- * refuses, or a character that is not a byte. Refused when it is set, so the
- * handler fails with the app's normal 500 instead of every Response built
- * from the reply (the error response included) throwing later.
+ * True for a header value no runtime will send. Refused when it is set, so the
+ * handler fails with the app's normal 500 on every runtime, instead of `inject()`
+ * answering 200 while the Node writer threw, or every Response built from the
+ * reply (the error response included) throwing later.
  */
 function isUnsendableHeaderValue(value: string): boolean {
-  return value.includes("\0") || NOT_A_BYTE.test(value);
+  return INVALID_HEADER_VALUE.test(value);
 }
 
 /**

@@ -9,6 +9,11 @@
 //   500 and threw again. `app.handle()` and `inject()` rejected; a socket got
 //   serve()'s bare fallback 500 instead of the app's error response.
 //
+// - Another control character, or DEL: fetch `Headers` accepts it but Node's
+//   HTTP writer does not (RFC 9110 field values allow only HTAB among the
+//   controls). `inject()` answered 200 while a socket got serve()'s fallback
+//   500 with the status line `500 OK`.
+//
 // `reply.header()` now refuses such a value when it is set, so the request
 // gets the app's normal 500 through its error handling, with `onError` run
 // once and the bad header nowhere on the response. Same over a real socket
@@ -118,6 +123,8 @@ const WHERE: Array<{ name: string; build: (value: string, onError: () => void) =
 const VALUES: Array<[string, string]> = [
   ["a NUL", "a\0b"],
   ["a character above U+00FF", "price €5"],
+  ["a control character", "a\x01b"],
+  ["DEL", "a\x7fb"],
 ];
 
 describe.each(VALUES)("reply.header() with %s", (_label, value) => {
@@ -174,5 +181,38 @@ describe("reply.header() with a valid value", () => {
     expect(res.headers.get("injected")).toBeNull();
     expect(res.headers.get("x-tab")).toBe("a\tb");
     expect(res.headers.get("x-latin1")).toBe("café");
+  });
+});
+
+describe("serve()'s fallback 500 for a header only Node refuses", () => {
+  // Assigned straight to `reply.headers`, so `reply.header()` never sees it and
+  // the Node writer is the first to refuse it. That writer had already taken
+  // the 200's status message, so the fallback went out as `500 OK`.
+  it("has the status line of a 500 and none of the failed response's headers", async () => {
+    const app = createApp();
+    app.get("/h", (_req, reply) => {
+      reply.headers["x-bad"] = "a\x01b";
+      return reply.header("x-staged", "1").json({ ok: true });
+    });
+    const raw = await getOverSocket(app, "/h");
+    expect(raw.statusLine).toBe("HTTP/1.1 500 Internal Server Error");
+    expect(raw.headers["x-bad"]).toBeUndefined();
+    expect(raw.headers["x-staged"]).toBeUndefined();
+    expect(raw.headers["content-type"]).toBeUndefined();
+    expect(raw.body).toBe("Internal Server Error");
+  });
+
+  it("drops the headers a streamed response staged before the refused one", async () => {
+    // Headers iterate sorted, so content-language and content-type are staged
+    // on the Node response before x-bad throws. Left there, they described a
+    // body the fallback does not send.
+    const app = createApp();
+    app.get("/h", () => new Response("hi", { headers: { "content-language": "en", "x-bad": "a\x01b" } }));
+    const raw = await getOverSocket(app, "/h");
+    expect(raw.statusLine).toBe("HTTP/1.1 500 Internal Server Error");
+    expect(raw.headers["content-language"]).toBeUndefined();
+    expect(raw.headers["content-type"]).toBeUndefined();
+    expect(raw.headers["x-bad"]).toBeUndefined();
+    expect(raw.body).toBe("Internal Server Error");
   });
 });
