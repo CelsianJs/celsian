@@ -7,12 +7,12 @@ import { parseCookies } from "./cookie.js";
 import { type CronJob, CronScheduler } from "./cron.js";
 import { handleError as handleErrorFn } from "./error-handler.js";
 import { assertPlugin, CelsianError, HttpError, ValidationError, wrapNonError } from "./errors.js";
-import { fastResponse, getFastPayload, peekHeaders } from "./fast-response.js";
+import { DEFER_RESPONSE_BODY, fastResponse, getFastPayload, peekHeaders } from "./fast-response.js";
 import { runHooks, runHooksFireAndForget, runOnSendHooks } from "./hooks.js";
 import { createInject, type InjectOptions } from "./inject.js";
 import { createLogger, generateRequestId, type Logger } from "./logger.js";
 import { MemoryQueue, type QueueBackend } from "./queue.js";
-import { createReply, replyCookies, replySentResponse } from "./reply.js";
+import { createReply, replyCookies, replyDefersBody, replySentResponse } from "./reply.js";
 import {
   applyForwardedAuthority,
   buildRequest,
@@ -964,7 +964,11 @@ export class CelsianApp {
 
     // Hand the reply the URL *string* and let it parse lazily, and only if a
     // cookie is actually set. The hot path stays free of a `new URL()` call.
-    const reply = createReply(effectiveUrl, request.headers);
+    const reply = createReply(
+      effectiveUrl,
+      request.headers,
+      (request as unknown as Record<symbol, unknown>)[DEFER_RESPONSE_BODY] === true,
+    );
 
     // Apply reply decorations (skip loop if none registered)
     if (scope.replyDecorations.size > 0) {
@@ -1182,6 +1186,7 @@ export class CelsianApp {
           reply.statusCode || 200,
           { "content-type": "text/plain; charset=utf-8", ...reply.headers },
           replyCookies(reply) as string[],
+          replyDefersBody(reply),
         );
       } else {
         response = fastResponse(
@@ -1189,6 +1194,7 @@ export class CelsianApp {
           reply.statusCode || 200,
           { "content-type": "application/json; charset=utf-8", ...reply.headers },
           replyCookies(reply) as string[],
+          replyDefersBody(reply),
         );
       }
     } else {

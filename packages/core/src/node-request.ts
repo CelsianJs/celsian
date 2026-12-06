@@ -2,6 +2,7 @@
 
 import type { IncomingMessage } from "node:http";
 import { HttpError } from "./errors.js";
+import { DEFER_RESPONSE_BODY } from "./fast-response.js";
 import { PEEK_ABORTED, setRemoteAddress } from "./request.js";
 
 const INCOMING = Symbol("celsian.incoming");
@@ -223,6 +224,9 @@ for (const key of Reflect.ownKeys(Request.prototype)) {
   }
 }
 Object.setPrototypeOf(NodeRequest.prototype, Request.prototype);
+// serve() writes fast responses from their payload, so replies to these
+// requests need not build a body stream (see fastResponse).
+Object.defineProperty(NodeRequest.prototype, DEFER_RESPONSE_BODY, { value: true });
 
 /**
  * Characters the WHATWG URL parser rewrites in a path or query (percent-encode

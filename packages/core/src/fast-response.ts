@@ -33,7 +33,24 @@ export interface FastPayload {
    * still writes from the snapshot, with no per-request cost.
    */
   headersExposed: boolean;
+  /**
+   * The Response was built without its body (see `fastResponse`'s `deferBody`):
+   * `body` above is all there is until something reads the Response's body,
+   * which then builds `materialized`, a plain Response carrying it.
+   */
+  deferred: boolean;
+  materialized: Response | undefined;
 }
+
+/**
+ * Marker a source Request carries when the adapter that built it writes fast
+ * responses from their payload and never reads their body: the Node adapter.
+ * Replies for such a request build their Responses without a body stream.
+ */
+export const DEFER_RESPONSE_BODY = Symbol.for("celsian.deferResponseBody");
+
+/** Statuses `new Response()` refuses a body for. */
+const NULL_BODY_STATUS = new Set([101, 103, 204, 205, 304]);
 
 /** Symbol key for the fast payload. `Symbol.for` so it survives multiple module copies. */
 const FAST = Symbol.for("celsian.fastResponse");
@@ -64,6 +81,86 @@ if (readHeaders) {
 }
 
 /**
+ * The plain Response carrying a deferred body, built on first use, or
+ * undefined when `response` built its body eagerly.
+ */
+function materialized(response: Response): Response | undefined {
+  const payload = (response as unknown as Record<symbol, FastPayload | undefined>)[FAST];
+  if (payload === undefined || !payload.deferred) return undefined;
+  let real = payload.materialized;
+  if (real === undefined) {
+    real = new Response(payload.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: peekHeaders(response),
+    });
+    payload.materialized = real;
+  }
+  return real;
+}
+
+/** Copy `content-type` over, for the body readers that parse by it. */
+function withContentType(response: Response, real: Response): Response {
+  const wanted = peekHeaders(response).get("content-type");
+  if (real.headers.get("content-type") !== wanted) {
+    if (wanted === null) real.headers.delete("content-type");
+    else real.headers.set("content-type", wanted);
+  }
+  return real;
+}
+
+// A deferred body is invisible to code that reads it through the Response's
+// own members: each body member builds the real body on first use. A
+// Response whose body was built eagerly uses the platform's members.
+{
+  const proto = Response.prototype as unknown as Record<string, unknown>;
+  const nativeBody = Object.getOwnPropertyDescriptor(Response.prototype, "body")?.get;
+  const nativeBodyUsed = Object.getOwnPropertyDescriptor(Response.prototype, "bodyUsed")?.get;
+  if (nativeBody && nativeBodyUsed) {
+    Object.defineProperty(FastResponse.prototype, "body", {
+      configurable: true,
+      enumerable: true,
+      get(this: Response) {
+        const real = materialized(this);
+        return real === undefined ? nativeBody.call(this) : real.body;
+      },
+    });
+    Object.defineProperty(FastResponse.prototype, "bodyUsed", {
+      configurable: true,
+      enumerable: true,
+      get(this: Response) {
+        const payload = (this as unknown as Record<symbol, FastPayload | undefined>)[FAST];
+        if (payload === undefined || !payload.deferred) return nativeBodyUsed.call(this);
+        return payload.materialized === undefined ? false : payload.materialized.bodyUsed;
+      },
+    });
+  }
+  for (const name of ["text", "json", "arrayBuffer", "bytes", "blob", "formData", "clone"]) {
+    const native = proto[name];
+    if (typeof native !== "function") continue;
+    const parsesByType = name === "blob" || name === "formData";
+    Object.defineProperty(FastResponse.prototype, name, {
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value(this: Response, ...args: unknown[]) {
+        const real = materialized(this);
+        if (real === undefined) return (native as (...a: unknown[]) => unknown).apply(this, args);
+        if (name === "clone") {
+          // A clone carries the headers as they are now, as with an eager body.
+          const copy = real.clone();
+          for (const key of [...copy.headers.keys()]) copy.headers.delete(key);
+          for (const [key, value] of peekHeaders(this)) copy.headers.append(key, value);
+          return copy;
+        }
+        const target = parsesByType ? withContentType(this, real) : real;
+        return (target as unknown as Record<string, (...a: unknown[]) => unknown>)[name](...args);
+      },
+    });
+  }
+}
+
+/**
  * Read a Response's headers without recording the read.
  *
  * For core's own READ-ONLY lookups on the request path (merging reply headers,
@@ -83,6 +180,7 @@ export function fastResponse(
   status: number,
   headers: Record<string, string>,
   cookies: string[] = [],
+  deferBody = false,
 ): Response {
   let resHeaders: Record<string, string> | Headers;
   if (cookies.length === 0) {
@@ -92,9 +190,23 @@ export function fastResponse(
     for (const c of cookies) h.append("set-cookie", c);
     resHeaders = h;
   }
-  const res = new FastResponse(body, { status, headers: resHeaders });
+  // With `deferBody` (the Node adapter, which writes `body` straight from the
+  // payload) the Response gets no body stream: encoding the string and
+  // wrapping it in a ReadableStream nobody reads cost 3 to 4% of a small
+  // request. A status that cannot carry a body still goes through the
+  // constructor with it, so it throws exactly as before.
+  const deferred = deferBody && body !== null && !NULL_BODY_STATUS.has(status);
+  const res = new FastResponse(deferred ? null : body, { status, headers: resHeaders });
   Object.defineProperty(res, FAST, {
-    value: { body, headers, status, cookies, headersExposed: false } satisfies FastPayload,
+    value: {
+      body,
+      headers,
+      status,
+      cookies,
+      headersExposed: false,
+      deferred,
+      materialized: undefined,
+    } satisfies FastPayload,
     enumerable: false,
   });
   return res;

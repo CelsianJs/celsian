@@ -370,8 +370,16 @@ function contentDisposition(name: string): string {
  * origin the browser sees, whereas `requestUrl` often carries the address the
  * server bound to.
  */
-export function createReply(requestUrl?: string | URL, requestHeaders?: Headers): CelsianReply {
-  return new Reply(requestUrl, requestHeaders) as unknown as CelsianReply;
+export function createReply(requestUrl?: string | URL, requestHeaders?: Headers, deferBody = false): CelsianReply {
+  return new Reply(requestUrl, requestHeaders, deferBody) as unknown as CelsianReply;
+}
+
+/**
+ * Whether `reply`'s Responses may leave their body unbuilt until read: true
+ * for replies to a request from the Node adapter (see `fastResponse`).
+ */
+export function replyDefersBody(reply: CelsianReply): boolean {
+  return reply instanceof Reply && Reply.defersBody(reply);
 }
 
 function errorResponse(
@@ -416,12 +424,18 @@ const HELPERS = {
     const setCookies = this[REPLY_COOKIES];
     // No-body status codes (204, 304) or empty data, no content-type added
     if (statusCode === 204 || statusCode === 304 || data === null || data === undefined) {
-      return Reply.settle(this, fastResponse(null, statusCode, { ...headers }, setCookies));
+      return Reply.settle(this, fastResponse(null, statusCode, { ...headers }, setCookies, Reply.defersBody(this)));
     }
     if (typeof data === "string") {
       return Reply.settle(
         this,
-        fastResponse(data, statusCode, { "content-type": "text/plain; charset=utf-8", ...headers }, setCookies),
+        fastResponse(
+          data,
+          statusCode,
+          { "content-type": "text/plain; charset=utf-8", ...headers },
+          setCookies,
+          Reply.defersBody(this),
+        ),
       );
     }
     // Binary payloads (Uint8Array covers Node Buffer), send raw bytes, never
@@ -430,7 +444,13 @@ const HELPERS = {
     if (data instanceof Uint8Array) {
       return Reply.settle(
         this,
-        fastResponse(data, statusCode, { "content-type": "application/octet-stream", ...headers }, setCookies),
+        fastResponse(
+          data,
+          statusCode,
+          { "content-type": "application/octet-stream", ...headers },
+          setCookies,
+          Reply.defersBody(this),
+        ),
       );
     }
     if (data instanceof ArrayBuffer) {
@@ -441,6 +461,7 @@ const HELPERS = {
           statusCode,
           { "content-type": "application/octet-stream", ...headers },
           setCookies,
+          Reply.defersBody(this),
         ),
       );
     }
@@ -451,6 +472,7 @@ const HELPERS = {
         statusCode,
         { "content-type": "application/json; charset=utf-8", ...headers },
         setCookies,
+        Reply.defersBody(this),
       ),
     );
   },
@@ -463,6 +485,7 @@ const HELPERS = {
         this.statusCode,
         { "content-type": "text/html; charset=utf-8", ...this.headers },
         this[REPLY_COOKIES],
+        Reply.defersBody(this),
       ),
     );
   },
@@ -475,6 +498,7 @@ const HELPERS = {
         this.statusCode,
         { "content-type": "application/json; charset=utf-8", ...this.headers },
         this[REPLY_COOKIES],
+        Reply.defersBody(this),
       ),
     );
   },
@@ -646,11 +670,13 @@ class Reply {
   [REPLY_SENT_RESPONSE]: Response | null = null;
   readonly #requestUrl: string | URL | undefined;
   readonly #requestHeaders: Headers | undefined;
+  readonly #deferBody: boolean;
   #bound: Array<((...args: never[]) => unknown) | undefined> | undefined = undefined;
 
-  constructor(requestUrl: string | URL | undefined, requestHeaders: Headers | undefined) {
+  constructor(requestUrl: string | URL | undefined, requestHeaders: Headers | undefined, deferBody: boolean) {
     this.#requestUrl = requestUrl;
     this.#requestHeaders = requestHeaders;
+    this.#deferBody = deferBody;
   }
 
   // Internal helpers are static so they never show up on a reply, where they
@@ -661,6 +687,10 @@ class Reply {
     reply.sent = true;
     reply[REPLY_SENT_RESPONSE] = response;
     return response;
+  }
+
+  static defersBody(reply: Reply): boolean {
+    return reply.#deferBody;
   }
 
   static cookieContext(reply: Reply): { url?: string | URL; headers?: Headers } {
