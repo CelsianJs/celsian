@@ -86,13 +86,20 @@ describe("Task System (real-world)", () => {
 
   it("task timeout should abort long-running tasks", async () => {
     const app = createApp();
-    const timedOut = false;
+    let abortReason: unknown;
 
     app.task({
       name: "slow-task",
       timeout: 100,
-      handler: async () => {
-        await new Promise((r) => setTimeout(r, 5000));
+      handler: async (_input, ctx) => {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 5000);
+          ctx.signal.addEventListener("abort", () => {
+            abortReason = ctx.signal.reason;
+            clearTimeout(timer);
+            resolve();
+          });
+        });
       },
     });
 
@@ -102,11 +109,13 @@ describe("Task System (real-world)", () => {
 
     await app.enqueue("slow-task", {});
 
-    // Wait for timeout to trigger
-    await new Promise((r) => setTimeout(r, 500));
+    // Wait for the timeout to abort the handler, then stop.
+    const deadline = Date.now() + 1000;
+    while (abortReason === undefined && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
     await app.stopWorker();
-    // If we get here without hanging, the timeout worked
-    expect(true).toBe(true);
+    // It used to assert `expect(true).toBe(true)` and relied on the 5s test
+    // timeout to notice a hang. Assert the abort itself.
+    expect(String((abortReason as Error | undefined)?.message)).toContain("timed out after 100ms");
   });
 
   it("MemoryQueue should track size correctly", async () => {

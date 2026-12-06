@@ -85,18 +85,6 @@ describe("CronScheduler", () => {
     expect(jobs[0].name).toBe("test");
   });
 
-  it("should start and stop", () => {
-    const scheduler = new CronScheduler();
-    scheduler.add({
-      name: "test",
-      schedule: "* * * * *",
-      handler: () => {},
-    });
-
-    scheduler.start();
-    scheduler.stop();
-  });
-
   it("should register cron jobs via app", async () => {
     const { createApp } = await import("../src/app.js");
     const app = createApp();

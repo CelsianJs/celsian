@@ -35,9 +35,17 @@ describe("CronScheduler shutdown", () => {
       handler: () => {},
     });
 
-    scheduler.start();
-    scheduler.start(); // Second call should be a no-op
-    scheduler.stop();
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    try {
+      scheduler.start();
+      scheduler.start(); // Second call should be a no-op
+      // One timer, not two: a duplicate would leak past stop() and fire every job twice.
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      scheduler.stop();
+      setIntervalSpy.mockRestore();
+    }
+    expect(scheduler.isRunning).toBe(false);
   });
 
   it("stop() then start() restarts the scheduler", () => {
@@ -126,8 +134,10 @@ describe("TaskWorker shutdown", () => {
     worker.start();
 
     // Stop immediately -- no jobs were enqueued
+    const started = Date.now();
     await worker.stop();
-    // If we get here, stop resolved successfully
+    // No in-flight job, so nothing to wait for: well under one 50ms drain step.
+    expect(Date.now() - started).toBeLessThan(45);
   });
 
   it("stop() waits for an active job to finish before resolving", async () => {
@@ -204,9 +214,14 @@ describe("TaskWorker shutdown", () => {
     const queue = new MemoryQueue();
     const registry = new TaskRegistry();
 
-    const worker = new TaskWorker(registry, queue, logger, { pollInterval: 50 });
+    const pop = vi.spyOn(queue, "pop");
+    const worker = new TaskWorker(registry, queue, logger, { pollInterval: 10_000 });
     worker.start();
     worker.start(); // Second call should be no-op
+    await new Promise((r) => setTimeout(r, 30));
+    // One poll loop: a duplicate start() would run a second loop that polls the
+    // queue alongside the first.
+    expect(pop).toHaveBeenCalledTimes(1);
     await worker.stop();
   });
 
@@ -336,8 +351,12 @@ describe("App-level shutdown integration", () => {
       handler: async () => {},
     });
 
+    const pop = vi.spyOn(app.queue, "pop");
+    app.setTaskWorkerOptions({ pollInterval: 10_000 });
     app.startWorker();
     app.startWorker(); // should not create a second worker
+    await new Promise((r) => setTimeout(r, 30));
+    expect(pop).toHaveBeenCalledTimes(1);
     await app.stopWorker();
   });
 });

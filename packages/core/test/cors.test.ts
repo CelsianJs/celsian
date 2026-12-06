@@ -27,6 +27,9 @@ describe("CORS Plugin", () => {
       headers: { origin: "http://example.com" },
     });
     expect(response.status).toBe(200);
+    // The title's promise: it used to check only the 200.
+    expect(response.headers.get("access-control-allow-origin")).toBe("*");
+    expect(await response.json()).toEqual({ ok: true });
   });
 
   it("should respect specific origin", async () => {

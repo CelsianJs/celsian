@@ -119,13 +119,23 @@ describe("Task System", () => {
     const queue = new MemoryQueue();
     const registry = new TaskRegistry();
     let completed = false;
+    let aborted = false;
+    let abortReason = "";
 
     registry.register({
       name: "slow-task",
       timeout: 50,
-      handler: async () => {
-        await new Promise((r) => setTimeout(r, 5000));
-        completed = true;
+      handler: async (_input, ctx) => {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 5000);
+          ctx.signal.addEventListener("abort", () => {
+            aborted = true;
+            abortReason = String((ctx.signal.reason as Error | undefined)?.message);
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        if (!aborted) completed = true;
       },
     });
 
@@ -143,9 +153,18 @@ describe("Task System", () => {
     worker.start();
 
     await new Promise((r) => setTimeout(r, 300));
-    await worker.stop();
+    // Read before stop(): shutting the worker down also aborts the signal.
+    const abortedByTimeout = aborted;
+    const queuedAfterTimeout = await queue.size();
+    await worker.stop(100);
 
+    // `completed` alone was false after 300ms whether or not the timeout fired
+    // (the handler sleeps 5s), so also require the timeout's own abort, and
+    // that the job left the queue as a failure rather than staying leased.
+    expect(abortedByTimeout).toBe(true);
+    expect(abortReason).toContain("timed out after 50ms");
     expect(completed).toBe(false);
+    expect(queuedAfterTimeout).toBe(0);
   });
 
   it("should integrate with app", async () => {

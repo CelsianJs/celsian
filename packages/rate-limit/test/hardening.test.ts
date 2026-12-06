@@ -219,20 +219,35 @@ describe("eviction does not punish the victim", () => {
 
 describe("Retry-After", () => {
   it("is never 0 even when the window is about to roll over", async () => {
-    const app = await buildApp({ max: 1, window: 1, keyGenerator: () => "k" });
+    // A store whose window has already rolled over by the time the 429 is
+    // built: the raw ceil((resetAt - now) / 1000) is 0 or negative here. The
+    // previous version raced a real 1 ms window and only asserted inside
+    // `if (status === 429)`, so on most runs no 429 came back and the test
+    // ended with zero assertions.
+    const store = {
+      async increment() {
+        return { count: 2, resetAt: Date.now() - 5 };
+      },
+    };
+    const app = await buildApp({ max: 1, window: 1, keyGenerator: () => "k", store });
 
-    await app.inject({ url: "/api" });
-    // With a 1 ms window the reset time is already in the past by the time the
-    // second request is handled, so the raw computation yields 0 or negative.
-    for (let i = 0; i < 5; i++) {
-      const response = await app.inject({ url: "/api" });
-      if (response.status === 429) {
-        const retryAfter = Number(response.headers.get("retry-after"));
-        expect(retryAfter).toBeGreaterThanOrEqual(1);
-        expect((await json<{ retryAfter: number }>(response)).retryAfter).toBeGreaterThanOrEqual(1);
-        return;
-      }
-    }
+    const response = await app.inject({ url: "/api" });
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("1");
+    expect((await json<{ retryAfter: number }>(response)).retryAfter).toBe(1);
+  });
+
+  it("rounds a partial second up", async () => {
+    const store = {
+      async increment() {
+        return { count: 2, resetAt: Date.now() + 1_200 };
+      },
+    };
+    const app = await buildApp({ max: 1, window: 60_000, keyGenerator: () => "k", store });
+
+    const response = await app.inject({ url: "/api" });
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("2");
   });
 });
 

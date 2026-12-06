@@ -83,9 +83,11 @@ describe("[3] trustProxy host-header injection guard", () => {
     expect(body.url).toContain("real.example");
   });
 
-  it("accepts a trustedHosts allowlist and still serves the request", async () => {
-    // The allowlist permits honoring x-forwarded-host; the request must succeed
-    // and (since req.url reflects the original request) must not be corrupted.
+  it("honors an allowlisted x-forwarded-host in req.url", async () => {
+    // It used to assert only that the URL did not contain "evil.com", a host
+    // this request never sent, so it passed whether or not the allowlist was
+    // applied. A neighbouring test checked a copy of the gating logic written
+    // inside the test itself, which no Celsian code ran through.
     const app = createApp({ trustProxy: true, trustedHosts: ["trusted.example"] });
     app.get("/whoami", (req, reply) => reply.json({ url: req.url }));
 
@@ -94,22 +96,13 @@ describe("[3] trustProxy host-header injection guard", () => {
       headers: { "x-forwarded-host": "trusted.example" },
     });
     expect(res.status).toBe(200);
-    const body = await json<{ url: string }>(res);
-    expect(body.url).not.toContain("evil.com");
-  });
+    expect((await json<{ url: string }>(res)).url).toBe("http://trusted.example/whoami");
 
-  it("applies the trustedHosts rewrite to the parsed full URL when allowed", () => {
-    // Verify the gating logic directly: an allowlisted host is honored on the
-    // full URL object, an un-allowlisted host is not.
-    const apply = (allowlist: string[] | undefined, fwd: string) => {
-      const fullUrl = new URL("http://real.example/x");
-      const trustedHosts = allowlist;
-      if (trustedHosts?.includes(fwd)) fullUrl.host = fwd;
-      return fullUrl.host;
-    };
-    expect(apply(["trusted.example"], "trusted.example")).toBe("trusted.example");
-    expect(apply(undefined, "evil.com")).toBe("real.example");
-    expect(apply([], "evil.com")).toBe("real.example");
+    const other = await app.inject({
+      url: "http://real.example/whoami",
+      headers: { "x-forwarded-host": "evil.com" },
+    });
+    expect((await json<{ url: string }>(other)).url).toBe("http://real.example/whoami");
   });
 });
 

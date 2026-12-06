@@ -325,18 +325,28 @@ describe("TaskWorker timeouts", () => {
 
 describe("TaskWorker lease heartbeat", () => {
   it("keeps a long task's lease alive so it is never run concurrently with itself", async () => {
-    // Two workers share one queue. Without heartbeats the first worker's lease
-    // expires mid-task and the second worker picks the same job up.
-    const queue = new MemoryQueue({ visibilityTimeout: 120 });
+    // Two workers share one queue. The handler (700ms) outlives a single
+    // visibility window (300ms), so without heartbeats the first worker's lease
+    // expires mid-task and the second worker picks the same job up. The
+    // heartbeat runs every max(250, 300 / 3) = 250ms and pushes the lease out
+    // each time, so the job is delivered exactly once.
+    //
+    // The task must actually outlive the lease. An earlier version of this test
+    // used a 95ms timeout under a 120ms visibility window, so the task failed
+    // before the first heartbeat could ever fire, and the assertion held with
+    // the heartbeat disabled.
+    const queue = new MemoryQueue({ visibilityTimeout: 300 });
     const registry = new TaskRegistry();
     let starts = 0;
+    let finished = 0;
     registry.register({
       name: "slow-but-alive",
-      timeout: 95,
-      longRunning: false,
+      timeout: 2_000,
+      longRunning: true,
       handler: async () => {
         starts++;
-        await sleep(400);
+        await sleep(700);
+        finished++;
       },
     });
     await push(queue, "slow-but-alive", { maxRetries: 5 });
@@ -345,12 +355,16 @@ describe("TaskWorker lease heartbeat", () => {
     const b = new TaskWorker(registry, queue, silentLogger(), { pollInterval: 10 });
     a.start();
     b.start();
-    await sleep(300);
+    const deadline = Date.now() + 3_000;
+    while (finished === 0 && Date.now() < deadline) await sleep(10);
+    // Leave both workers polling past the point where an unextended lease
+    // would have been reclaimed (300ms after delivery).
+    await sleep(100);
     await Promise.all([a.stop(50), b.stop(50)]);
 
-    // The heartbeat holds the lease, so the job is delivered exactly once even
-    // though it outlives a single visibility window.
+    expect(finished).toBe(1);
     expect(starts).toBe(1);
+    expect(await queue.size()).toBe(0);
   });
 
   it("ctx.heartbeat() reports a lost lease", async () => {
