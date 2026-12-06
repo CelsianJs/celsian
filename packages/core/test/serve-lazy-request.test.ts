@@ -531,3 +531,110 @@ describe("nodeTargetUrl", () => {
     }
   });
 });
+
+describe("request.cookies", () => {
+  it("parses on first read, from the headers as they are then, and stays an own enumerable key", async () => {
+    const seen: Record<string, unknown> = {};
+    const app = createApp();
+    app.addHook("onRequest", (req) => {
+      seen.keyBeforeRead = Object.keys(req).includes("cookies");
+      req.headers.set("cookie", `${req.headers.get("cookie")}; added=2; __proto__=x`);
+    });
+    app.get("/c", (req) => {
+      const first = req.cookies;
+      seen.same = req.cookies === first;
+      seen.json = JSON.parse(JSON.stringify(req)).cookies;
+      seen.keyAfterRead = Object.keys(req).includes("cookies");
+      try {
+        (req as { cookies: unknown }).cookies = {};
+        seen.assign = "allowed";
+      } catch (error) {
+        seen.assign = (error as Error).name;
+      }
+      seen.polluted = ({} as Record<string, unknown>).x;
+      return { ...first };
+    });
+    const base = await listen(app);
+    const res = await fetch(`${base}/c`, { headers: { cookie: "a=1" } });
+    expect(await res.json()).toEqual({ a: "1", added: "2" });
+    expect(seen).toEqual({
+      keyBeforeRead: true,
+      same: true,
+      json: { a: "1", added: "2" },
+      keyAfterRead: true,
+      assign: "TypeError",
+      polluted: undefined,
+    });
+  });
+
+  it("refuses assignment before the first read too", async () => {
+    let outcome: string | undefined;
+    const app = createApp();
+    app.get("/c", (req) => {
+      try {
+        (req as { cookies: unknown }).cookies = {};
+        outcome = "allowed";
+      } catch (error) {
+        outcome = (error as Error).name;
+      }
+      return { a: req.cookies.a };
+    });
+    const base = await listen(app);
+    expect(await (await fetch(`${base}/c`, { headers: { cookie: "a=1" } })).json()).toEqual({ a: "1" });
+    expect(outcome).toBe("TypeError");
+  });
+});
+
+describe("a fast response written more than once", () => {
+  it("goes out whole with the same length each time", async () => {
+    let cached: Response | undefined;
+    const app = createApp();
+    app.get("/cached", (_req, reply) => {
+      cached ??= reply.header("x-c", "1").json({ cached: true });
+      return cached;
+    });
+    const base = await listen(app);
+    for (let i = 0; i < 3; i++) {
+      const res = await fetch(`${base}/cached`);
+      expect(res.headers.get("content-length")).toBe("15");
+      expect(res.headers.get("x-c")).toBe("1");
+      expect(await res.text()).toBe('{"cached":true}');
+    }
+  });
+});
+
+describe("a clone of the request", () => {
+  it("has a signal that fires when the client disconnects, after the body was read", async () => {
+    let fired = false;
+    let text: string | undefined;
+    let resolveFired: () => void = () => {};
+    const firedPromise = new Promise<void>((resolve) => {
+      resolveFired = resolve;
+    });
+    const app = createApp();
+    app.post("/clone", async (req) => {
+      const copy = req.clone();
+      text = await req.text();
+      await new Promise<void>((resolve) => {
+        copy.signal.addEventListener("abort", () => {
+          fired = true;
+          resolveFired();
+          resolve();
+        });
+      });
+      return "never sent";
+    });
+    await listen(app);
+    const socket = connect(port, "127.0.0.1");
+    socket.on("error", () => {});
+    await new Promise((resolve) => socket.on("connect", resolve));
+    socket.write(
+      "POST /clone HTTP/1.1\r\nhost: x\r\ncontent-type: application/octet-stream\r\ncontent-length: 4\r\n\r\nbody",
+    );
+    await sleep(50);
+    socket.destroy();
+    await Promise.race([firedPromise, sleep(2000)]);
+    expect(text).toBe("body");
+    expect(fired).toBe(true);
+  });
+});

@@ -1,5 +1,6 @@
 // @celsian/core -- Request builder
 
+import { parseCookies } from "./cookie.js";
 import { HttpError } from "./errors.js";
 import type { CelsianRequest, ClientIpOptions } from "./types.js";
 
@@ -204,6 +205,22 @@ export class TimeoutQueue {
     this.arm();
   }
 }
+
+/**
+ * Descriptor for `request.cookies` on the requests handle() builds: an own,
+ * enumerable accessor that parses the source Request's `Cookie` header on
+ * first read and then keeps the result as a read-only own value. One shared
+ * descriptor and getter, so defining it allocates nothing per request.
+ */
+export const LAZY_COOKIES: PropertyDescriptor = {
+  get(this: Record<string | symbol, unknown>): Record<string, string> {
+    const parsed = parseCookies((this[SRC] as Request).headers.get("cookie") ?? "");
+    Object.defineProperty(this, "cookies", { value: parsed, writable: false, enumerable: true, configurable: true });
+    return parsed;
+  },
+  configurable: true,
+  enumerable: true,
+};
 
 // Shared prototype for fast request wrappers: body-consuming methods and the
 // live body/bodyUsed accessors delegate to the source Request via `this[SRC]`.

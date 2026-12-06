@@ -900,15 +900,18 @@ async function writeNodeResponse(res: ServerResponse, response: Response): Promi
       if (contentLength !== undefined) headers["content-length"] = contentLength;
       const cookies = live.getSetCookie?.() ?? [];
       if (cookies.length > 0) headers["set-cookie"] = cookies;
+    } else if (fast.cookies.length === 0) {
+      // The snapshot is a fresh object owned by the payload; writing the
+      // length into it is idempotent, so no copy is needed.
+      headers = fast.headers;
+      if (contentLength !== undefined) headers["content-length"] = contentLength;
     } else {
       headers = { ...fast.headers };
       if (contentLength !== undefined) headers["content-length"] = contentLength;
-      if (fast.cookies.length > 0) {
-        // A Set-Cookie put in the plain headers by `reply.header()` is a cookie
-        // too; it goes out alongside the `reply.cookie()` ones, not instead.
-        const fromHeader = headers["set-cookie"];
-        headers["set-cookie"] = typeof fromHeader === "string" ? [fromHeader, ...fast.cookies] : fast.cookies;
-      }
+      // A Set-Cookie put in the plain headers by `reply.header()` is a cookie
+      // too; it goes out alongside the `reply.cookie()` ones, not instead.
+      const fromHeader = headers["set-cookie"];
+      headers["set-cookie"] = typeof fromHeader === "string" ? [fromHeader, ...fast.cookies] : fast.cookies;
     }
     res.writeHead(fast.status, headers);
     if (body === null) res.end();
