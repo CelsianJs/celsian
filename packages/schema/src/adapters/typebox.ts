@@ -15,6 +15,9 @@ try {
   // @sinclair/typebox not installed, will error at validate time
 }
 
+/** TypeBox's `Kind` symbol, without importing TypeBox where it is not installed. */
+const TYPEBOX_KIND = Symbol.for("TypeBox.Kind");
+
 /** Options for {@link fromTypeBox}. */
 export interface TypeBoxAdapterOptions {
   /**
@@ -50,7 +53,9 @@ export function fromTypeBox<T>(typeboxSchema: any, options?: TypeBoxAdapterOptio
         if (errors.length === 0) {
           // Cast is only ever reached once Errors() is empty, so it upcasts a
           // value already known to conform, it never rescues invalid input.
-          const cast = Value.Cast(typeboxSchema, input);
+          // For an Object schema it checks the value again and returns it as
+          // it is, so that call is skipped.
+          const cast = typeboxSchema?.[TYPEBOX_KIND] === "Object" ? input : Value.Cast(typeboxSchema, input);
           if (!stripUnknown) {
             return { success: true, data: cast };
           }
