@@ -5,9 +5,9 @@
 // These cases pin what that must not change: registration order, every async
 // hook awaited before the next one runs, a hook that answers (by returning a
 // Response or by sending through the reply) stops the chain and the handler,
-// a throw or rejection in any hook reaches the error handler, a failing onSend
-// hook still sends the handler's response, and onResponse runs once, after the
-// status is final.
+// a throw or rejection in any hook reaches the error handler (onSend included:
+// the chain then runs once more on the error response), and onResponse runs
+// once, after the status is final.
 
 import { afterEach, describe, expect, it } from "vitest";
 import { type CelsianApp, createApp } from "../src/app.js";
@@ -211,7 +211,7 @@ describe("mixed sync and async hook chains", () => {
   }
 
   for (const kind of ["throws", "rejects"] as const) {
-    it(`still sends the handler response when an onSend hook ${kind}`, async () => {
+    it(`sends the error handler's response when an onSend hook ${kind}`, async () => {
       const app = createApp();
       const ran: string[] = [];
       app.addHook("onSend", () => {
@@ -234,15 +234,18 @@ describe("mixed sync and async hook chains", () => {
       app.addHook("onResponse", (_req, reply) => {
         ran.push(`onResponse:${reply.statusCode}`);
       });
+      app.setErrorHandler((error, _req, reply) => reply.status(503).json({ failed: error.message }));
       app.get("/send", (_req, reply) => reply.status(201).json({ ok: true }));
 
       const { send } = await serveApp(app);
       const res = await send({ path: "/send" });
       await settle();
 
-      expect(res.status).toBe(201);
-      expect(JSON.parse(res.body)).toEqual({ ok: true });
-      expect(ran).toEqual(["onSend:first", "onResponse:201"]);
+      // The chain ran on the 201, threw, and ran again on the error response,
+      // throwing again; that second failure is logged and the 503 is sent.
+      expect(res.status).toBe(503);
+      expect(JSON.parse(res.body)).toEqual({ failed: `onSend ${kind === "throws" ? "sync" : "async"} failure` });
+      expect(ran).toEqual(["onSend:first", "onSend:first", "onResponse:503"]);
     });
   }
 });

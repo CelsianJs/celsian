@@ -856,7 +856,7 @@ export class CelsianApp {
         this.rootScope,
       );
       return this.finishMiss(
-        await this.applyOnSend(response, missContext.request, missContext.reply, this.rootScope.onSend),
+        await this.applyOnSend(response, missContext.request, missContext.reply, this.rootScope.onSend, true),
         missContext,
       );
     }
@@ -1006,7 +1006,7 @@ export class CelsianApp {
       } catch (thrown) {
         const error = wrapNonError(thrown);
         let response = await this.handleError(error, celsianRequest, reply, scope);
-        response = await this.applyOnSend(response, celsianRequest, reply, scope.onSend);
+        response = await this.applyOnSend(response, celsianRequest, reply, scope.onSend, true);
         if (isHead) response = headResponse(response);
         const duration = Math.round(performance.now() - start);
         this.log.error("request error", {
@@ -1027,7 +1027,7 @@ export class CelsianApp {
       return this.finish(response, celsianRequest, reply, scope.onResponse);
     } catch (thrown) {
       let response = await this.handleError(wrapNonError(thrown), celsianRequest, reply, scope);
-      response = await this.applyOnSend(response, celsianRequest, reply, scope.onSend);
+      response = await this.applyOnSend(response, celsianRequest, reply, scope.onSend, true);
       if (isHead) response = headResponse(response);
       return this.finish(response, celsianRequest, reply, scope.onResponse);
     }
@@ -1243,15 +1243,12 @@ export class CelsianApp {
     // 10. onSend hooks, the resolved chain already runs root → plugin → route.
     // They are shown the status that will actually be sent.
     reply.statusCode = response.status;
+    // A hook that throws fails the request like any other lifecycle error:
+    // handle() sends the error response, through onSend once more.
     if (scope.onSend.length > 0) {
       const shown = { ...reply.headers };
-      try {
-        const pending = runOnSendHooksSyncFirst(scope.onSend, request, reply);
-        if (pending !== undefined) await pending;
-      } catch (err) {
-        reportHookError(this.hasLogger ? this.log : null, "onSend hook error", err, request);
-        return response;
-      }
+      const pending = runOnSendHooksSyncFirst(scope.onSend, request, reply);
+      if (pending !== undefined) await pending;
       response = mergeReplyIntoResponse(response, reply, shown);
     }
 
@@ -1278,14 +1275,17 @@ export class CelsianApp {
 
   /**
    * Run an already-resolved onSend chain against a response built outside the
-   * normal lifecycle. A hook that throws is logged, and the response is sent
-   * without the chain's changes.
+   * normal lifecycle: a 404 or 405, or an error response (`isError`). A hook
+   * that throws on a normal response turns it into the error response for
+   * that error, which the chain then runs on once more. A hook that throws on
+   * an error response is logged, and that response is sent as it is.
    */
   private async applyOnSend(
     response: Response,
     request: CelsianRequest,
     reply: CelsianReply,
     hooks: HookHandler[],
+    isError = false,
   ): Promise<Response> {
     const merged = mergeReplyIntoResponse(response, reply, null);
     reply.statusCode = merged.status;
@@ -1295,8 +1295,12 @@ export class CelsianApp {
       const pending = runOnSendHooksSyncFirst(hooks, request, reply);
       if (pending !== undefined) await pending;
     } catch (thrown) {
-      reportHookError(this.hasLogger ? this.log : null, "onSend hook error", thrown, request);
-      return merged;
+      if (isError) {
+        reportHookError(this.hasLogger ? this.log : null, "onSend hook error", thrown, request);
+        return merged;
+      }
+      const failed = await this.handleError(wrapNonError(thrown), request, reply, this.rootScope);
+      return this.applyOnSend(failed, request, reply, hooks, true);
     }
     return mergeReplyIntoResponse(merged, reply, shown);
   }

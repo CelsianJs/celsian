@@ -112,3 +112,37 @@ describe("a failing hook is logged with the request id", () => {
     expect(hook?.meta).toEqual({ requestId: expect.any(String), error: "hook failed" });
   });
 });
+
+describe("an onSend hook that throws fails the request", () => {
+  it("sends the error response instead of the handler's, with the hooks' headers", async () => {
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    const app = createApp();
+    let calls = 0;
+    app.addHook("onSend", (_req, reply) => {
+      reply.header("x-frame-options", "DENY");
+      calls += 1;
+      if (calls === 1) throw new Error("onSend failed");
+    });
+    app.get("/x", (_req, reply) => reply.json({ secret: "handler body" }));
+
+    const res = await app.inject({ url: "/x" });
+    expect(res.status).toBe(500);
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    expect(await res.text()).not.toContain("handler body");
+    expect(calls).toBe(2);
+    expect(stderr).toHaveBeenCalledWith("[celsian] GET /x failed with 500:", expect.any(Error));
+  });
+
+  it("does the same for a 404", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const app = createApp();
+    app.setErrorHandler((error, _req, reply) => reply.status(502).json({ failed: error.message }));
+    app.addHook("onSend", (_req, reply) => {
+      if (reply.statusCode === 404) throw new Error("404 hook failed");
+    });
+
+    const res = await app.inject({ url: "/missing" });
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ failed: "404 hook failed" });
+  });
+});

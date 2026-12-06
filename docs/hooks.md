@@ -161,11 +161,13 @@ app.addHook('onSend', (req, reply) => {
 });
 ```
 
+An onSend hook that throws fails the request: the handler's response is not sent, because it would go out without the headers the chain was adding (a security or `cache-control` header, for example). The error goes to `setErrorHandler` and `onError` like any other, and the onSend chain runs once more on the error response. If a hook throws again there, that second error is logged (through the app's logger with the request id, or on stderr) and the error response is sent as it is.
+
 **Scope:** App-level and route-level.
 
 ### onResponse
 
-Runs once for every request, after the final response is known: a normal response, a thrown error, a 404/405, a timeout, or a hook that returned a response early. `reply.statusCode` is the status that was sent. This is fire-and-forget -- the hook does not block the response, and an exception it throws is logged rather than sent to the client.
+Runs once for every request, after the final response is known: a normal response, a thrown error, a 404/405, a timeout, or a hook that returned a response early. `reply.statusCode` is the status that was sent. This is fire-and-forget -- the hook does not block the response, and an exception it throws is logged rather than sent to the client: through the app's logger with the request id, or on stderr when the app has no logger.
 
 ```typescript
 app.addHook('onResponse', (req, reply) => {
