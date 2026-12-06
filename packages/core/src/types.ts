@@ -112,6 +112,12 @@ export interface CelsianReply {
   /** Allow plugin-added properties */
   [key: string]: unknown;
   status(code: number): CelsianReply;
+  /**
+   * Set a response header. CR and LF are removed from the value, and spaces and
+   * tabs at either end are trimmed. A value with any other control character
+   * (HTAB aside), DEL, or a character above U+00FF throws, so the request
+   * fails with the app's 500 instead of sending a header no runtime accepts.
+   */
   header(key: string, value: string): CelsianReply;
   headers: Record<string, string>;
   statusCode: number;
