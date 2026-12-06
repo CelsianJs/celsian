@@ -4,7 +4,9 @@ SSE ships in `@celsian/core` with no extra install. It is a one-way server-to-cl
 stream over plain HTTP, which makes it a simpler fit than WebSocket for live dashboards,
 progress bars, notification feeds, and streaming model output. Unlike WebSocket in
 CelsianJS, SSE needs no runtime-specific package: it is built on `Response` and a
-`ReadableStream`, so it works on every supported runtime.
+`ReadableStream`, so it works on every supported runtime. On Node, `serve()` and
+`@celsian/adapter-node` write the frames straight to the socket instead of reading the
+stream.
 
 Every snippet on this page was executed against a running server before publishing.
 
@@ -114,7 +116,7 @@ cleanup timer.
 | --- | --- | --- |
 | `pingInterval` | `30000` | Comment-frame keepalive. Stops proxies idling the connection out. |
 | `headers` | none | Extra response headers. |
-| `onClose` | none | Called when the client disconnects. |
+| `onClose` | none | Called once when the channel closes for any reason: `close()`, the client disconnecting, the hub's idle sweep, or `hub.closeAll()`. |
 
 ### `SSEHubOptions`
 
@@ -137,6 +139,27 @@ source.addEventListener('update', (e) => {
 
 ## Notes and limits
 
+- **Frames sent before the handler returns are kept.** They go out first, as soon as the
+  response starts.
+- **A slow client costs memory.** `send()` never blocks and never drops a frame. Frames
+  the client has not read yet wait in server memory, in order, until it catches up or
+  disconnects (on Node in the response's write buffer, elsewhere in the stream's queue).
+  Keep events small and close channels you no longer need.
+- **`HEAD` gets the headers and no body, and the channel stays open.** The response ends,
+  but the channel is not closed for you and `onClose` does not run, so frames sent to it
+  pile up in memory. Close it yourself:
+
+  ```typescript
+  app.get('/events', (req) => {
+    const channel = hub.subscribe(req);
+    if (req.method === 'HEAD') channel.close();
+    return channel.response;
+  });
+  ```
+
+- **`requestTimeout` does not cut a stream.** The app's `requestTimeout` (see
+  [Errors](errors.md)) covers the work until the handler returns the `Response`. A
+  stream returned in time stays open for as long as its channel does.
 - **Keepalive frames are real traffic.** A subscriber that connects and waits will
   receive `: ping` comment frames before any of your events. Parsers that assume every
   frame carries `data:` will need to skip them. `EventSource` handles this for you.

@@ -42,7 +42,8 @@ These codes come from CelsianJS itself (request parsing, routing, and validation
 | `MALFORMED_URI` | 400 | A matched **route parameter or wildcard** segment contained invalid percent-encoding. For a route `/p/:id`, `/p/%ZZ` is a 400. A bad escape in a path that matches no route is a plain `NOT_FOUND` 404, because decoding only happens once a route matches. | Percent-encode path segments correctly (`encodeURIComponent`). |
 | `NOT_FOUND` | 404 | No route matched the request path. | Check the path and method. Use `app.getRoutes()` to list registered routes. |
 | `METHOD_NOT_ALLOWED` | 405 | The path matched a route, but not for this HTTP method. | Use a method the route defines. The `Allow` header lists permitted methods. |
-| `PAYLOAD_TOO_LARGE` | 413 | The request body exceeded the configured `bodyLimit` (default 1 MB). | Reduce the payload, or raise `bodyLimit` in route/app config (`0` disables the check). |
+| `PAYLOAD_TOO_LARGE` | 413 | A body Celsian parses (JSON, form, multipart, text, or a custom content-type parser) exceeded the app's `bodyLimit` (default 1 MB). A body your handler reads itself, for a content type Celsian does not parse, is not capped. | Reduce the payload, or raise it with `createApp({ bodyLimit })` (`0` disables the check). |
+| `GATEWAY_TIMEOUT` | 504 | The route's hooks, body parsing and handler did not produce a response within the app's `requestTimeout` (default 30 s). `req.signal` aborts at the same moment. | Make the work faster, stop it when `req.signal` aborts, or raise it with `createApp({ requestTimeout })`. `0` or `Infinity` disables the timeout, and values above 2^31-1 ms (about 24.8 days) are honoured as given. |
 
 ## Codes from `HttpError`
 

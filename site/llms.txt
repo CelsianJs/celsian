@@ -20,11 +20,11 @@ Facts that are easy to get wrong:
 - [Migrating from Fastify](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/migration-from-fastify.md): side-by-side conversion of routes, hooks, plugins and validation
 - [Server-sent events](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/sse.md): streams and broadcast hubs
 - [Database plugin](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/database.md): pooling, transactions, query analytics
-- [Deployment](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/deployment.md): entry points and adapters for every supported platform
+- [Deployment](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/deployment.md): entry points and adapters for every supported platform, body and time limits
 
 ## Packages
 
-- [@celsian/core](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/core/README.md): router, hooks, plugins, reply helpers, inject(), tasks, cron, SSE, WebSocket, built-in plugins (cors, csrf, security, openapi, upload)
+- [@celsian/core](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/core/README.md): router, hooks, plugins, reply helpers, inject(), tasks, cron, SSE, WebSocket, built-in plugins (cors, csrf, security, openapi, upload), bodyLimit and requestTimeout
 - [@celsian/schema](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/schema/README.md): Zod, TypeBox and Valibot adapters behind one interface
 - [@celsian/rpc](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/rpc/README.md): typed RPC procedures, client, and OpenAPI output
 - [@celsian/jwt](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/jwt/README.md): JWT plugin and route guard
@@ -40,7 +40,7 @@ Facts that are easy to get wrong:
 - [@celsian/compress](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/compress/README.md): gzip and deflate responses
 - [@celsian/queue-redis](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/queue-redis/README.md): Redis-backed task queue
 - [@celsian/ws-redis](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/ws-redis/README.md): Redis pub/sub for WebSocket broadcast
-- [@celsian/adapter-node](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/adapter-node/README.md): Node.js adapter
+- [@celsian/adapter-node](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/adapter-node/README.md): a minimal `node:http` server and the Node/Web conversion helpers
 - [@celsian/adapter-bun](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/adapter-bun/README.md): Bun adapter
 - [@celsian/adapter-deno](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/adapter-deno/README.md): Deno adapter
 - [@celsian/adapter-cloudflare](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/adapter-cloudflare/README.md): Cloudflare Workers adapter

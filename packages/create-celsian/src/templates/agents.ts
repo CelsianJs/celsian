@@ -168,6 +168,7 @@ ${SPECIFIC[template]}
 ${isBun ? BUN_ROUTE_EXAMPLE : ROUTE_EXAMPLE}
 
 - Handlers receive \`(req, reply)\`. \`req.params\`, \`req.query\` and \`req.headers\` (a \`Headers\` object: \`req.headers.get('x-id')\`) are always there. The parsed body is \`req.parsedBody\`.
+- \`createApp({ bodyLimit, requestTimeout })\` sets the limits. A parsed body over \`bodyLimit\` (1 MB by default) is a 413. Hooks and handler running past \`requestTimeout\` (30 s by default) give a 504. \`0\` turns either off. \`req.signal\` aborts at that timeout and when the client disconnects, so pass it to \`fetch()\` and database calls.
 - Return a plain object (JSON, 200), a string (\`text/plain\`), a \`Response\`, or nothing (204). Use \`reply.status(201).json(x)\`, \`reply.header(name, value)\`, \`reply.redirect(url)\`, \`reply.cookie(...)\` when you need more.
 - Fail with \`throw new HttpError(status, message)\` or a reply shortcut such as \`reply.notFound()\`, \`reply.badRequest()\`, \`reply.unauthorized()\`. Any other thrown error becomes a 500, and its message is hidden when \`NODE_ENV=production\`.
 - Schemas go in \`schema: { body, querystring, params, response }\`. TypeBox, Zod and Valibot are detected automatically. A bad request gets a 400 before the handler runs. A response that fails \`schema.response\` becomes a 500 \`RESPONSE_VALIDATION_FAILED\`, logged on the server.

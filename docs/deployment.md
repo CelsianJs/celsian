@@ -46,6 +46,25 @@ EXPOSE 3000
 CMD ["node", "dist/server.js"]
 ```
 
+### Limits and timeouts
+
+| Setting | Set in | Default | What it limits |
+| ------- | ------ | ------- | -------------- |
+| `bodyLimit` | `createApp()` | 1 MB | Bytes of a body Celsian parses (JSON, form, multipart, text, custom parsers). Over it is a 413. `0` disables it. |
+| `requestTimeout` | `createApp()` | 30 s | Time for the route's hooks, body parsing and handler to produce a response. Past it is a 504, and `req.signal` aborts. `0` or `Infinity` disables it. A stream the handler returned in time (SSE, `reply.stream()`) is not cut. |
+| `requestTimeout` | `serve()` | 60 s | Node only: time for the client to send the whole request (`http.Server.requestTimeout`, slowloris protection). `0` disables it. |
+| `headersTimeout` | `serve()` | 30 s | Node only: time for the client to send the request headers (`http.Server.headersTimeout`). `0` disables it. |
+
+`req.signal` also aborts when the client disconnects before the response is written.
+
+### `@celsian/adapter-node`
+
+`serve()` from `@celsian/adapter-node` runs the same app on `node:http`, with the same
+request object and response writing as `serve()` from `@celsian/core`, and a `staticDir`
+option. It has no graceful shutdown, task worker or cron, WebSocket upgrades, or the two
+socket timeouts above (Node's own defaults apply). For production, prefer `serve()` from
+`@celsian/core`.
+
 ## Bun
 
 `serve()` auto-detects Bun and uses `Bun.serve()` internally. No code changes needed.

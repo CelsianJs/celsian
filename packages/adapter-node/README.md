@@ -35,6 +35,10 @@ serve(app, {
 
 Files under `staticDir` are served before the app sees the request. A path that resolves outside `staticDir`, including through a symlink inside it, is not served and falls through to the app's routes.
 
+The app gets the same request object as with `serve()` from `@celsian/core`: a Web `Request` whose body stream and abort signal are built only if the app uses them. `req.signal` aborts when the client disconnects before the response is written. For an absolute-form target (`GET http://example.com/path`), the target's authority replaces the received `Host`. Responses are written by the same code as core's `serve()`, so fast responses go out in one write and SSE frames go straight to the socket.
+
+This `serve()` has no graceful shutdown, task worker or cron, WebSocket upgrades, or socket timeouts of its own (Node's defaults apply). For those, use `serve()` from `@celsian/core`.
+
 ### Conversion Helpers
 
 For advanced use, the package also exports low-level helpers:
@@ -42,7 +46,8 @@ For advanced use, the package also exports low-level helpers:
 ```typescript
 import { nodeToWebRequest, writeWebResponse } from '@celsian/adapter-node';
 
-// Convert a Node IncomingMessage + URL to a Web Standard Request
+// Convert a Node IncomingMessage + URL to a Web Standard Request (built eagerly,
+// with its body stream and an abort signal; serve() itself builds its request lazily)
 const webReq = nodeToWebRequest(req, url);
 
 // Write a Web Standard Response back to a Node ServerResponse

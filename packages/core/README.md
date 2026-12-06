@@ -203,6 +203,8 @@ app.get('/events', (req) => {
 hub.broadcast({ event: 'tick', data: { at: Date.now() } });
 ```
 
+`onClose` runs once whenever a channel closes: `channel.close()`, the client leaving, the hub's idle sweep or `hub.closeAll()`. Frames a slow client has not read yet wait in memory, in order. A `HEAD` request gets the headers and no body but leaves the channel open, so close it yourself for `HEAD`. See [docs/sse.md](https://github.com/CelsianJs/celsian/blob/main/docs/sse.md).
+
 ## WebSocket
 
 ```ts
@@ -223,6 +225,17 @@ import { HttpError, ValidationError, CelsianError } from '@celsian/core';
 
 throw new HttpError(404, 'User not found');
 ```
+
+## Limits
+
+```ts
+const app = createApp({
+  bodyLimit: 1_048_576,   // bytes of a body Celsian parses; over it is a 413, 0 disables
+  requestTimeout: 30_000, // ms for hooks, body parsing and handler; past it is a 504, 0 or Infinity disables
+});
+```
+
+`req.signal` aborts when `requestTimeout` passes or the client disconnects, so pass it to `fetch()` and database calls. A stream the handler returned in time, such as SSE, is not cut by the timeout. `bodyLimit` does not cap a body your handler reads itself for a content type Celsian does not parse.
 
 ## Config
 
