@@ -1,5 +1,6 @@
 // @celsian/core -- Request builder
 
+import { HttpError } from "./errors.js";
 import type { CelsianRequest, ClientIpOptions } from "./types.js";
 
 // Shared empty query object for requests with no query string
@@ -24,7 +25,15 @@ const SIGNAL = Symbol("celsian.signal");
  * reads `request.signal`. So the combined signal is created on first read, and
  * a timeout that fires first is replayed onto it then.
  */
-class DeferredSignal {
+export class DeferredSignal {
+  // Links and deadline for the app's TimeoutQueue, which holds this request
+  // while it runs, so a timeout costs no timer or closure of its own.
+  deadline = 0;
+  prev: DeferredSignal | null = null;
+  next: DeferredSignal | null = null;
+  queued = false;
+  reject: ((error: unknown) => void) | null = null;
+
   private combined: AbortSignal | null = null;
   private controller: AbortController | null = null;
   private timedOut = false;
@@ -87,17 +96,113 @@ function transportAborted(source: Request): boolean {
 
 /**
  * Make `request.signal` also abort when the request times out, without paying
- * for a combined signal unless something reads it. Returns the function that
- * fires the timeout's abort, or null for a request this module did not build
- * with {@link buildRequestFast} (the caller then combines eagerly).
+ * for a combined signal unless something reads it. Returns the DeferredSignal
+ * whose `abort()` fires the timeout's abort, or null for a request this module
+ * did not build with {@link buildRequestFast} (the caller then combines eagerly).
  */
-export function deferTimeoutSignal(request: CelsianRequest): ((reason: unknown) => void) | null {
+export function deferTimeoutSignal(request: CelsianRequest): DeferredSignal | null {
   const req = request as unknown as Record<symbol, unknown>;
   const source = req[SRC] as Request | undefined;
   if (source === undefined || req[SIGNAL] !== undefined) return null;
   const deferred = new DeferredSignal(source);
   req[SIGNAL] = deferred;
-  return (reason) => deferred.abort(reason);
+  return deferred;
+}
+
+/**
+ * The requests of one app that are running under a timeout, in deadline
+ * order, behind a single timer armed for the earliest deadline. Replaces a
+ * `setTimeout` (with its closure and Timeout object) per request.
+ */
+export class TimeoutQueue {
+  private head: DeferredSignal | null = null;
+  private tail: DeferredSignal | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private timerAt = 0;
+
+  /** The deadline for a request starting now with a timeout of `ms`. */
+  static deadline(ms: number): number {
+    return performance.now() + ms;
+  }
+
+  /**
+   * Settle with `work`, or reject with a 504 (and abort `entry`) once
+   * `entry.deadline` passes, exactly as racing `work` against a `setTimeout`
+   * started before it did.
+   */
+  run(entry: DeferredSignal, work: Promise<Response>): Promise<Response> {
+    return new Promise<Response>((resolve, reject) => {
+      entry.reject = reject;
+      this.add(entry);
+      work.then(
+        (response) => {
+          if (this.remove(entry)) resolve(response);
+        },
+        (error: unknown) => {
+          if (this.remove(entry)) reject(error);
+        },
+      );
+    });
+  }
+
+  private add(entry: DeferredSignal): void {
+    entry.queued = true;
+    // Deadlines arrive in order when every request has the same timeout.
+    let after = this.tail;
+    while (after !== null && after.deadline > entry.deadline) after = after.prev;
+    entry.prev = after;
+    entry.next = after === null ? this.head : after.next;
+    if (entry.next === null) this.tail = entry;
+    else entry.next.prev = entry;
+    if (after === null) this.head = entry;
+    else after.next = entry;
+    if (this.head === entry) this.arm();
+  }
+
+  /** Unlink `entry`. False when it already timed out. */
+  private remove(entry: DeferredSignal): boolean {
+    if (!entry.queued) return false;
+    entry.queued = false;
+    if (entry.prev === null) this.head = entry.next;
+    else entry.prev.next = entry.next;
+    if (entry.next === null) this.tail = entry.prev;
+    else entry.next.prev = entry.prev;
+    entry.prev = null;
+    entry.next = null;
+    entry.reject = null;
+    // An idle app must not keep the process alive with a pending timer.
+    if (this.head === null && this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    return true;
+  }
+
+  /** Make sure the timer fires by the head's deadline. */
+  private arm(): void {
+    const head = this.head;
+    if (head === null) return;
+    if (this.timer !== null) {
+      if (this.timerAt <= head.deadline) return;
+      clearTimeout(this.timer);
+    }
+    this.timerAt = head.deadline;
+    this.timer = setTimeout(() => this.expire(), Math.max(0, Math.ceil(head.deadline - performance.now())));
+  }
+
+  private expire(): void {
+    this.timer = null;
+    const now = performance.now();
+    let entry = this.head;
+    while (entry !== null && entry.deadline <= now) {
+      const reject = entry.reject;
+      this.remove(entry);
+      entry.abort(new HttpError(504, "Gateway Timeout"));
+      reject?.(new HttpError(504, "Gateway Timeout"));
+      entry = this.head;
+    }
+    this.arm();
+  }
 }
 
 // Shared prototype for fast request wrappers: body-consuming methods and the

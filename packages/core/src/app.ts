@@ -22,6 +22,7 @@ import {
   remoteAddressFromServeContext,
   resolveClientIp,
   setRemoteAddress,
+  TimeoutQueue,
 } from "./request.js";
 import { mergeReplyIntoResponse } from "./response-merge.js";
 import { resolveResponseSchema } from "./response-schema.js";
@@ -135,6 +136,7 @@ export class CelsianApp {
   private readonly hasLogger: boolean;
   private readonly cachedBodyLimit: number;
   private readonly cachedRequestTimeout: number;
+  private readonly timeouts = new TimeoutQueue();
   private readonly responseValidationEnabled: boolean;
 
   // True when the user supplied no logger and we fell back to the silent no-op.
@@ -1084,10 +1086,14 @@ export class CelsianApp {
     // 504) so in-flight work can stop promptly. The timeout must not replace
     // transport cancellation, including after a handler returns a streaming
     // response whose producer retains this signal. For the requests handle()
-    // builds, the combined signal is created only if something reads it.
-    let abortSignal = deferTimeoutSignal(request);
-    if (abortSignal === null) abortSignal = this.combineSignalEagerly(request);
-    const fireAbort = abortSignal;
+    // builds, the combined signal is created only if something reads it, and
+    // the app's TimeoutQueue times them all with one timer.
+    const deferred = deferTimeoutSignal(request);
+    if (deferred !== null) {
+      deferred.deadline = TimeoutQueue.deadline(timeout);
+      return this.timeouts.run(deferred, this.runLifecycle(request, reply, route, scope));
+    }
+    const fireAbort = this.combineSignalEagerly(request);
     return new Promise<Response>((resolve, reject) => {
       const timer = setTimeout(() => {
         fireAbort(new HttpError(504, "Gateway Timeout"));
