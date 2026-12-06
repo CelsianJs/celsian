@@ -78,6 +78,79 @@ export async function runOnSendHooks(
   }
 }
 
+/** What a hook's settled result means for the chain: a Response to send, or null to go on. */
+function hookOutcome(result: unknown, reply: CelsianReply): Response | null {
+  if (result instanceof Response) return result;
+  // A hook that called e.g. `reply.unauthorized()` without returning it
+  // still answered: send what it built, not an empty body.
+  if (reply.sent) return replySentResponse(reply) ?? reply.send(null);
+  return null;
+}
+
+/** True for anything `await` would treat as a promise. */
+export function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return value !== null && typeof value === "object" && typeof (value as { then?: unknown }).then === "function";
+}
+
+/**
+ * {@link runHooks} for the request lifecycle: the same order, short-circuit
+ * and error behaviour, but a chain of synchronous hooks finishes synchronously.
+ * A promise is made only from the first hook that returns a thenable, and
+ * every hook after it is awaited. A synchronous throw propagates to the caller.
+ */
+export function runHooksSyncFirst(
+  hooks: HookHandler[],
+  request: CelsianRequest,
+  reply: CelsianReply,
+): Response | null | Promise<Response | null> {
+  for (let i = 0; i < hooks.length; i++) {
+    const result: unknown = hooks[i](request, reply);
+    if (isThenable(result)) return finishHooksAsync(hooks, i, result, request, reply);
+    const outcome = hookOutcome(result, reply);
+    if (outcome !== null) return outcome;
+  }
+  return null;
+}
+
+async function finishHooksAsync(
+  hooks: HookHandler[],
+  index: number,
+  pending: PromiseLike<unknown>,
+  request: CelsianRequest,
+  reply: CelsianReply,
+): Promise<Response | null> {
+  let outcome = hookOutcome(await pending, reply);
+  for (let i = index + 1; outcome === null && i < hooks.length; i++) {
+    outcome = hookOutcome(await hooks[i](request, reply), reply);
+  }
+  return outcome;
+}
+
+/** {@link runOnSendHooks} that stays synchronous until a hook returns a thenable. */
+export function runOnSendHooksSyncFirst(
+  hooks: HookHandler[],
+  request: CelsianRequest,
+  reply: CelsianReply,
+): void | Promise<void> {
+  for (let i = 0; i < hooks.length; i++) {
+    const result: unknown = hooks[i](request, reply);
+    if (isThenable(result)) return finishOnSendHooksAsync(hooks, i, result, request, reply);
+  }
+}
+
+async function finishOnSendHooksAsync(
+  hooks: HookHandler[],
+  index: number,
+  pending: PromiseLike<unknown>,
+  request: CelsianRequest,
+  reply: CelsianReply,
+): Promise<void> {
+  await pending;
+  for (let i = index + 1; i < hooks.length; i++) {
+    await hooks[i](request, reply);
+  }
+}
+
 /** Run hooks without awaiting -- errors are logged, not thrown. Used for onResponse. */
 export function runHooksFireAndForget(
   hooks: HookHandler[],

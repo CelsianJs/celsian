@@ -7,7 +7,7 @@ import { type CronJob, CronScheduler } from "./cron.js";
 import { handleError as handleErrorFn } from "./error-handler.js";
 import { assertPlugin, CelsianError, HttpError, ValidationError, wrapNonError } from "./errors.js";
 import { DEFER_RESPONSE_BODY, fastResponse, getFastPayload, peekHeaders } from "./fast-response.js";
-import { runHooks, runHooksFireAndForget, runOnSendHooks } from "./hooks.js";
+import { isThenable, runHooks, runHooksFireAndForget, runHooksSyncFirst, runOnSendHooksSyncFirst } from "./hooks.js";
 import { createInject, type InjectOptions } from "./inject.js";
 import { createLogger, generateRequestId, type Logger } from "./logger.js";
 import { MemoryQueue, type QueueBackend } from "./queue.js";
@@ -1146,26 +1146,30 @@ export class CelsianApp {
     route: InternalRoute,
     scope: ResolvedScope,
   ): Promise<Response> {
-    let earlyResponse: Response | null;
+    let earlyResponse: Response | null | Promise<Response | null>;
 
     // 1. onRequest hooks (skip if empty)
     if (scope.onRequest.length > 0) {
-      earlyResponse = await runHooks(scope.onRequest, request, reply);
+      earlyResponse = runHooksSyncFirst(scope.onRequest, request, reply);
+      if (earlyResponse !== null && !(earlyResponse instanceof Response)) earlyResponse = await earlyResponse;
       if (earlyResponse) return mergeReplyIntoResponse(earlyResponse, reply, null);
     }
 
     // 2. preParsing hooks (skip if empty)
     if (scope.preParsing.length > 0) {
-      earlyResponse = await runHooks(scope.preParsing, request, reply);
+      earlyResponse = runHooksSyncFirst(scope.preParsing, request, reply);
+      if (earlyResponse !== null && !(earlyResponse instanceof Response)) earlyResponse = await earlyResponse;
       if (earlyResponse) return mergeReplyIntoResponse(earlyResponse, reply, null);
     }
 
-    // 3. Body parsing
-    await this.parseBody(request);
+    // 3. Body parsing. parseBody() reads nothing for GET and HEAD, so they
+    // skip the call and the promise it costs.
+    if (request.method !== "GET" && request.method !== "HEAD") await this.parseBody(request);
 
     // 4. preValidation hooks (skip if empty)
     if (scope.preValidation.length > 0) {
-      earlyResponse = await runHooks(scope.preValidation, request, reply);
+      earlyResponse = runHooksSyncFirst(scope.preValidation, request, reply);
+      if (earlyResponse !== null && !(earlyResponse instanceof Response)) earlyResponse = await earlyResponse;
       if (earlyResponse) return mergeReplyIntoResponse(earlyResponse, reply, null);
     }
 
@@ -1176,12 +1180,16 @@ export class CelsianApp {
 
     // 6. preHandler hooks (skip if empty)
     if (scope.preHandler.length > 0) {
-      earlyResponse = await runHooks(scope.preHandler, request, reply);
+      earlyResponse = runHooksSyncFirst(scope.preHandler, request, reply);
+      if (earlyResponse !== null && !(earlyResponse instanceof Response)) earlyResponse = await earlyResponse;
       if (earlyResponse) return mergeReplyIntoResponse(earlyResponse, reply, null);
     }
 
     // 7. Handler
-    const handlerResult = await route.handler(request, reply);
+    // A handler that answers synchronously is not awaited, which would wrap its
+    // result in a promise only to unwrap it.
+    let handlerResult: unknown = route.handler(request, reply);
+    if (isThenable(handlerResult)) handlerResult = await handlerResult;
     let response: Response;
 
     if (handlerResult instanceof Response) {
@@ -1227,7 +1235,8 @@ export class CelsianApp {
     // on the reply are carried onto the response here; they used to reach it
     // only when some onSend hook happened to be registered too.
     if (scope.preSerialization.length > 0) {
-      await runHooks(scope.preSerialization, request, reply);
+      const pending = runHooksSyncFirst(scope.preSerialization, request, reply);
+      if (pending !== null && !(pending instanceof Response)) await pending;
       response = mergeReplyIntoResponse(response, reply, null);
     }
 
@@ -1237,7 +1246,8 @@ export class CelsianApp {
     if (scope.onSend.length > 0) {
       const shown = { ...reply.headers };
       try {
-        await runOnSendHooks(scope.onSend, request, reply);
+        const pending = runOnSendHooksSyncFirst(scope.onSend, request, reply);
+        if (pending !== undefined) await pending;
       } catch (err) {
         this.log.error("onSend hook error", { error: err instanceof Error ? err.message : String(err) });
         return response;
@@ -1278,7 +1288,8 @@ export class CelsianApp {
     if (hooks.length === 0) return merged;
     const shown = { ...reply.headers };
     try {
-      await runOnSendHooks(hooks, request, reply);
+      const pending = runOnSendHooksSyncFirst(hooks, request, reply);
+      if (pending !== undefined) await pending;
     } catch (err) {
       this.log.error("onSend hook error", { error: err instanceof Error ? err.message : String(err) });
       return merged;
