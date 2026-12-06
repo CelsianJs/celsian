@@ -62,19 +62,22 @@ describe("routes command (integration)", () => {
   );
 
   it(
-    "reports a clear error when the entry has no app export",
+    "fails with NO_APP_EXPORT when the entry has no app export",
     async () => {
       process.chdir(join(FIXTURES, "no-app"));
-      await routesCommand();
-      const errors = errorLines.join("\n");
-      expect(errors).toContain("Could not find a CelsianApp export");
+      await expect(routesCommand()).rejects.toMatchObject({
+        code: "NO_APP_EXPORT",
+        message: expect.stringContaining("does not export a CelsianApp"),
+      });
     },
     SPAWN_TIMEOUT,
   );
 
-  it("reports a clear error when the entry file does not exist", async () => {
+  it("fails with ENTRY_NOT_FOUND when the entry file does not exist", async () => {
     process.chdir(FIXTURES);
-    await routesCommand("src/does-not-exist.ts");
-    expect(errorLines.join("\n")).toContain("Entry file not found");
+    await expect(routesCommand("src/does-not-exist.ts")).rejects.toMatchObject({
+      code: "ENTRY_NOT_FOUND",
+      message: "Entry file not found: src/does-not-exist.ts",
+    });
   });
 });

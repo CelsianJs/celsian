@@ -1,0 +1,387 @@
+// @celsian/cli -- argv parsing, per-command help, exit codes and JSON output
+
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import ts from "typescript";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { COMMANDS, runCli } from "../src/cli.js";
+import { parseCommandArgs, UsageError } from "../src/utils/args.js";
+import { shouldUseColor } from "../src/utils/logger.js";
+
+const FIXTURES = join(import.meta.dirname, "fixtures");
+const TMP_DIR = join(import.meta.dirname, ".tmp-cli-dispatch");
+const SPAWN_TIMEOUT = 120_000;
+
+/** Run the CLI in-process with stdout/stderr captured. */
+async function cli(args: string[], cwd?: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  const out: string[] = [];
+  const err: string[] = [];
+  const original = process.cwd();
+  const exitCode = process.exitCode;
+  vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => void out.push(`${a.join(" ")}\n`));
+  vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => void err.push(`${a.join(" ")}\n`));
+  vi.spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => {
+    out.push(String(chunk));
+    return true;
+  });
+  if (cwd) process.chdir(cwd);
+  try {
+    const code = await runCli(args);
+    return { code, stdout: out.join(""), stderr: err.join("") };
+  } finally {
+    process.chdir(original);
+    process.exitCode = exitCode;
+    vi.restoreAllMocks();
+  }
+}
+
+describe("parseCommandArgs", () => {
+  const spec = {
+    name: "demo",
+    summary: "",
+    positionals: [{ name: "entry", description: "" }],
+    flags: [
+      { name: "out", short: "o", value: "file", description: "" },
+      { name: "host", short: "h", value: "host", description: "" },
+      { name: "json", description: "" },
+    ],
+  };
+
+  it("reads long, short, inline and boolean flags plus positionals", () => {
+    const parsed = parseCommandArgs(spec, ["src/app.ts", "--out", "a.json", "-h=0.0.0.0", "--json"]);
+    expect(parsed.positionals).toEqual(["src/app.ts"]);
+    expect(Object.fromEntries(parsed.flags)).toEqual({ out: "a.json", host: "0.0.0.0", json: true });
+    expect(parsed.help).toBe(false);
+  });
+
+  it("rejects an unknown flag instead of ignoring it", () => {
+    expect(() => parseCommandArgs(spec, ["--minfy"])).toThrow(UsageError);
+    expect(() => parseCommandArgs(spec, ["--minfy"])).toThrow('Unknown option "--minfy" for `celsian demo`.');
+  });
+
+  it("rejects a value flag with no value, including one followed by another flag", () => {
+    expect(() => parseCommandArgs(spec, ["--out"])).toThrow("--out needs a value");
+    expect(() => parseCommandArgs(spec, ["--out", "--json"])).toThrow("--out needs a value");
+    expect(() => parseCommandArgs(spec, ["--out="])).toThrow("--out needs a value");
+  });
+
+  it("rejects a value on a boolean flag and an extra positional", () => {
+    expect(() => parseCommandArgs(spec, ["--json=yes"])).toThrow("does not take a value");
+    expect(() => parseCommandArgs(spec, ["a.ts", "b.ts"])).toThrow('Unexpected argument "b.ts"');
+  });
+
+  it("treats --help as help, but -h as a flag when the command declares one", () => {
+    expect(parseCommandArgs(spec, ["--help", "--bogus"]).help).toBe(true);
+    expect(parseCommandArgs(spec, ["-h", "x"]).help).toBe(false);
+    expect(parseCommandArgs({ name: "x", summary: "" }, ["-h"]).help).toBe(true);
+  });
+
+  it("stops option parsing at --", () => {
+    expect(parseCommandArgs(spec, ["--", "--json"]).positionals).toEqual(["--json"]);
+  });
+
+  it("reports a missing required positional", () => {
+    const required = { name: "x", summary: "", positionals: [{ name: "name", required: true, description: "" }] };
+    expect(() => parseCommandArgs(required, [])).toThrow("Missing required argument <name>.");
+  });
+});
+
+describe("shouldUseColor", () => {
+  it("is on for a TTY and off otherwise", () => {
+    expect(shouldUseColor({}, true)).toBe(true);
+    expect(shouldUseColor({}, false)).toBe(false);
+    expect(shouldUseColor({}, undefined)).toBe(false);
+  });
+
+  it("honors NO_COLOR over a TTY and FORCE_COLOR over a pipe", () => {
+    expect(shouldUseColor({ NO_COLOR: "1" }, true)).toBe(false);
+    expect(shouldUseColor({ NO_COLOR: "" }, true)).toBe(true);
+    expect(shouldUseColor({ FORCE_COLOR: "1" }, false)).toBe(true);
+    expect(shouldUseColor({ FORCE_COLOR: "0" }, true)).toBe(false);
+    expect(shouldUseColor({ NO_COLOR: "1", FORCE_COLOR: "1" }, true)).toBe(false);
+  });
+});
+
+describe("runCli: help and dispatch", () => {
+  it("prints the top-level help listing every command, exit 0", async () => {
+    const { code, stdout } = await cli(["--help"]);
+    expect(code).toBe(0);
+    for (const { spec } of COMMANDS) expect(stdout).toContain(`    ${spec.name}`);
+  });
+
+  it.each(COMMANDS.map((c) => c.spec.name))(
+    "`%s --help` prints that command's usage and does nothing else",
+    async (name) => {
+      // Regression: `dev --help` started the dev server, `build --help` ran a
+      // build and `routes --help` reported "Entry file not found: --help".
+      const { code, stdout, stderr } = await cli([name, "--help"], FIXTURES);
+      expect(code).toBe(0);
+      expect(stdout).toContain(`Usage: celsian ${name}`);
+      expect(stdout).toContain("--help");
+      expect(stdout).not.toContain("╔═╗"); // no banner: the command did not start
+      expect(stderr).toBe("");
+    },
+  );
+
+  it("`help <command>` matches `<command> --help`", async () => {
+    expect((await cli(["help", "routes"])).stdout).toBe((await cli(["routes", "--help"])).stdout);
+  });
+
+  it("fails with exit 1 on an unknown command or flag, naming it", async () => {
+    const unknown = await cli(["deplyo"]);
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain("Unknown command: deplyo");
+
+    const flag = await cli(["build", "--minfy"]);
+    expect(flag.code).toBe(1);
+    expect(flag.stderr).toContain('Unknown option "--minfy"');
+    expect(flag.stderr).toContain("celsian build --help");
+  });
+
+  it("rejects a non-numeric or out-of-range --port before starting anything", async () => {
+    for (const port of ["abc", "70000", "-1", "1.5"]) {
+      const { code, stderr } = await cli(["dev", `--port=${port}`], FIXTURES);
+      expect(code, port).toBe(1);
+      expect(stderr, port).toContain("--port must be an integer");
+    }
+  });
+
+  it("rejects an unknown build format before loading esbuild", async () => {
+    const { code, stderr } = await cli(["build", "--format", "umd"]);
+    expect(code).toBe(1);
+    expect(stderr).toContain("--format must be one of esm, cjs, iife");
+  });
+
+  it("prints usage errors as JSON under --json", async () => {
+    const { code, stdout } = await cli(["routes", "--bogus", "--json"]);
+    expect(code).toBe(1);
+    expect(JSON.parse(stdout)).toEqual({
+      ok: false,
+      error: { code: "USAGE", message: expect.stringContaining("--bogus") },
+    });
+  });
+});
+
+describe("runCli: generate", () => {
+  beforeEach(() => {
+    rmSync(TMP_DIR, { recursive: true, force: true });
+    mkdirSync(TMP_DIR, { recursive: true });
+  });
+  afterEach(() => rmSync(TMP_DIR, { recursive: true, force: true }));
+
+  it.each(["route", "rpc"])("turns a kebab-case %s name into a valid identifier", async (type) => {
+    // Regression: `generate route user-profile` wrote `const user-profileRoutes`,
+    // a file that did not parse.
+    const { code } = await cli(["generate", type, "user-profile"], TMP_DIR);
+    expect(code).toBe(0);
+    const source = readFileSync(join(TMP_DIR, "src/routes/user-profile.ts"), "utf8");
+    expect(source).toContain("userProfile");
+    expect(source).not.toMatch(/user-profile(Routes|Rpc|Router)/);
+    const { diagnostics } = ts.transpileModule(source, { reportDiagnostics: true, fileName: "x.ts" });
+    expect(diagnostics ?? []).toEqual([]);
+  });
+
+  it("refuses a name that is not a safe file and identifier, writing nothing", async () => {
+    for (const name of ["../escape", "2fa", "a b", "a.b"]) {
+      const { code, stderr } = await cli(["generate", "route", name], TMP_DIR);
+      expect(code, name).toBe(1);
+      expect(stderr, name).toContain("Invalid name");
+    }
+    expect(existsSync(join(TMP_DIR, "src"))).toBe(false);
+    expect(existsSync(join(import.meta.dirname, "escape.ts"))).toBe(false);
+  });
+
+  it("exits 1 when the file exists (it used to report the error and exit 0)", async () => {
+    expect((await cli(["g", "route", "items"], TMP_DIR)).code).toBe(0);
+    const again = await cli(["g", "route", "items", "--json"], TMP_DIR);
+    expect(again.code).toBe(1);
+    expect(JSON.parse(again.stdout).error.code).toBe("FILE_EXISTS");
+  });
+
+  it("reports the written file under --json", async () => {
+    const { code, stdout } = await cli(["generate", "rpc", "billing", "--json"], TMP_DIR);
+    expect(code).toBe(0);
+    expect(JSON.parse(stdout)).toEqual({ ok: true, type: "rpc", file: "src/routes/billing.ts" });
+  });
+});
+
+describe("runCli: create --json", () => {
+  beforeEach(() => {
+    rmSync(TMP_DIR, { recursive: true, force: true });
+    mkdirSync(TMP_DIR, { recursive: true });
+  });
+  afterEach(() => rmSync(TMP_DIR, { recursive: true, force: true }));
+
+  it("prints the created project as JSON and nothing else", async () => {
+    const { code, stdout } = await cli(["create", "my-api", "--template", "basic", "--json"], TMP_DIR);
+    expect(code).toBe(0);
+    const result = JSON.parse(stdout);
+    expect(result).toMatchObject({ ok: true, dir: "my-api", projectName: "my-api", template: "basic" });
+    expect(result.files).toContain("src/index.ts");
+    expect(existsSync(join(TMP_DIR, "my-api/src/index.ts"))).toBe(true);
+  });
+
+  it("reports a scaffold failure with exit 1", async () => {
+    const { code, stdout } = await cli(["create", "My_API", "--json"], TMP_DIR);
+    expect(code).toBe(1);
+    expect(JSON.parse(stdout).error.code).toBe("SCAFFOLD_FAILED");
+  });
+});
+
+describe("runCli: routes, openapi, validate (integration)", () => {
+  it("routes exits 1 with ENTRY_NOT_FOUND for a missing entry (it used to exit 0)", async () => {
+    const human = await cli(["routes", "src/nope.ts"], FIXTURES);
+    expect(human.code).toBe(1);
+    expect(human.stderr).toContain("Entry file not found: src/nope.ts");
+
+    const json = await cli(["routes", "src/nope.ts", "--json"], FIXTURES);
+    expect(JSON.parse(json.stdout)).toEqual({
+      ok: false,
+      error: { code: "ENTRY_NOT_FOUND", message: "Entry file not found: src/nope.ts" },
+    });
+  });
+
+  it(
+    "routes --json lists each route with the schemas it declares",
+    async () => {
+      const { code, stdout } = await cli(["routes", "--json"], join(FIXTURES, "schema-routes"));
+      expect(code).toBe(0);
+      expect(JSON.parse(stdout)).toEqual({
+        ok: true,
+        entry: "src/index.ts",
+        export: "default",
+        routes: [
+          { method: "POST", url: "/users", kind: "serverless", schemas: ["body"] },
+          { method: "GET", url: "/users/me", kind: "serverless", schemas: [] },
+          { method: "GET", url: "/users/:id", kind: "serverless", schemas: ["params", "querystring"] },
+          { method: "OPTIONS", url: "/*path", kind: "serverless", schemas: [] },
+        ],
+      });
+    },
+    SPAWN_TIMEOUT,
+  );
+
+  it(
+    "openapi returns the document the app serves when it registers openapi()",
+    async () => {
+      const { code, stdout } = await cli(["openapi", "--json"], join(FIXTURES, "openapi-plugin"));
+      expect(code).toBe(0);
+      const result = JSON.parse(stdout);
+      expect(result).toMatchObject({ ok: true, source: "served", url: "/docs/openapi.json" });
+      expect(result.document.info).toEqual({ title: "Fixture API", version: "9.9.9" });
+      expect(Object.keys(result.document.paths)).toEqual(["/ping"]);
+    },
+    SPAWN_TIMEOUT,
+  );
+
+  it(
+    "openapi generates a document from the route table otherwise, with stdout a clean document",
+    async () => {
+      const { code, stdout, stderr } = await cli(["openapi"], join(FIXTURES, "schema-routes"));
+      expect(code).toBe(0);
+      expect(stderr).toContain("Generated from the route table");
+      const document = JSON.parse(stdout);
+      expect(document.openapi).toBe("3.1.0");
+      expect(document.paths["/users"].post.requestBody.content["application/json"].schema.required).toEqual([
+        "name",
+        "email",
+      ]);
+      expect(document.paths["/users/{id}"].get.parameters).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: "id", in: "path", required: true })]),
+      );
+    },
+    SPAWN_TIMEOUT,
+  );
+
+  it(
+    "openapi --out writes the file",
+    async () => {
+      const out = join(TMP_DIR, "openapi.json");
+      rmSync(TMP_DIR, { recursive: true, force: true });
+      try {
+        const { code, stdout } = await cli(["openapi", "--out", out], join(FIXTURES, "openapi-plugin"));
+        expect(code).toBe(0);
+        expect(stdout).toBe("");
+        expect(JSON.parse(readFileSync(out, "utf8")).info.title).toBe("Fixture API");
+      } finally {
+        rmSync(TMP_DIR, { recursive: true, force: true });
+      }
+    },
+    SPAWN_TIMEOUT,
+  );
+
+  it(
+    "validate accepts a valid body and reports each failing field of an invalid one",
+    async () => {
+      const cwd = join(FIXTURES, "schema-routes");
+      const ok = await cli(["validate", "POST", "/users", "--body", '{"name":"Ada","email":"ada@example.com"}'], cwd);
+      expect(ok.code).toBe(0);
+      expect(ok.stdout).toContain("body valid");
+
+      const bad = await cli(["validate", "post", "/users", "--body", '{"name":"","email":"nope"}', "--json"], cwd);
+      expect(bad.code).toBe(1);
+      const result = JSON.parse(bad.stdout);
+      expect(result).toMatchObject({ ok: false, matched: true, valid: false, route: { url: "/users" } });
+      expect(result.checked.body.issues.map((i: { path: string }) => i.path).sort()).toEqual(["email", "name"]);
+    },
+    SPAWN_TIMEOUT,
+  );
+
+  it(
+    "validate picks the route core would (static beats param) and checks params and query",
+    async () => {
+      const cwd = join(FIXTURES, "schema-routes");
+      const me = JSON.parse((await cli(["validate", "GET", "/users/me", "--json"], cwd)).stdout);
+      expect(me).toMatchObject({ matched: true, valid: true, route: { url: "/users/me" }, checked: {} });
+
+      const bad = await cli(["validate", "GET", "/users/abc?expand=nope", "--json"], cwd);
+      expect(bad.code).toBe(1);
+      const result = JSON.parse(bad.stdout);
+      expect(result.route.url).toBe("/users/:id");
+      expect(result.params).toEqual({ id: "abc" });
+      expect(result.checked.params.valid).toBe(false);
+      expect(result.checked.querystring.valid).toBe(false);
+
+      const good = await cli(["validate", "GET", "/users/12", "--query", "expand=posts", "--json"], cwd);
+      expect(good.code).toBe(0);
+      expect(JSON.parse(good.stdout).valid).toBe(true);
+    },
+    SPAWN_TIMEOUT,
+  );
+
+  it(
+    "validate fails with NO_ROUTE, listing the methods the path accepts but not a wildcard catch-all",
+    async () => {
+      const cwd = join(FIXTURES, "schema-routes");
+      const wrongMethod = JSON.parse((await cli(["validate", "DELETE", "/users", "--json"], cwd)).stdout);
+      expect(wrongMethod).toEqual({
+        ok: false,
+        error: { code: "NO_ROUTE", message: "No DELETE route for /users (it accepts POST)" },
+      });
+      const missing = await cli(["validate", "GET", "/nothing"], cwd);
+      expect(missing.code).toBe(1);
+      expect(missing.stderr).toContain("No route matches /nothing");
+    },
+    SPAWN_TIMEOUT,
+  );
+
+  it("validate rejects bad input before loading the app", async () => {
+    expect((await cli(["validate", "FETCH", "/x"])).stderr).toContain('Unknown HTTP method "FETCH"');
+    expect((await cli(["validate", "GET", "x"])).stderr).toContain('must start with "/"');
+    expect((await cli(["validate", "POST", "/x", "--body", "{nope"])).stderr).toContain("--body is not valid JSON");
+  });
+});
+
+describe("README documents the CLI", () => {
+  const readme = readFileSync(join(import.meta.dirname, "..", "README.md"), "utf8");
+
+  it.each(COMMANDS.map((c) => [c.spec.name, c.spec] as const))(
+    "documents `%s` and every flag it accepts",
+    (name, spec) => {
+      expect(readme).toContain(`celsian ${name}`);
+      for (const flag of spec.flags ?? []) {
+        expect(readme, `--${flag.name} of ${name}`).toContain(`--${flag.name}`);
+      }
+    },
+  );
+});

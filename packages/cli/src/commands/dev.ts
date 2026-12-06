@@ -3,6 +3,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, watch } from "node:fs";
 import { resolve } from "node:path";
+import { CliError } from "../utils/cli-error.js";
 import { logger } from "../utils/logger.js";
 
 export interface DevOptions {
@@ -28,17 +29,16 @@ export async function devCommand(options: DevOptions = {}): Promise<void> {
   // An explicitly requested env file that does not exist is a user error, not
   // something to silently ignore.
   if (!hasEnvFile && options.envFile) {
-    logger.error(`Env file not found: ${envFile}`);
-    return;
+    throw new CliError("ENV_FILE_NOT_FOUND", `Env file not found: ${envFile}`);
   }
 
   // Fail with a clear, actionable message before spawning tsx: otherwise a
   // missing entry (wrong directory, or a project using `server.ts`) surfaces as
   // a raw "Cannot find module" stack trace from tsx. Mirrors `celsian routes`.
   if (!existsSync(entryPath)) {
-    logger.error(`Entry file not found: ${entry}`);
-    logger.dim("Usage: celsian dev [--entry <file>] (default: src/index.ts)");
-    return;
+    throw new CliError("ENTRY_NOT_FOUND", `Entry file not found: ${entry}`, [
+      "Usage: celsian dev [--entry <file>] (default: src/index.ts)",
+    ]);
   }
 
   logger.info(`Starting dev server: ${entry}`);

@@ -55,7 +55,7 @@ export interface AppImport {
   exportName: "default" | "app";
 }
 
-/** Fallback used when the app could not be loaded (see `resolveAppImport`). */
+/** Fallback used when no app entry could be found (see `detectApp`). */
 const FALLBACK_APP_IMPORT: AppImport = { specifier: "../src/index.js", exportName: "app" };
 
 /**
@@ -77,27 +77,28 @@ function toSpecifier(entryPath: string, generatedFileDir: string): string {
   return rel.replace(/\.(ts|mts|tsx)$/, ".js");
 }
 
-/**
- * Locate the user's app entry and determine how to import it. Falls back to a
- * conventional `../src/index.js` named-`app` import (with a warning) when the
- * entry cannot be found or loaded, so `celsian deploy` still produces a file
- * the user can fix by hand.
- */
-function resolveAppImport(cwd: string, generatedRelPath: string): AppImport {
-  const generatedFileDir = dirname(resolve(cwd, generatedRelPath));
+/** The user's entry and the export that holds the app, found once per run. */
+interface DetectedApp {
+  entryPath: string | null;
+  exportName: "default" | "app";
+}
 
+/**
+ * Locate the user's app entry and which export holds the app. Falls back to a
+ * named `app` export (with a warning) when the entry cannot be found or
+ * loaded, so `celsian deploy` still produces a file the user can fix by hand.
+ */
+async function detectApp(cwd: string): Promise<DetectedApp> {
   const entryPath = findDefaultEntry(cwd);
   if (!entryPath) {
     logger.warn("Could not find an app entry (looked for src/index.ts, src/app.ts, src/server.ts, index.ts).");
     logger.dim("  The generated handler imports ../src/index.js -- adjust it to your entry point.");
-    return FALLBACK_APP_IMPORT;
+    return { entryPath: null, exportName: "app" };
   }
 
-  const specifier = toSpecifier(entryPath, generatedFileDir);
-
   try {
-    const { exportName } = probeApp(entryPath, cwd);
-    return { specifier, exportName };
+    const { exportName } = await probeApp(entryPath, cwd);
+    return { entryPath, exportName };
   } catch (error) {
     if (!(error instanceof AppProbeError)) throw error;
     if (error.failure.reason === "no-app") {
@@ -107,8 +108,15 @@ function resolveAppImport(cwd: string, generatedRelPath: string): AppImport {
       logger.warn(`Could not load ${relative(cwd, entryPath)} to detect its app export.`);
       logger.dim('  Assuming a named "app" export -- check the generated handler before deploying.');
     }
-    return { specifier, exportName: "app" };
+    return { entryPath, exportName: "app" };
   }
+}
+
+/** How a generated file at `generatedRelPath` imports the detected app. */
+function appImportFor(cwd: string, detected: DetectedApp, generatedRelPath: string): AppImport {
+  if (!detected.entryPath) return FALLBACK_APP_IMPORT;
+  const generatedFileDir = dirname(resolve(cwd, generatedRelPath));
+  return { specifier: toSpecifier(detected.entryPath, generatedFileDir), exportName: detected.exportName };
 }
 
 /**
@@ -433,14 +441,13 @@ export async function deployCommand(targetOrNull: string | null, options?: { dep
   // Only probe the user's app for targets whose entrypoint imports it, and
   // only once per run (loading the entry spawns tsx).
   const needsApp = target === "vercel" || target === "lambda" || target === "cloudflare";
-  let cachedAppImport: AppImport | null = null;
-  const resolveApp = (generatedRelPath: string): AppImport => {
-    if (!cachedAppImport) {
-      logger.info("Locating your app entry...");
-      cachedAppImport = resolveAppImport(cwd, generatedRelPath);
-    }
-    return cachedAppImport;
-  };
+  let detected: DetectedApp | null = null;
+  if (needsApp) {
+    logger.info("Locating your app entry...");
+    detected = await detectApp(cwd);
+  }
+  const resolveApp = (generatedRelPath: string): AppImport =>
+    appImportFor(cwd, detected as DetectedApp, generatedRelPath);
 
   const files = getFilesForTarget(target as DeployTarget, needsApp ? resolveApp : undefined);
 

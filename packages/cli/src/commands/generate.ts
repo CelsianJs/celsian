@@ -2,26 +2,47 @@
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { UsageError } from "../utils/args.js";
+import { CliError } from "../utils/cli-error.js";
 import { logger } from "../utils/logger.js";
 
-export function generateRoute(name: string): void {
-  const filePath = join(process.cwd(), "src", "routes", `${name}.ts`);
-  const dir = dirname(filePath);
+/** Letters, digits, `-` and `_`, starting with a letter: safe as a file name, a URL segment and (camelCased) an identifier. */
+const GENERATOR_NAME = /^[A-Za-z][A-Za-z0-9_-]*$/;
 
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
+/**
+ * The JavaScript identifier for a generator name: `user-profile` becomes
+ * `userProfile`. Throws UsageError for a name that cannot be one, such as
+ * `../x` or `2fa`, which used to be written straight into the file and
+ * produced a module that did not parse.
+ */
+export function generatorIdentifier(name: string): string {
+  if (!GENERATOR_NAME.test(name)) {
+    throw new UsageError(
+      `Invalid name "${name}": use letters, digits, "-" and "_", starting with a letter (e.g. products, user-profile).`,
+    );
   }
+  return name.replace(/[-_]+([A-Za-z0-9])/g, (_m, c: string) => c.toUpperCase()).replace(/[-_]+$/, "");
+}
 
+/** Create `src/routes/<name>.ts`, refusing to overwrite. Returns the path relative to the cwd. */
+function writeGenerated(name: string, content: string): string {
+  const relPath = `src/routes/${name}.ts`;
+  const filePath = join(process.cwd(), relPath);
   if (existsSync(filePath)) {
-    logger.error(`File already exists: ${filePath}`);
-    return;
+    throw new CliError("FILE_EXISTS", `File already exists: ${relPath}`, ["Pick another name or delete the file."]);
   }
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, content);
+  return relPath;
+}
 
-  writeFileSync(
-    filePath,
+export function generateRoute(name: string, options: { quiet?: boolean } = {}): string {
+  const id = generatorIdentifier(name);
+  const relPath = writeGenerated(
+    name,
     `import type { PluginFunction } from '@celsian/core';
 
-const ${name}Routes: PluginFunction = async (app) => {
+const ${id}Routes: PluginFunction = async (app) => {
   app.get('/${name}', (req, reply) => {
     return reply.json({ message: '${name} route' });
   });
@@ -31,38 +52,28 @@ const ${name}Routes: PluginFunction = async (app) => {
   });
 };
 
-export default ${name}Routes;
+export default ${id}Routes;
 `,
   );
 
-  logger.success(`Generated route: src/routes/${name}.ts`);
+  if (!options.quiet) logger.success(`Generated route: ${relPath}`);
+  return relPath;
 }
 
-export function generateRpc(name: string): void {
+export function generateRpc(name: string, options: { quiet?: boolean } = {}): string {
   // RPC procedures live alongside routes in `src/routes/` to match the
   // convention shipped by the create-celsian scaffold (e.g. src/routes/rpc.ts).
-  const filePath = join(process.cwd(), "src", "routes", `${name}.ts`);
-  const dir = dirname(filePath);
-
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
-  }
-
-  if (existsSync(filePath)) {
-    logger.error(`File already exists: ${filePath}`);
-    return;
-  }
-
-  writeFileSync(
-    filePath,
+  const id = generatorIdentifier(name);
+  const relPath = writeGenerated(
+    name,
     `import type { PluginFunction } from '@celsian/core';
 import { procedure, RPCHandler, router } from '@celsian/rpc';
 
-// RPC procedures for the "${name}" namespace. Add \`.input(schema)\` (Zod,
+// RPC procedures for the "${id}" namespace. Add \`.input(schema)\` (Zod,
 // TypeBox, or Valibot) before \`.query\`/\`.mutation\` to validate and type \`input\`.
 // Without a schema, \`input\` is \`unknown\`.
-export const ${name}Router = router({
-  ${name}: {
+export const ${id}Router = router({
+  ${id}: {
     list: procedure.query(async () => {
       return [] as Array<{ id: string }>;
     }),
@@ -82,17 +93,18 @@ export const ${name}Router = router({
 });
 
 // Register on your Celsian app. In src/index.ts:
-//   import ${name}Rpc from './routes/${name}.js';
-//   await app.register(${name}Rpc);
+//   import ${id}Rpc from './routes/${name}.js';
+//   await app.register(${id}Rpc);
 // Procedures are served under \`/_rpc/*\`: GET for queries, POST for mutations
-// (e.g. GET /_rpc/${name}.list).
-const ${name}Rpc: PluginFunction = async (app) => {
-  new RPCHandler(${name}Router).mount(app);
+// (e.g. GET /_rpc/${id}.list).
+const ${id}Rpc: PluginFunction = async (app) => {
+  new RPCHandler(${id}Router).mount(app);
 };
 
-export default ${name}Rpc;
+export default ${id}Rpc;
 `,
   );
 
-  logger.success(`Generated RPC procedure: src/routes/${name}.ts`);
+  if (!options.quiet) logger.success(`Generated RPC procedure: ${relPath}`);
+  return relPath;
 }

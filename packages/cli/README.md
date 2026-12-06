@@ -20,12 +20,21 @@ npx @celsian/cli --help
 |---------|--------------|
 | `celsian dev` | Run your app with tsx, reload on file changes, load `.env` |
 | `celsian create <name>` | Scaffold a new project |
-| `celsian routes` | Print every route your app registered |
+| `celsian routes [entry]` | Print every route your app registered |
+| `celsian openapi [entry]` | Print the app's OpenAPI 3.1 document |
+| `celsian validate <method> <path>` | Check a request against its route's schemas |
 | `celsian build` | Bundle the app for production with esbuild |
 | `celsian generate <route\|rpc> <name>` | Write a starter route or RPC procedure file |
 | `celsian deploy` | Generate platform config and a handler that imports your app |
 
-Global flags: `--version` / `-v`, `--help`.
+Global flags: `--version` / `-v`, `--help`. Every command also takes `--help` (`celsian routes --help`, or `celsian help routes`), which prints its flags and does nothing else.
+
+### Exit codes, errors and JSON
+
+- Exit code `0` on success and `1` on any failure: an unknown command or flag, a missing entry file, an app that fails to load, an existing file `generate` will not overwrite, or a request `validate` rejects.
+- Unknown flags are errors, so a typo such as `--minfy` fails instead of being ignored.
+- `routes`, `openapi`, `validate`, `generate` and `create` take `--json`. stdout then carries exactly one JSON document, and failures print `{ "ok": false, "error": { "code": "ENTRY_NOT_FOUND", "message": "..." } }` there too. Error codes: `USAGE`, `ENTRY_NOT_FOUND`, `NO_APP_EXPORT`, `LOAD_FAILED`, `BAD_OUTPUT`, `NO_ROUTE`, `FILE_EXISTS`, `SCAFFOLD_FAILED`, `ENV_FILE_NOT_FOUND`, `WRITE_FAILED`.
+- Colors are used only when the output is a terminal. `NO_COLOR=1` turns them off and `FORCE_COLOR=1` turns them on.
 
 ---
 
@@ -56,6 +65,7 @@ Scaffolds a project into the named directory using the same generator as [`creat
 |------|---------|-------------|
 | `--template`, `-t <id>` | `full` | `full`, `basic`, `rest-api`, `rpc-api`, or `bun` |
 | `--force` | off | Allow scaffolding into a non-empty directory, overwriting files supplied by the template |
+| `--json` | off | Print `{ ok, dir, projectName, template, files }` instead of progress output |
 
 ```bash
 npx @celsian/cli create my-api --template rest-api
@@ -64,24 +74,62 @@ cd my-api && npm install && npm run dev
 
 ### `celsian routes`
 
-Loads your entry file, finds the exported app (`export default app` or `export const app`), and prints its route table. Takes the entry as a positional argument (default `src/index.ts`).
+Loads your entry file, finds the exported app (`export default app` or `export const app`), and prints its route table. Takes the entry as a positional argument or `--entry`. Without one it uses the first of `src/index.ts`, `src/app.ts`, `src/server.ts` and `index.ts` that exists.
+
+| Flag | Description |
+|------|-------------|
+| `--entry`, `-e <path>` | Entry file (same as the positional) |
+| `--json` | Print `{ ok, entry, export, routes }` |
 
 ```bash
 npx celsian routes
-npx celsian routes src/server.ts
+npx celsian routes src/server.ts --json
 ```
 
 ```
-  METHOD   URL          KIND
-  ───────  ───────────  ──────────
-  GET      /_rpc/*path  serverless
-  POST     /_rpc/*path  serverless
-  OPTIONS  /*path       serverless
+  METHOD   URL          KIND        SCHEMAS
+  ───────  ───────────  ──────────  ───────
+  POST     /users       serverless  body
+  GET      /users/:id   serverless  params
+  OPTIONS  /*path       serverless  -
 
   3 routes registered
 ```
 
+`SCHEMAS` lists which parts of the request (`params`, `querystring`, `body`) and the `response` the route validates. Under `--json` each route is `{ method, url, kind, schemas }`, plus `description` when the route sets `openapi.description`.
+
 Your entry is imported to do this, so guard any top-level `serve()` call behind an entry-point check (the scaffolded templates already do) or the command will boot your server just to read the table.
+
+### `celsian openapi`
+
+Prints the app's OpenAPI 3.1 document. When the app registers the `openapi()` plugin, this is the document it serves at its JSON path, with the title, servers and security schemes you configured. Otherwise the document is generated from the route table with default metadata, and a note saying so goes to stderr. stdout is always just the document, so it can be redirected.
+
+| Flag | Description |
+|------|-------------|
+| `--entry`, `-e <path>` | Entry file (same as the positional) |
+| `--out`, `-o <file>` | Write the document to a file instead of stdout |
+| `--json` | Print `{ ok, entry, source, url?, note?, document }`. `source` is `served` or `generated`. With `--out`, `document` is replaced by `out` |
+
+```bash
+npx celsian openapi > openapi.json
+npx celsian openapi --out docs/openapi.json
+```
+
+### `celsian validate <method> <path>`
+
+Checks a request against the schemas of the route it would reach, without running any hook or handler. It picks the route the router would (static segments beat `:params`, which beat `*wildcards`) and validates `params`, `querystring` and `body` with the app's own schema adapters. Exits 1 when no route matches or validation fails.
+
+| Flag | Description |
+|------|-------------|
+| `--entry`, `-e <path>` | Entry file |
+| `--body`, `-b <json>` | JSON request body, or `@file` to read it from a file |
+| `--query`, `-q <string>` | Query string, e.g. `page=2&limit=10` (or put it in the path) |
+| `--json` | Print `{ ok, matched, route, params, valid, checked }`, where `checked.body.issues` is a list of `{ path, message }` |
+
+```bash
+npx celsian validate POST /users --body '{"name":"Ada","email":"ada@example.com"}'
+npx celsian validate GET '/users/42?expand=posts' --json
+```
 
 ### `celsian build`
 
@@ -117,7 +165,7 @@ Every Celsian package sets `"sideEffects": false`, so esbuild drops side-effect-
 
 ### `celsian generate <type> <name>`
 
-Aliased as `celsian g`. Writes a starter file into `src/routes/` (RPC procedure files live there too, matching the scaffold's `src/routes/rpc.ts`). Existing files are not overwritten.
+Aliased as `celsian g`. Writes a starter file into `src/routes/` (RPC procedure files live there too, matching the scaffold's `src/routes/rpc.ts`). Existing files are not overwritten: the command fails with exit 1 instead. Names may use letters, digits, `-` and `_`, starting with a letter; `user-profile` writes `src/routes/user-profile.ts` exporting `userProfileRoutes`. `--json` prints `{ ok, type, file }`.
 
 ```bash
 npx celsian generate route products   # -> src/routes/products.ts
@@ -182,6 +230,7 @@ cd shop
 npm install
 
 npx celsian routes          # inspect the route table
+npx celsian openapi > openapi.json
 npm test                    # run the scaffolded Vitest suite
 npx celsian dev --port 8080 # dev server on :8080, .env loaded
 
@@ -193,7 +242,7 @@ npx celsian deploy --platform docker
 ## Notes
 
 - Requires Node.js 20 or newer.
-- `dev` and `routes` shell out to `npx tsx`, so `tsx` must be resolvable (the scaffolded templates include it as a devDependency).
+- `dev`, `routes`, `openapi` and `validate` shell out to `npx tsx`, so `tsx` must be resolvable (the scaffolded templates include it as a devDependency).
 - `build` requires `esbuild` as a devDependency in your project.
 
 ## License
