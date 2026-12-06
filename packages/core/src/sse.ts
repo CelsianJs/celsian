@@ -176,7 +176,9 @@ export function createSSEStream(request: Request, options?: SSEStreamOptions): S
     if (mode !== PENDING || cancelled) return undefined;
     mode = NODE;
     target = claimant;
-    for (const frame of pending) claimant.write(frame);
+    // One write, so the frames sent so far go out as one chunk on every Node
+    // version (Node 20 and 22 frame each corked write as its own chunk).
+    if (pending.length > 0) claimant.write(pending.join(""));
     pending = [];
     if (!isOpen) claimant.end();
     return close;
