@@ -319,6 +319,19 @@ function needsUrlParsing(target: string, from: number): boolean {
 }
 
 /**
+ * The origin as the WHATWG URL serializer writes it (default port dropped,
+ * host lowercased, IPv6 compressed), so `origin + path` is the URL a
+ * `new Request()` reports for a path that needs no rewriting.
+ */
+export function normalizedOrigin(origin: string): string {
+  try {
+    return new URL(origin).origin;
+  } catch {
+    return origin;
+  }
+}
+
+/**
  * The URL undici's `new Request()` reports for `url`: an origin-form target
  * appended to the server's normalized origin, which ends at `pathStart`.
  * Throws HttpError 400 where `new Request()` threw.

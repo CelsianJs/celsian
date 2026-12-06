@@ -6,7 +6,13 @@ import type { CelsianApp } from "./app.js";
 import { HttpError } from "./errors.js";
 import { getFastPayload, peekHeaders } from "./fast-response.js";
 import { decodedRangeError, hasDecodedFetchBody, removeEncodedMetadata } from "./fetch-representation.js";
-import { createNodeRequest, finishNodeRequest, type NodeRequest, nodeTargetUrl } from "./node-request.js";
+import {
+  createNodeRequest,
+  finishNodeRequest,
+  type NodeRequest,
+  nodeTargetUrl,
+  normalizedOrigin,
+} from "./node-request.js";
 import { readConfinedFile } from "./reply.js";
 import { setRemoteAddress } from "./request.js";
 import { claimSSEBody } from "./sse.js";
@@ -785,19 +791,6 @@ function warnWSUnsupported(app: CelsianApp, runtime: string): void {
 // ─── Conversion Helpers ───
 
 const requestSignalCleanup = new WeakMap<IncomingMessage, () => void>();
-
-/**
- * The origin as the WHATWG URL serializer writes it (default port dropped,
- * host lowercased, IPv6 compressed), so `origin + path` is the URL a
- * `new Request()` reports for a path that needs no rewriting.
- */
-function normalizedOrigin(origin: string): string {
-  try {
-    return new URL(origin).origin;
-  } catch {
-    return origin;
-  }
-}
 
 /** Preserve the origin-form hot path; validate and parse only absolute-form. */
 function nodeRequestUrl(target: string, baseUrl: string): string | URL {

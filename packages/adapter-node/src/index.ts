@@ -3,7 +3,13 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, resolve } from "node:path";
 import { type CelsianApp, HttpError, readConfinedFile, writeWebResponse } from "@celsian/core";
-import { createNodeRequest, finishNodeRequest, type NodeRequest, nodeTargetUrl } from "@celsian/core/node-request";
+import {
+  createNodeRequest,
+  finishNodeRequest,
+  type NodeRequest,
+  nodeTargetUrl,
+  normalizedOrigin,
+} from "@celsian/core/node-request";
 
 // Keep stream ownership and HTTP conversion identical to the built-in Node server.
 export { nodeToWebRequest, writeWebResponse } from "@celsian/core";
@@ -150,14 +156,6 @@ export function serve(app: CelsianApp, options: NodeAdapterOptions = {}): void {
     origin = normalizedOrigin(baseUrl);
     console.log(`[celsian] Server running at ${baseUrl}`);
   });
-}
-
-function normalizedOrigin(baseUrl: string): string {
-  try {
-    return new URL(baseUrl).origin;
-  } catch {
-    return baseUrl;
-  }
 }
 
 export default serve;
