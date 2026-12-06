@@ -11,11 +11,95 @@ const BLOCKED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 // Symbol holding the source Web Request on the wrapper (excluded from Object.keys/JSON).
 const SRC = Symbol("celsian.srcRequest");
 
+// Symbol holding what `request.signal` reports when it is not simply the source
+// Request's signal: an AbortSignal someone assigned, or a DeferredSignal.
+const SIGNAL = Symbol("celsian.signal");
+
+/**
+ * The request signal when a timeout applies: the transport's signal combined
+ * with the timeout's own abort, built only when something reads it.
+ *
+ * `AbortSignal.any()` costs about 5µs per call on Node 26, a quarter of the
+ * framework's whole in-process cost for a simple route, and almost no handler
+ * reads `request.signal`. So the combined signal is created on first read, and
+ * a timeout that fires first is replayed onto it then.
+ */
+class DeferredSignal {
+  private combined: AbortSignal | null = null;
+  private controller: AbortController | null = null;
+  private timedOut = false;
+  private reason: unknown;
+  /** Whether the transport had already aborted when the timeout fired. */
+  private transportFirst = false;
+
+  constructor(private readonly incoming: AbortSignal) {}
+
+  get(): AbortSignal {
+    if (this.combined !== null) return this.combined;
+    const controller = new AbortController();
+    this.controller = controller;
+    const incoming = this.incoming;
+    // Whichever aborted first decides the reason, exactly as with a signal
+    // combined eagerly at the start of the request.
+    const timeoutFirst = this.timedOut && !this.transportFirst;
+
+    if (typeof AbortSignal.any === "function") {
+      if (this.timedOut) controller.abort(this.reason);
+      this.combined = AbortSignal.any(timeoutFirst ? [controller.signal, incoming] : [incoming, controller.signal]);
+      return this.combined;
+    }
+
+    // Node 20.0 and older edge runtimes predate AbortSignal.any(): one
+    // controller carries both sources. Each source is request-local, so normal
+    // completion is garbage-collectable.
+    if (timeoutFirst) controller.abort(this.reason);
+    else if (incoming.aborted) controller.abort(incoming.reason);
+    else {
+      const abort = () => controller.abort(incoming.reason);
+      incoming.addEventListener("abort", abort, { once: true });
+      controller.signal.addEventListener("abort", () => incoming.removeEventListener("abort", abort), { once: true });
+    }
+    this.combined = controller.signal;
+    return this.combined;
+  }
+
+  abort(reason: unknown): void {
+    if (this.timedOut) return;
+    this.timedOut = true;
+    this.reason = reason;
+    this.transportFirst = this.incoming.aborted;
+    this.controller?.abort(reason);
+  }
+}
+
+/**
+ * Make `request.signal` also abort when the request times out, without paying
+ * for a combined signal unless something reads it. Returns the function that
+ * fires the timeout's abort, or null for a request this module did not build
+ * with {@link buildRequestFast} (the caller then combines eagerly).
+ */
+export function deferTimeoutSignal(request: CelsianRequest): ((reason: unknown) => void) | null {
+  const req = request as unknown as Record<symbol, unknown>;
+  const source = req[SRC] as Request | undefined;
+  if (source === undefined || req[SIGNAL] !== undefined) return null;
+  const deferred = new DeferredSignal(source.signal);
+  req[SIGNAL] = deferred;
+  return (reason) => deferred.abort(reason);
+}
+
 // Shared prototype for fast request wrappers: body-consuming methods and the
 // live body/bodyUsed accessors delegate to the source Request via `this[SRC]`.
 // Using a prototype avoids per-request `.bind()` (×6) and `Object.defineProperty`
 // (×2) -- ~10× cheaper to construct than per-request property definition.
 const REQUEST_PROTO = {
+  get signal(): AbortSignal {
+    const own = (this as Record<symbol, unknown>)[SIGNAL];
+    if (own === undefined) return (this as Record<symbol, Request>)[SRC].signal;
+    return own instanceof DeferredSignal ? own.get() : (own as AbortSignal);
+  },
+  set signal(value: AbortSignal) {
+    (this as Record<symbol, unknown>)[SIGNAL] = value;
+  },
   get body() {
     return (this as Record<symbol, Request>)[SRC].body;
   },
@@ -324,7 +408,8 @@ export function buildRequestFast(
   req.headers = request.headers;
   req.method = request.method;
   req.url = effectiveUrl;
-  req.signal = request.signal;
+  // `signal` is an accessor on REQUEST_PROTO reading the source Request's
+  // signal, so a timeout can swap in a combined one lazily (DeferredSignal).
   req.params = params;
   req.query = query;
   req.parsedBody = undefined;

@@ -17,6 +17,7 @@ import {
   applyForwardedAuthority,
   buildRequest,
   buildRequestFast,
+  deferTimeoutSignal,
   type ForwardedTrustOptions,
   remoteAddressFromServeContext,
   resolveClientIp,
@@ -1075,13 +1076,36 @@ export class CelsianApp {
     if (timeout <= 0) {
       return this.runLifecycle(request, reply, route, scope);
     }
-    // Per-request AbortController: exposed as request.signal so handlers can
-    // observe cancellation, and aborted when the timeout fires (in addition to
-    // rejecting with 504) so in-flight work can stop promptly.
+    // request.signal also aborts when the timeout fires (in addition to the
+    // 504) so in-flight work can stop promptly. The timeout must not replace
+    // transport cancellation, including after a handler returns a streaming
+    // response whose producer retains this signal. For the requests handle()
+    // builds, the combined signal is created only if something reads it.
+    let abortSignal = deferTimeoutSignal(request);
+    if (abortSignal === null) abortSignal = this.combineSignalEagerly(request);
+    const fireAbort = abortSignal;
+    return new Promise<Response>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        fireAbort(new HttpError(504, "Gateway Timeout"));
+        reject(new HttpError(504, "Gateway Timeout"));
+      }, timeout);
+      this.runLifecycle(request, reply, route, scope).then(
+        (response) => {
+          clearTimeout(timer);
+          resolve(response);
+        },
+        (error: unknown) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  /** The pre-deferral behaviour, for a request object handle() did not build. */
+  private combineSignalEagerly(request: CelsianRequest): (reason: unknown) => void {
     const controller = new AbortController();
     const incomingSignal = request.signal;
-    // The timeout must not replace transport cancellation, including after a
-    // handler returns a streaming response whose producer retains this signal.
     if (typeof AbortSignal.any === "function") {
       (request as Record<string, unknown>).signal = AbortSignal.any([incomingSignal, controller.signal]);
     } else {
@@ -1097,16 +1121,7 @@ export class CelsianApp {
       }
       (request as Record<string, unknown>).signal = controller.signal;
     }
-    let timer: ReturnType<typeof setTimeout>;
-    return Promise.race([
-      this.runLifecycle(request, reply, route, scope).finally(() => clearTimeout(timer)),
-      new Promise<Response>((_, reject) => {
-        timer = setTimeout(() => {
-          controller.abort(new HttpError(504, "Gateway Timeout"));
-          reject(new HttpError(504, "Gateway Timeout"));
-        }, timeout);
-      }),
-    ]);
+    return (reason) => controller.abort(reason);
   }
 
   private async runLifecycle(
