@@ -41,7 +41,7 @@ describe("query string coercion for TypeBox schemas", () => {
   it("passes ?page=3 to Type.Number() as the number 3", async () => {
     const res = await app().inject({ url: "/items?page=3&limit=20&archived=false" });
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = (await res.json()) as { query: unknown; parsed: unknown };
     expect(body.query).toEqual({ page: 3, limit: 20, archived: false });
     expect(body.parsed).toEqual(body.query);
   });
@@ -57,7 +57,7 @@ describe("query string coercion for TypeBox schemas", () => {
   it("leaves string properties as strings", async () => {
     const res = await app().inject({ url: "/items?page=1&tag=1&tag=2" });
     expect(res.status).toBe(200);
-    expect((await res.json()).query).toEqual({ page: 1, tag: ["1", "2"] });
+    expect(((await res.json()) as { query: unknown }).query).toEqual({ page: 1, tag: ["1", "2"] });
   });
 
   it("converts a path param declared Type.Integer()", async () => {
