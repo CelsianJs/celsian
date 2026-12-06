@@ -9,7 +9,7 @@ versions and CHANGELOGs. Add one with `pnpm changeset`.
 Two settings are load-bearing and easy to break, so they are explained here
 rather than in the JSON (which cannot carry comments).
 
-### `fixed`: all 20 publishable packages release in lockstep
+### `fixed`: all 21 publishable packages release in lockstep
 
 Every published package has always carried the same version, and the
 cross-package dependency ranges assume it. The `fixed` group is what enforces
@@ -25,7 +25,7 @@ minor.** The chain:
 2. Changesets bumps a peer-dependent to `major` whenever its peer gets anything
    above a patch. With this option off, that happens unconditionally.
 3. The `fixed` group then raises every member to the highest release type in the
-   group, so those two majors drag all 20 packages to `1.0.0`.
+   group, so those two majors drag all 21 packages to `1.0.0`.
 
 Measured on the 0.6.0 changeset set:
 

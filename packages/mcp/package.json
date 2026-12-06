@@ -1,0 +1,51 @@
+{
+  "name": "@celsian/mcp",
+  "version": "0.7.0",
+  "type": "module",
+  "description": "Model Context Protocol server that lets coding agents inspect a CelsianJS project: routes, OpenAPI, schema validation and docs",
+  "bin": {
+    "celsian-mcp": "dist/index.js"
+  },
+  "main": "dist/server.js",
+  "types": "dist/server.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@celsian/cli": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^3.25.0"
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CelsianJs/celsian.git",
+    "directory": "packages/mcp"
+  },
+  "homepage": "https://github.com/CelsianJs/celsian#readme",
+  "bugs": {
+    "url": "https://github.com/CelsianJs/celsian/issues"
+  },
+  "keywords": [
+    "celsian",
+    "mcp",
+    "model-context-protocol",
+    "ai",
+    "agents"
+  ]
+}

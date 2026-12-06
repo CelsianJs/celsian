@@ -376,7 +376,8 @@ curl -X POST http://localhost:3000/login \
 | Package | Description |
 | ------- | ----------- |
 | `create-celsian` | Project scaffolder (`npx create-celsian my-api`) |
-| `@celsian/cli` | Dev server, route listing, code generation |
+| `@celsian/cli` | Dev server, routes, OpenAPI, request validation, build, code generation (`--json` output) |
+| `@celsian/mcp` | MCP server that gives coding agents a project's routes, OpenAPI document, request validation and docs |
 | `celsian` | Meta-package for single-import convenience |
 
 ## Production Features

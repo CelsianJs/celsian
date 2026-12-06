@@ -1,0 +1,150 @@
+// @celsian/mcp -- MCP server exposing a Celsian project to coding agents
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { collectDocs, findDoc, runCelsian, searchDocs } from "./project.js";
+
+export interface CelsianMcpOptions {
+  /** Project directory the tools inspect (default: process.cwd()). */
+  cwd?: string;
+  /** Entry file exporting the app, relative to `cwd`. Default: the CLI's lookup (src/index.ts, ...). */
+  entry?: string;
+  /** Reported in the MCP handshake. */
+  version?: string;
+}
+
+const INSTRUCTIONS = `Inspect the CelsianJS app in this project without starting a server.
+- list_routes: every registered route with the parts it validates (params, querystring, body, response).
+- get_openapi: the OpenAPI 3.1 document, with full request and response schemas.
+- validate_request: check a method, path, query and JSON body against the matched route's schemas. No hook or handler runs.
+- search_docs / read_doc: the READMEs of the Celsian packages this project installs, and its AGENTS.md.
+Each call loads the project's current source, so results reflect unsaved-to-disk edits only after they are written.`;
+
+function json(value: unknown, isError = false): CallToolResult {
+  return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }], ...(isError ? { isError } : {}) };
+}
+
+function text(value: string, isError = false): CallToolResult {
+  return { content: [{ type: "text", text: value }], ...(isError ? { isError } : {}) };
+}
+
+/** Run a CLI command; a failure the CLI reported is returned to the agent as an error result. */
+async function cli(args: string[], cwd: string): Promise<CallToolResult> {
+  try {
+    const { exitCode, json: result } = await runCelsian(args, cwd);
+    // validate exits 1 for a request that fails validation, which is an
+    // answer, not a tool failure. Only `{ ok: false, error }` is an error.
+    return json(result, exitCode !== 0 && "error" in result);
+  } catch (error) {
+    return text((error as Error).message, true);
+  }
+}
+
+const entryParam = z
+  .string()
+  .optional()
+  .describe("Entry file that exports the app, relative to the project (default: src/index.ts, src/app.ts, ...)");
+
+/** Build the server. Connect it to a transport with `server.connect(transport)`. */
+export function createCelsianMcpServer(options: CelsianMcpOptions = {}): McpServer {
+  const cwd = options.cwd ?? process.cwd();
+  const defaultEntry = options.entry;
+  const entryArgs = (entry: string | undefined) => {
+    const chosen = entry ?? defaultEntry;
+    return chosen ? ["--entry", chosen] : [];
+  };
+
+  const server = new McpServer(
+    { name: "celsian", version: options.version ?? "0.0.0" },
+    { instructions: INSTRUCTIONS },
+  );
+
+  server.registerTool(
+    "list_routes",
+    {
+      title: "List routes",
+      description:
+        "List every route the app registers: method, URL pattern (:param, *wildcard), kind, and which of params, querystring, body and response it validates.",
+      inputSchema: { entry: entryParam },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ entry }) => cli(["routes", ...entryArgs(entry)], cwd),
+  );
+
+  server.registerTool(
+    "get_openapi",
+    {
+      title: "Get OpenAPI document",
+      description:
+        "The app's OpenAPI 3.1 document: the one it serves when it registers openapi(), otherwise generated from the route table. Includes JSON Schemas for request bodies, parameters and responses.",
+      inputSchema: { entry: entryParam },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ entry }) => cli(["openapi", ...entryArgs(entry)], cwd),
+  );
+
+  server.registerTool(
+    "validate_request",
+    {
+      title: "Validate a request",
+      description:
+        "Check a request against the schemas of the route it would reach, without running any hook or handler. Returns the matched route, extracted params, and per-part issues with paths. Use it to confirm a payload before writing client code or tests.",
+      inputSchema: {
+        method: z.string().describe("HTTP method, e.g. POST"),
+        path: z.string().describe("Request path starting with /, optionally with ?query"),
+        body: z.unknown().optional().describe("JSON request body"),
+        query: z.string().optional().describe("Query string, e.g. page=2&limit=10"),
+        entry: entryParam,
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ method, path, body, query, entry }) => {
+      const args = ["validate", method, path, ...entryArgs(entry)];
+      if (body !== undefined) args.push("--body", JSON.stringify(body));
+      if (query !== undefined && query !== "") args.push("--query", query);
+      return cli(args, cwd);
+    },
+  );
+
+  server.registerTool(
+    "search_docs",
+    {
+      title: "Search Celsian docs",
+      description:
+        "Search the READMEs of the Celsian packages installed in this project (matching its versions) and the project's AGENTS.md. Returns the best-matching sections.",
+      inputSchema: {
+        query: z.string().min(1).describe("Words to look for, e.g. 'inject payload cookies'"),
+        limit: z.number().int().min(1).max(20).optional().describe("Sections to return (default 5)"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ query, limit }) => {
+      const docs = collectDocs(cwd);
+      const matches = searchDocs(docs, query, limit ?? 5);
+      if (matches.length === 0) {
+        return text(`No section matches "${query}". Available docs: ${docs.map((d) => d.name).join(", ")}.`);
+      }
+      return text(matches.map((m) => `## ${m.doc}: ${m.heading}\n\n${m.text}`).join("\n\n---\n\n"));
+    },
+  );
+
+  server.registerTool(
+    "read_doc",
+    {
+      title: "Read a Celsian doc",
+      description:
+        "Read one doc in full: a package README by name (@celsian/core, or just core) or AGENTS.md. Unknown names list what is available.",
+      inputSchema: { name: z.string().min(1).describe("e.g. @celsian/core, rpc, AGENTS.md") },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ name }) => {
+      const docs = collectDocs(cwd);
+      const doc = findDoc(docs, name);
+      if (!doc) return text(`No doc named "${name}". Available: ${docs.map((d) => d.name).join(", ")}.`, true);
+      return text(`${doc.version ? `<!-- ${doc.name}@${doc.version} -->\n` : ""}${doc.text}`);
+    },
+  );
+
+  return server;
+}

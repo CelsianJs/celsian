@@ -9,7 +9,7 @@ Facts that are easy to get wrong:
 - Schemas go in `schema: { body, querystring, params, response }` on the route. Invalid input is a 400 before the handler runs.
 - Plugins are encapsulated: hooks and decorations added inside `app.register(plugin)` stay inside unless it is registered with `{ encapsulate: false }`.
 - `serve()` starts the background task worker and cron. Without `serve()` (tests, serverless) call `app.startWorker()` yourself.
-- Scaffolded projects (`npm create celsian@latest`) ship an `AGENTS.md`. `npx celsian routes --json`, `npx celsian openapi` and `npx celsian validate <method> <path> --body <json>` inspect an app without starting a server.
+- Scaffolded projects (`npm create celsian@latest`) ship an `AGENTS.md`. `npx celsian routes --json`, `npx celsian openapi` and `npx celsian validate <method> <path> --body <json>` inspect an app without starting a server, and `@celsian/mcp` exposes the same to MCP clients.
 
 ## Docs
 
@@ -30,6 +30,7 @@ Facts that are easy to get wrong:
 - [@celsian/jwt](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/jwt/README.md): JWT plugin and route guard
 - [@celsian/rate-limit](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/rate-limit/README.md): fixed-window rate limiting with memory and Redis stores
 - [@celsian/cli](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/cli/README.md): dev server, routes, openapi, validate, build, generate, deploy; `--json` output
+- [@celsian/mcp](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/mcp/README.md): MCP server (stdio) exposing a project's routes, OpenAPI document, request validation and docs to coding agents
 - [create-celsian](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/create-celsian/README.md): project templates (full, basic, rest-api, rpc-api, bun)
 - [celsian](https://raw.githubusercontent.com/CelsianJs/celsian/main/packages/celsian/README.md): the umbrella package re-exporting core and schema
 
