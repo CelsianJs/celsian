@@ -139,7 +139,7 @@ export interface UploadedFile {
  * ```ts
  * app.register(upload({ maxFileSize: 5 * 1024 * 1024 }));
  * app.post('/upload', (req) => {
- *   const files = (req as any).files as UploadedFile[];
+ *   const files = req.files as UploadedFile[];
  *   return { uploaded: files.length };
  * });
  * ```

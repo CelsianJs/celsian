@@ -2,6 +2,7 @@
 // Instruments every query with timing, surfaces DB vs server time
 
 import { CelsianError } from "../errors.js";
+import type { Logger } from "../logger.js";
 import type { PluginFunction } from "../types.js";
 import type { DatabasePool, TransactionCapablePool, TransactionClient } from "./database.js";
 
@@ -205,7 +206,7 @@ export function dbAnalytics(options?: {
         if (!pool?.metrics) return;
         const { dbTime, queryCount } = pool.metrics;
         if (queryCount > 0) {
-          (reply as any).header("server-timing", `db;dur=${dbTime.toFixed(1)};desc="${queryCount} queries"`);
+          reply.header("server-timing", `db;dur=${dbTime.toFixed(1)};desc="${queryCount} queries"`);
         }
       });
     }
@@ -217,7 +218,8 @@ export function dbAnalytics(options?: {
         if (!pool?.metrics) return;
         for (const q of pool.metrics.queries) {
           if (q.duration >= slowThreshold) {
-            const log = (request as any).log;
+            // The app sets `request.log` when its logger is on (see CelsianApp.handle).
+            const log = request.log as Pick<Logger, "warn"> | undefined;
             log?.warn("slow query", { sql: q.sql, duration: Math.round(q.duration), threshold: slowThreshold });
           }
         }

@@ -39,9 +39,7 @@ export function createRPCClient<TRouter>(options: RPCClientOptions = {}): RPCCli
             const res = await fetchFn(url.toString(), {
               headers: { ...defaultHeaders },
             });
-            const data: any = await res.json();
-            if (data.error) throw new RPCError(data.error);
-            return decode(data.result);
+            return readResult(res);
           };
         }
 
@@ -57,9 +55,7 @@ export function createRPCClient<TRouter>(options: RPCClientOptions = {}): RPCCli
               },
               body: JSON.stringify(encode(input)),
             });
-            const data: any = await res.json();
-            if (data.error) throw new RPCError(data.error);
-            return decode(data.result);
+            return readResult(res);
           };
         }
 
@@ -78,11 +74,7 @@ export function createRPCClient<TRouter>(options: RPCClientOptions = {}): RPCCli
             ...defaultHeaders,
           },
           body: JSON.stringify(encode(input)),
-        }).then(async (res) => {
-          const data: any = await res.json();
-          if (data.error) throw new RPCError(data.error);
-          return decode(data.result);
-        });
+        }).then(readResult);
       },
     });
   }
@@ -90,16 +82,26 @@ export function createRPCClient<TRouter>(options: RPCClientOptions = {}): RPCCli
   return createProxy() as RPCClientProxy<TRouter>;
 }
 
+/** The `error` member of an RPC error response. */
+interface RPCErrorBody {
+  message: string;
+  code: string;
+  issues?: Array<{ message: string; path?: (string | number)[] }>;
+}
+
+/** An RPC response body's decoded `result`; throws RPCError when it carries an `error`. */
+async function readResult(res: Response): Promise<unknown> {
+  const data = (await res.json()) as { result?: unknown; error?: RPCErrorBody };
+  if (data.error) throw new RPCError(data.error);
+  return decode(data.result);
+}
+
 /** Error thrown by the RPC client when the server returns an error response. */
 export class RPCError extends Error {
   code: string;
   issues?: Array<{ message: string; path?: (string | number)[] }>;
 
-  constructor(error: {
-    message: string;
-    code: string;
-    issues?: Array<{ message: string; path?: (string | number)[] }>;
-  }) {
+  constructor(error: RPCErrorBody) {
     super(error.message);
     this.name = "RPCError";
     this.code = error.code;

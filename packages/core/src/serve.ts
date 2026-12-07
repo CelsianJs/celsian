@@ -18,6 +18,41 @@ import { setRemoteAddress } from "./request.js";
 import { claimSSEBody } from "./sse.js";
 import { authorizeWSUpgrade, type WSAllowedOrigins, WSConnectionLimiter } from "./websocket.js";
 
+/** The members of a `ws` WebSocket that serveNode() uses. */
+interface NodeWebSocket {
+  readonly readyState: number;
+  send(data: string | ArrayBuffer): void;
+  close(code?: number, reason?: string): void;
+  terminate(): void;
+  once(event: "close", listener: () => void): void;
+  on(event: "close", listener: (code: number, reason: Buffer) => void): void;
+  on(event: "error", listener: (error: Error) => void): void;
+  on(event: "message", listener: (data: Buffer | ArrayBuffer | Buffer[]) => void): void;
+}
+
+/** The members of a `ws` WebSocketServer that serveNode() uses. */
+interface NodeWebSocketServer {
+  handleUpgrade(req: IncomingMessage, socket: Socket, head: Buffer, done: (ws: NodeWebSocket) => void): void;
+}
+
+type NodeWebSocketServerClass = new (options: Record<string, unknown>) => NodeWebSocketServer;
+
+/** The parts of Bun's and Deno's globals that serve() uses; neither is typed in this package. */
+interface RuntimeGlobals {
+  Bun?: {
+    serve(options: { port: number; hostname: string; fetch: CelsianApp["fetch"] }): { stop(): void };
+  };
+  Deno?: {
+    addSignalListener?(signal: "SIGTERM" | "SIGINT", handler: () => void): void;
+    serve(
+      options: { port: number; hostname: string; signal: AbortSignal; onListen(): void },
+      handler: CelsianApp["fetch"],
+    ): unknown;
+  };
+}
+
+const runtimeGlobals = globalThis as typeof globalThis & RuntimeGlobals;
+
 /** Options for `serve()` -- port, host, static files, graceful shutdown. */
 export interface ServeOptions {
   port?: number;
@@ -114,13 +149,14 @@ export async function serve(app: CelsianApp, options: ServeOptions = {}): Promis
   const host = options.host ?? (process.env.HOST || configHost);
 
   // Bun runtime detection
-  if (typeof (globalThis as any).Bun !== "undefined") {
-    return serveBun(app, port, host, options);
+  const { Bun, Deno } = runtimeGlobals;
+  if (typeof Bun !== "undefined") {
+    return serveBun(app, Bun, port, host, options);
   }
 
   // Deno runtime detection
-  if (typeof (globalThis as any).Deno !== "undefined") {
-    return serveDeno(app, port, host, options);
+  if (typeof Deno !== "undefined") {
+    return serveDeno(app, Deno, port, host, options);
   }
 
   // Default: Node.js
@@ -421,17 +457,19 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
       // bundles of @celsian/core that never serve WebSockets.
       const wsSpecifier = "ws";
       const wsMod = (await import(/* @vite-ignore */ /* webpackIgnore: true */ wsSpecifier)) as {
-        WebSocketServer?: new (options: Record<string, unknown>) => any;
-        default?: { WebSocketServer?: new (options: Record<string, unknown>) => any };
+        WebSocketServer?: NodeWebSocketServerClass;
+        default?: { WebSocketServer?: NodeWebSocketServerClass };
       };
       const { createWSConnection } = await import("./websocket.js");
       const { buildRequest, resolveClientIp, resolveEffectiveUrl } = await import("./request.js");
-      const WSS = wsMod.WebSocketServer ?? (wsMod as any).default?.WebSocketServer;
+      const WSS = wsMod.WebSocketServer ?? wsMod.default?.WebSocketServer;
+      // Reported by the catch below, as `new undefined(...)` was before.
+      if (WSS === undefined) throw new TypeError("ws has no WebSocketServer export");
       // `ws` defaults maxPayload to 100 MB, far too generous for a default.
       const wss = new WSS({ noServer: true, maxPayload: options.maxPayload ?? 1024 * 1024 });
       const limiter = new WSConnectionLimiter(options.maxConnectionsPerIP ?? 64);
 
-      server.on("upgrade", async (req: IncomingMessage, socket: any, head: Buffer) => {
+      server.on("upgrade", async (req: IncomingMessage, socket: Socket, head: Buffer) => {
         if (shuttingDown) {
           socket.destroy();
           return;
@@ -498,7 +536,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
           };
           socket.once("close", releaseSlot);
 
-          wss.handleUpgrade(req, socket, head, (ws: any) => {
+          wss.handleUpgrade(req, socket, head, (ws) => {
             upgraded = true;
             webSockets.add(ws);
             ws.once("close", () => webSockets.delete(ws));
@@ -627,9 +665,15 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
   };
 }
 
-function serveBun(app: CelsianApp, port: number, host: string, options: ServeOptions): ServeResult {
+function serveBun(
+  app: CelsianApp,
+  bun: NonNullable<RuntimeGlobals["Bun"]>,
+  port: number,
+  host: string,
+  options: ServeOptions,
+): ServeResult {
   warnWSUnsupported(app, "Bun");
-  const server = (globalThis as any).Bun.serve({
+  const server = bun.serve({
     port,
     hostname: host,
     fetch: app.fetch,
@@ -667,7 +711,13 @@ function serveBun(app: CelsianApp, port: number, host: string, options: ServeOpt
   };
 }
 
-function serveDeno(app: CelsianApp, port: number, host: string, options: ServeOptions): ServeResult {
+function serveDeno(
+  app: CelsianApp,
+  deno: NonNullable<RuntimeGlobals["Deno"]>,
+  port: number,
+  host: string,
+  options: ServeOptions,
+): ServeResult {
   warnWSUnsupported(app, "Deno");
   const controller = new AbortController();
   let shuttingDown = false;
@@ -687,12 +737,12 @@ function serveDeno(app: CelsianApp, port: number, host: string, options: ServeOp
 
   // Register signal listeners, wrap in try/catch since Deno permissions may not allow signal listening
   try {
-    (globalThis as any).Deno.addSignalListener?.("SIGTERM", () => handleShutdown());
+    deno.addSignalListener?.("SIGTERM", () => handleShutdown());
   } catch {
     // Signal listening not permitted
   }
   try {
-    (globalThis as any).Deno.addSignalListener?.("SIGINT", () => handleShutdown());
+    deno.addSignalListener?.("SIGINT", () => handleShutdown());
   } catch {
     // Signal listening not permitted
   }
@@ -703,7 +753,7 @@ function serveDeno(app: CelsianApp, port: number, host: string, options: ServeOp
     options.signal.addEventListener("abort", () => handleShutdown());
   }
 
-  (globalThis as any).Deno.serve(
+  deno.serve(
     {
       port,
       hostname: host,
