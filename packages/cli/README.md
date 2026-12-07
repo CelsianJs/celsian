@@ -98,7 +98,7 @@ npx celsian routes src/server.ts --json
 
 `SCHEMAS` lists which parts of the request (`params`, `querystring`, `body`) and the `response` the route validates. Under `--json` each route is `{ method, url, kind, schemas }`, plus `description` when the route sets `openapi.description`.
 
-Your entry is imported to do this, so guard any top-level `serve()` call behind an entry-point check (the scaffolded templates already do) or the command will boot your server just to read the table.
+Use `routes`, `openapi` and `validate` only with projects and entry files you trust to run locally. Each imports the entry and runs plugin registration in a child process with your permissions and inherited environment. `openapi` can also run request hooks and the document handler. Guard `serve()` with an entry-point check to keep it from running during import, as the scaffolded templates do.
 
 ### `celsian openapi`
 

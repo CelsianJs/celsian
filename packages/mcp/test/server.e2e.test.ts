@@ -63,7 +63,7 @@ afterAll(async () => {
 });
 
 describe("@celsian/mcp over stdio", () => {
-  it("identifies itself and lists exactly its five read-only tools", async () => {
+  it("identifies itself and distinguishes project execution from docs reads", async () => {
     expect(client.getServerVersion()?.name).toBe("celsian");
     expect(client.getInstructions()).toContain("validate_request");
     const { tools } = await client.listTools();
@@ -74,7 +74,14 @@ describe("@celsian/mcp over stdio", () => {
       "search_docs",
       "validate_request",
     ]);
-    for (const tool of tools) expect(tool.annotations?.readOnlyHint, tool.name).toBe(true);
+    for (const tool of tools) {
+      const readsDocs = tool.name === "read_doc" || tool.name === "search_docs";
+      expect(tool.annotations, tool.name).toMatchObject({ readOnlyHint: readsDocs, openWorldHint: !readsDocs });
+      if (!readsDocs) {
+        expect(tool.annotations).toMatchObject({ destructiveHint: true, idempotentHint: false });
+        expect(tool.description).toContain("trusted projects");
+      }
+    }
     const validate = tools.find((t) => t.name === "validate_request");
     expect(validate?.inputSchema.required).toEqual(["method", "path"]);
   });

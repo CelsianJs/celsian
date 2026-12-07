@@ -39,7 +39,7 @@ const NODE_COMMANDS = `| Command | What it does |
 | \`npx celsian validate POST /users --body '{"name":"Ada"}'\` | Check a request against its route's schemas without running any handler |
 | \`npx celsian generate route <name>\` | Write a starter route plugin to \`src/routes/<name>.ts\` |
 
-Every \`celsian\` command takes \`--help\`. With \`--json\`, stdout is exactly one JSON document, errors included (\`{ "ok": false, "error": { "code", "message" } }\`), and failures exit 1. Prefer these over starting the server and curling it.`;
+Every \`celsian\` command takes \`--help\`. With \`--json\`, stdout is exactly one JSON document, errors included (\`{ "ok": false, "error": { "code", "message" } }\`), and failures exit 1. Run inspection commands only on trusted projects. They execute the entry and plugin registration with your local permissions and environment. OpenAPI inspection can also run the document handler and request hooks.`;
 
 const BUN_COMMANDS = `| Command | What it does |
 |---------|--------------|

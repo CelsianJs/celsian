@@ -48,7 +48,7 @@ pnpm typecheck        # tsc over src AND tests (tsconfig.typecheck.json), plus e
 pnpm bench            # Run benchmarks
 ```
 
-The CLI inspects an app without starting it. Every command takes `--help`, and
+The CLI's inspection commands execute the entry and plugin registration of a trusted app. OpenAPI inspection can also run the document handler and request hooks. Every command takes `--help`, and
 `routes`, `openapi`, `validate`, `generate`, `create`, `build` and `deploy` take `--json` (one JSON
 document on stdout, stable error codes, exit 1 on failure):
 

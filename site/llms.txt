@@ -9,7 +9,7 @@ Facts that are easy to get wrong:
 - Schemas go in `schema: { body, querystring, params, response }` on the route. Invalid input is a 400 before the handler runs.
 - A plugin registered with a `prefix` is encapsulated: its hooks and decorations apply only to routes inside that prefix. A plugin registered without a prefix is app-wide: its hooks apply to every route in the scope it was registered into, including routes added later. Only a prefix scopes a plugin; `{ encapsulate: true }` does not. `{ encapsulate: false }` cannot be combined with `prefix`.
 - `serve()` starts the background task worker and cron. Without `serve()` (tests, serverless) call `app.startWorker()` yourself.
-- Scaffolded projects (`npm create celsian@latest`) ship an `AGENTS.md`. `npx celsian routes --json`, `npx celsian openapi` and `npx celsian validate <method> <path> --body <json>` inspect an app without starting a server, and `@celsian/mcp` exposes the same to MCP clients.
+- Scaffolded projects (`npm create celsian@latest`) ship an `AGENTS.md`. `npx celsian routes --json`, `npx celsian openapi` and `npx celsian validate <method> <path> --body <json>` execute the entry and plugin registration of a trusted app. OpenAPI inspection can also run the document handler and request hooks. `@celsian/mcp` exposes the same operations to MCP clients.
 
 ## Docs
 

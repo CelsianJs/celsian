@@ -1,8 +1,10 @@
 # @celsian/mcp
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server that lets a coding agent inspect a [CelsianJS](https://github.com/CelsianJs/celsian) project without starting it: the route table, the OpenAPI document, schema validation of a request, and the docs for the Celsian versions the project installs.
+A [Model Context Protocol](https://modelcontextprotocol.io) server that lets a coding agent inspect a [CelsianJS](https://github.com/CelsianJs/celsian) project over stdio. It exposes the route table, the OpenAPI document, request schema checks, and documentation for the installed Celsian versions.
 
-It runs over stdio and only reads. Every tool loads the project's current source from disk.
+## Project trust
+
+Use `list_routes`, `get_openapi` and `validate_request` only with projects and entry files you trust to run locally. They import the entry and run plugin registration in a child process with the MCP server's permissions and inherited environment. The entry can start a server, use the network or change files. `get_openapi` can also run the document route's handler and hooks through a synthetic request. Only `search_docs` and `read_doc` are annotated read-only.
 
 ## Install
 
@@ -29,11 +31,11 @@ Any MCP client that launches stdio servers works the same way: the command is `n
 |------|-------|---------|
 | `list_routes` | `entry?` | `{ ok, entry, export, routes }`, each route `{ method, url, kind, schemas }` |
 | `get_openapi` | `entry?` | `{ ok, source, document }`: the document the app serves when it registers `openapi()`, otherwise one generated from the route table |
-| `validate_request` | `method`, `path`, `body?`, `query?`, `entry?` | The matched route, its params, and per-part `{ valid, issues: [{ path, message }] }`. No hook or handler runs |
+| `validate_request` | `method`, `path`, `body?`, `query?`, `entry?` | The matched route, its params, and per-part `{ valid, issues: [{ path, message }] }`. Checks schemas without dispatching a request |
 | `search_docs` | `query`, `limit?` | The best-matching sections of the installed Celsian package READMEs and the project's `AGENTS.md` |
 | `read_doc` | `name` | One README in full (`@celsian/core`, or just `core`) or `AGENTS.md` |
 
-All tools are annotated read-only. A request that fails validation is a normal result with `valid: false`. A missing entry, an app that fails to load, or a path no route matches comes back as an error result carrying the CLI's `{ code, message }`.
+A request that fails validation is a normal result with `valid: false`. A missing entry, an app that fails to load, or a path no route matches comes back as an error result carrying the CLI's `{ code, message }`.
 
 ## How it works
 

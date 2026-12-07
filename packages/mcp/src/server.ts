@@ -14,12 +14,21 @@ export interface CelsianMcpOptions {
   version?: string;
 }
 
-const INSTRUCTIONS = `Inspect the CelsianJS app in this project without starting a server.
+const INSTRUCTIONS = `Inspect a trusted CelsianJS project.
+list_routes, get_openapi and validate_request execute the entry module and plugin registration with the server's environment and permissions. get_openapi can also run request hooks and the document handler. Use these tools only with project code and entry files you trust to run locally.
 - list_routes: every registered route with the parts it validates (params, querystring, body, response).
-- get_openapi: the OpenAPI 3.1 document, with full request and response schemas.
-- validate_request: check a method, path, query and JSON body against the matched route's schemas. No hook or handler runs.
-- search_docs / read_doc: the READMEs of the Celsian packages this project installs, and its AGENTS.md.
-Each call loads the project's current source, so results reflect unsaved-to-disk edits only after they are written.`;
+- get_openapi: the OpenAPI document with request and response schemas.
+- validate_request: check a method, path, query and JSON body against the matched route's schemas without dispatching a request.
+- search_docs / read_doc: read the installed Celsian package READMEs and the project's AGENTS.md from disk.`;
+
+const projectExecution = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true,
+};
+
+const loadsProject = "Use with trusted projects only. Executes the entry module and plugin registration.";
 
 function json(value: unknown, isError = false): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }], ...(isError ? { isError } : {}) };
@@ -64,10 +73,9 @@ export function createCelsianMcpServer(options: CelsianMcpOptions = {}): McpServ
     "list_routes",
     {
       title: "List routes",
-      description:
-        "List every route the app registers: method, URL pattern (:param, *wildcard), kind, and which of params, querystring, body and response it validates.",
+      description: `List registered routes with methods, URL patterns, kinds and schemas. ${loadsProject}`,
       inputSchema: { entry: entryParam },
-      annotations: { readOnlyHint: true, openWorldHint: false },
+      annotations: projectExecution,
     },
     async ({ entry }) => cli(["routes", ...entryArgs(entry)], cwd),
   );
@@ -76,10 +84,9 @@ export function createCelsianMcpServer(options: CelsianMcpOptions = {}): McpServ
     "get_openapi",
     {
       title: "Get OpenAPI document",
-      description:
-        "The app's OpenAPI 3.1 document: the one it serves when it registers openapi(), otherwise generated from the route table. Includes JSON Schemas for request bodies, parameters and responses.",
+      description: `Read the app's OpenAPI document or generate it from the route table. ${loadsProject} May run the document handler and request hooks.`,
       inputSchema: { entry: entryParam },
-      annotations: { readOnlyHint: true, openWorldHint: false },
+      annotations: projectExecution,
     },
     async ({ entry }) => cli(["openapi", ...entryArgs(entry)], cwd),
   );
@@ -88,8 +95,7 @@ export function createCelsianMcpServer(options: CelsianMcpOptions = {}): McpServ
     "validate_request",
     {
       title: "Validate a request",
-      description:
-        "Check a request against the schemas of the route it would reach, without running any hook or handler. Returns the matched route, extracted params, and per-part issues with paths. Use it to confirm a payload before writing client code or tests.",
+      description: `Validate inputs against the matched route's schemas without dispatching a request. Returns the route, raw params, and per-part issues. ${loadsProject}`,
       inputSchema: {
         method: z.string().describe("HTTP method, e.g. POST"),
         path: z.string().describe("Request path starting with /, optionally with ?query"),
@@ -100,7 +106,7 @@ export function createCelsianMcpServer(options: CelsianMcpOptions = {}): McpServ
         query: z.string().optional().describe("Query string, e.g. page=2&limit=10"),
         entry: entryParam,
       },
-      annotations: { readOnlyHint: true, openWorldHint: false },
+      annotations: projectExecution,
     },
     async ({ method, path, body, query, entry }) => {
       const args = ["validate", method, path, ...entryArgs(entry)];
