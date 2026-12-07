@@ -149,7 +149,16 @@ describe("runCli: help and dispatch", () => {
   it("rejects an unknown build format before loading esbuild", async () => {
     const { code, stderr } = await cli(["build", "--format", "umd"]);
     expect(code).toBe(1);
-    expect(stderr).toContain("--format must be one of esm, cjs, iife");
+    expect(stderr).toContain("--format must be one of esm");
+  });
+
+  it("refuses cjs and iife up front, with the reason, instead of failing mid-build", async () => {
+    for (const format of ["cjs", "iife"]) {
+      const { code, stderr } = await cli(["build", "--format", format]);
+      expect(code, format).toBe(1);
+      expect(stderr, format).toContain(`--format ${format} is not supported`);
+      expect(stderr, format).toContain("top-level await");
+    }
   });
 
   it("build --json prints one document with the output files", async () => {

@@ -139,7 +139,7 @@ Bundles with esbuild. Install it first: `npm install -D esbuild`.
 |------|---------|-------------|
 | `--entry`, `-e <path>` | `src/index.ts` | Entry file |
 | `--outdir`, `-o <path>` | `dist/` | Output directory |
-| `--format`, `-f <fmt>` | `esm` | `esm`, `cjs`, or `iife` |
+| `--format`, `-f <fmt>` | `esm` | `esm` only. Celsian packages use top-level await, which a `cjs` or `iife` bundle cannot contain |
 | `--target <target>` | `es2022` | esbuild target |
 | `--platform <p>` | `node` | `node`, `browser`, or `neutral` |
 | `--minify` | off | Minify output |

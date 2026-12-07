@@ -7,6 +7,7 @@ import { logger } from "../utils/logger.js";
 export interface BuildOptions {
   entry: string;
   outdir: string;
+  /** Always `esm`; see `buildFormat` in cli.ts. */
   format: string;
   target: string;
   minify: boolean;
@@ -57,7 +58,7 @@ export async function buildCommand(options: BuildOptions): Promise<void> {
       entryPoints: [entryPath],
       outdir,
       bundle: true,
-      format: options.format as "esm" | "cjs" | "iife",
+      format: "esm",
       target: options.target,
       platform: options.platform as "node" | "browser" | "neutral",
       minify: options.minify,

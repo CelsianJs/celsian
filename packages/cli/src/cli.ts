@@ -50,6 +50,20 @@ function oneOf(flag: string, value: string, allowed: readonly string[]): string 
   return value;
 }
 
+/**
+ * `celsian build` emits ESM only. `@celsian/schema` loads TypeBox with a
+ * top-level await, which esbuild cannot express in a cjs or iife bundle, so
+ * those formats failed on every Celsian app after a full build attempt.
+ */
+function buildFormat(value: string | undefined): string {
+  if (value === "cjs" || value === "iife") {
+    throw new UsageError(
+      `--format ${value} is not supported: Celsian packages are ESM and use top-level await, which a ${value} bundle cannot contain. Build with the default esm.`,
+    );
+  }
+  return oneOf("format", value ?? "esm", ["esm"]);
+}
+
 export const COMMANDS: Command[] = [
   {
     spec: {
@@ -205,7 +219,7 @@ export const COMMANDS: Command[] = [
       flags: [
         { name: "entry", short: "e", value: "path", description: "Entry file (default: src/index.ts)" },
         { name: "outdir", short: "o", value: "path", description: "Output directory (default: dist/)" },
-        { name: "format", short: "f", value: "fmt", description: "esm (default), cjs or iife" },
+        { name: "format", short: "f", value: "fmt", description: "esm (the only format Celsian apps can bundle to)" },
         { name: "target", value: "target", description: "esbuild target (default: es2022)" },
         { name: "platform", value: "platform", description: "node (default), browser or neutral" },
         { name: "minify", description: "Minify output" },
@@ -220,7 +234,7 @@ export const COMMANDS: Command[] = [
       await buildCommand({
         entry: stringFlag(args, "entry") ?? "src/index.ts",
         outdir: stringFlag(args, "outdir") ?? "dist/",
-        format: oneOf("format", stringFlag(args, "format") ?? "esm", ["esm", "cjs", "iife"]),
+        format: buildFormat(stringFlag(args, "format")),
         target: stringFlag(args, "target") ?? "es2022",
         minify: booleanFlag(args, "minify"),
         platform: oneOf("platform", stringFlag(args, "platform") ?? "node", ["node", "browser", "neutral"]),
