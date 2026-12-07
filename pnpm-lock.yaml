@@ -315,7 +315,7 @@ importers:
         version: link:../core
 
   packages/adapter-cloudflare:
-    dependencies:
+    devDependencies:
       '@celsian/core':
         specifier: workspace:*
         version: link:../core
@@ -327,37 +327,37 @@ importers:
         version: link:../core
 
   packages/adapter-fly:
-    dependencies:
+    devDependencies:
       '@celsian/core':
         specifier: workspace:*
         version: link:../core
 
   packages/adapter-lambda:
-    dependencies:
+    devDependencies:
       '@celsian/core':
         specifier: workspace:*
         version: link:../core
 
   packages/adapter-node:
-    dependencies:
+    devDependencies:
       '@celsian/core':
         specifier: workspace:*
         version: link:../core
 
   packages/adapter-railway:
-    dependencies:
+    devDependencies:
       '@celsian/core':
         specifier: workspace:*
         version: link:../core
 
   packages/adapter-vercel:
-    dependencies:
+    devDependencies:
       '@celsian/core':
         specifier: workspace:*
         version: link:../core
 
   packages/cache:
-    dependencies:
+    devDependencies:
       '@celsian/core':
         specifier: workspace:*
         version: link:../core
@@ -403,7 +403,7 @@ importers:
         version: link:../celsian
 
   packages/compress:
-    dependencies:
+    devDependencies:
       '@celsian/core':
         specifier: workspace:*
         version: link:../core
@@ -447,12 +447,13 @@ importers:
 
   packages/jwt:
     dependencies:
-      '@celsian/core':
-        specifier: workspace:*
-        version: link:../core
       jose:
         specifier: ^6.2.10
         version: 6.2.18
+    devDependencies:
+      '@celsian/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/mcp:
     dependencies:
@@ -468,15 +469,16 @@ importers:
 
   packages/queue-redis:
     dependencies:
-      '@celsian/core':
-        specifier: workspace:*
-        version: link:../core
       ioredis:
         specifier: ^5.11.1
         version: 5.11.1
+    devDependencies:
+      '@celsian/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/rate-limit:
-    dependencies:
+    devDependencies:
       '@celsian/core':
         specifier: workspace:*
         version: link:../core
@@ -514,12 +516,13 @@ importers:
 
   packages/ws-redis:
     dependencies:
-      '@celsian/core':
-        specifier: workspace:*
-        version: link:../core
       ioredis:
         specifier: ^5.11.1
         version: 5.11.1
+    devDependencies:
+      '@celsian/core':
+        specifier: workspace:*
+        version: link:../core
 
 packages:
 

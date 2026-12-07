@@ -17,9 +17,6 @@
   "scripts": {
     "build": "tsc -b"
   },
-  "dependencies": {
-    "@celsian/core": "workspace:*"
-  },
   "license": "MIT",
   "publishConfig": {
     "access": "public"
@@ -44,5 +41,11 @@
     "gzip",
     "middleware"
   ],
-  "sideEffects": false
+  "sideEffects": false,
+  "peerDependencies": {
+    "@celsian/core": "workspace:^"
+  },
+  "devDependencies": {
+    "@celsian/core": "workspace:*"
+  }
 }

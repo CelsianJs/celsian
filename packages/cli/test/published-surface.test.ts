@@ -11,7 +11,7 @@
 // package.json `exports` map exactly as a consumer's would. It therefore
 // requires a build first (CI runs `pnpm build` before `pnpm test`).
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -108,5 +108,20 @@ describe("published package surface", () => {
     const res = await app.inject({ method: "GET", url: "/health" });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ status: "ok" });
+  });
+});
+
+describe("plugins and adapters share the app's @celsian/core", () => {
+  // A plugin that depends on its own copy of core gets a second copy on
+  // version skew, and `instanceof HttpError` in the app's error handler then
+  // fails for errors the plugin throws. A peer dependency resolves to the
+  // app's copy. The umbrella package and the CLI ship core themselves.
+  const OWN_CORE = new Set(["core", "celsian", "cli", "create-celsian", "mcp", "schema", "edge-router"]);
+  const packages = readdirSync(join(repoRoot, "packages")).filter((name) => !OWN_CORE.has(name));
+
+  it.each(packages)("packages/%s declares @celsian/core as a peer, not a dependency", (name) => {
+    const manifest = JSON.parse(readFileSync(join(repoRoot, "packages", name, "package.json"), "utf8"));
+    expect(manifest.dependencies?.["@celsian/core"]).toBeUndefined();
+    expect(manifest.peerDependencies?.["@celsian/core"]).toMatch(/^workspace:/);
   });
 });

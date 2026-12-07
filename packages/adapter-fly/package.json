@@ -20,9 +20,6 @@
     "build": "tsc -b",
     "prepublishOnly": "tsc -b"
   },
-  "dependencies": {
-    "@celsian/core": "workspace:*"
-  },
   "publishConfig": {
     "access": "public"
   },
@@ -44,5 +41,11 @@
     "adapter",
     "deployment"
   ],
-  "sideEffects": false
+  "sideEffects": false,
+  "peerDependencies": {
+    "@celsian/core": "workspace:^"
+  },
+  "devDependencies": {
+    "@celsian/core": "workspace:*"
+  }
 }
