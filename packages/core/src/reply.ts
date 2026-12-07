@@ -1,6 +1,7 @@
 // @celsian/core, CelsianReply implementation
 
 import { type CookieOptions, serializeCookie } from "./cookie.js";
+import { exposesErrorDetails } from "./env.js";
 import { CelsianError, HttpError } from "./errors.js";
 import { fastResponse } from "./fast-response.js";
 import type { CelsianReply } from "./types.js";
@@ -417,7 +418,7 @@ function errorResponse(
   sanitizeInProd = false,
 ): Response {
   const safeMessage =
-    sanitizeInProd && process.env.NODE_ENV === "production"
+    sanitizeInProd && !exposesErrorDetails()
       ? status === 500
         ? "Internal Server Error"
         : "Service Unavailable"

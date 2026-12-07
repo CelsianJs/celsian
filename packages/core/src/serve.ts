@@ -3,6 +3,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import type { CelsianApp } from "./app.js";
+import { isProduction } from "./env.js";
 import { HttpError } from "./errors.js";
 import { getFastPayload, peekHeaders } from "./fast-response.js";
 import { decodedRangeError, hasDecodedFetchBody, removeEncodedMetadata } from "./fetch-representation.js";
@@ -124,7 +125,7 @@ export async function serve(app: CelsianApp, options: ServeOptions = {}): Promis
   // Same default policy as loadConfig's defaultHost(): HOST env, then 0.0.0.0 in
   // production / the 127.0.0.1 loopback ADDRESS in dev. See defaultHost() for why
   // it is not the name "localhost".
-  let configHost = process.env.HOST || (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1");
+  let configHost = process.env.HOST || (isProduction() ? "0.0.0.0" : "127.0.0.1");
   try {
     const { loadConfig } = await import("./config.js");
     const config = await loadConfig();
@@ -650,7 +651,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
   // Loopback binds are unreachable from outside a container, almost always a
   // misconfiguration in production (Docker/Fly/Railway health checks fail).
   const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
-  if (process.env.NODE_ENV === "production" && (LOOPBACK.has(boundAddress) || LOOPBACK.has(host))) {
+  if (isProduction() && (LOOPBACK.has(boundAddress) || LOOPBACK.has(host))) {
     const note =
       `[celsian] note: production server is bound to loopback (${boundAddress}), ` +
       "it will be unreachable from outside this machine/container. Set HOST=0.0.0.0 (or serve({ host: '0.0.0.0' })) to accept external traffic.";

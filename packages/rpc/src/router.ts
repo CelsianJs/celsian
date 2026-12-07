@@ -113,11 +113,24 @@ function isJsonEssence(essence: string): boolean {
   return essence === "application/json" || essence.endsWith("+json");
 }
 
-function isProductionEnv(): boolean {
-  return (
-    typeof process !== "undefined" &&
-    (process.env.NODE_ENV === "production" || process.env.CELSIAN_ENV === "production")
-  );
+// The same rule as @celsian/core's env.ts (isProduction and
+// exposesErrorDetails), which this package does not depend on.
+// test/env-parity.test.ts fails if the two drift.
+function envValue(name: "NODE_ENV" | "CELSIAN_ENV"): string | undefined {
+  return typeof process !== "undefined" ? process.env?.[name] : undefined;
+}
+
+/** True when `NODE_ENV` or `CELSIAN_ENV` is `"production"`. */
+export function isProductionEnv(): boolean {
+  return envValue("NODE_ENV") === "production" || envValue("CELSIAN_ENV") === "production";
+}
+
+/** True only in an explicit development or test environment: then 5xx messages are sent as they are. */
+export function exposesErrorDetails(): boolean {
+  if (isProductionEnv()) return false;
+  const nodeEnv = envValue("NODE_ENV");
+  const celsianEnv = envValue("CELSIAN_ENV");
+  return nodeEnv === "development" || nodeEnv === "test" || celsianEnv === "development" || celsianEnv === "test";
 }
 
 /** Brand `@celsian/core` puts on `HttpError` and `ValidationError` (0.6.8+). */
@@ -459,7 +472,7 @@ export class RPCHandler {
     // messages/codes can disclose stack details, file paths, connection
     // strings or query fragments. Mirrors @celsian/core's error-handler
     // sanitization. Intentional HttpErrors below 500 pass through unchanged.
-    if (isProductionEnv() && status >= 500) {
+    if (!exposesErrorDetails() && status >= 500) {
       return this.errorResponse(status, "INTERNAL_ERROR", "Internal error");
     }
 

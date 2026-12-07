@@ -13,6 +13,7 @@ export {
 } from "./cookie.js";
 export type { CronJob, ServerlessCronRuntime } from "./cron.js";
 export { CronScheduler, detectServerlessCronRuntime, parseCronExpression, shouldRun } from "./cron.js";
+export { exposesErrorDetails, isProduction } from "./env.js";
 export {
   assertDecorationUnique,
   assertPlugin,

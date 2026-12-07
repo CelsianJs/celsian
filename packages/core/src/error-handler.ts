@@ -1,5 +1,6 @@
 // @celsian/core -- Default error handling and response building
 
+import { exposesErrorDetails } from "./env.js";
 import { HttpError, ValidationError } from "./errors.js";
 import type { Logger } from "./logger.js";
 import type { CelsianReply, CelsianRequest, OnErrorHandler } from "./types.js";
@@ -112,17 +113,15 @@ export async function handleError(
   // leaking the raw message. Unknown errors are 500s, always sanitized in prod.
   const status = 500;
   reportServerError(logger, error, request, status);
-  const isProduction =
-    typeof process !== "undefined" &&
-    (process.env.NODE_ENV === "production" || process.env.CELSIAN_ENV === "production");
+  const details = exposesErrorDetails();
 
   const body: Record<string, unknown> = {
-    error: isProduction ? "Internal Server Error" : error.message || "Internal Server Error",
+    error: details ? error.message || "Internal Server Error" : "Internal Server Error",
     statusCode: status,
     code: (error as { code?: string }).code ?? "INTERNAL_SERVER_ERROR",
   };
 
-  if (!isProduction && error.stack) {
+  if (details && error.stack) {
     body.stack = error.stack;
   }
 
