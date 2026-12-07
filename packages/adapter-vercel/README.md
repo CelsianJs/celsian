@@ -35,7 +35,9 @@ export default createVercelEdgeHandler(app);
 
 For scheduled work, `createVercelCronHandler(app, process.env.CRON_SECRET)`
 validates Vercel Cron requests (timing-safe) and runs the matching `app.cron()`
-jobs. `app.task()` workers need a durable queue (`@celsian/queue-redis`). See the
+jobs. With no `schedule` option or `?schedule=` parameter it runs every job. A
+schedule that no job has runs nothing and logs a warning, unless you pass
+`{ runAllOnUnmatched: true }`. `app.task()` workers need a durable queue (`@celsian/queue-redis`). See the
 root deployment docs.
 
 ## License

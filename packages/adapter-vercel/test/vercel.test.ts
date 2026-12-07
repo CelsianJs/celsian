@@ -266,6 +266,24 @@ describe("@celsian/adapter-vercel (Cron Handler)", () => {
     expect(calls).toEqual(["hourly"]);
   });
 
+  it("runs nothing when the schedule matches no job, unless every job is asked for", async () => {
+    const app = createApp();
+    const calls: string[] = [];
+    app.cron("nightly", "0 3 * * *", async () => {
+      calls.push("nightly");
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const strict = createVercelCronHandler(app, "s", { schedule: "*/5 * * * *" });
+    expect(await (await strict(makeCronRequest("/api/cron", "s"))).json()).toEqual({ ran: [], failed: [] });
+    expect(calls).toEqual([]);
+    expect(String(warn.mock.calls[0]?.[0])).toContain("matches no app.cron() job");
+
+    const all = createVercelCronHandler(app, "s", { schedule: "*/5 * * * *", runAllOnUnmatched: true });
+    expect(await (await all(makeCronRequest("/api/cron", "s"))).json()).toEqual({ ran: ["nightly"], failed: [] });
+    warn.mockRestore();
+  });
+
   it("reports a failing job as a 500 so Vercel marks the invocation failed", async () => {
     const app = createApp();
     app.cron("ok-job", "0 3 * * *", async () => {});

@@ -2,7 +2,7 @@
 
 import type { CelsianApp } from "@celsian/core";
 import { CelsianError, setRemoteAddress } from "@celsian/core";
-import { runCronJobs, selectCronJobs } from "@celsian/core/internal/platform";
+import { runCronJobs, selectCronJobs, unmatchedTriggerWarning } from "@celsian/core/internal/platform";
 
 /**
  * Cloudflare Workers environment bindings (KV, D1, R2, etc.)
@@ -40,6 +40,17 @@ export interface CloudflareWorkerExport {
   scheduled: (controller: ScheduledController, env: CloudflareEnv, ctx: ExecutionContext) => Promise<void>;
 }
 
+/** Options for {@link createCloudflareHandler}. */
+export interface CloudflareHandlerOptions {
+  /**
+   * Run every `app.cron()` job when a Cron Trigger fires with a schedule no job
+   * has. Off by default: a `*\/5 * * * *` trigger would otherwise run a daily
+   * job every five minutes. Turn it on only when one trigger deliberately
+   * drives jobs registered with other schedules.
+   */
+  runAllCronJobsOnUnmatchedTrigger?: boolean;
+}
+
 /**
  * Create a Cloudflare Workers handler.
  * Cloudflare Workers already uses Web Standard APIs (Request/Response),
@@ -47,8 +58,9 @@ export interface CloudflareWorkerExport {
  *
  * The returned object includes a `scheduled` handler that bridges
  * Cloudflare Cron Triggers to `app.cron()` jobs: jobs whose schedule matches
- * the firing trigger's cron expression run; if no job matches (e.g. a single
- * trigger drives all jobs), every registered job runs.
+ * the firing trigger's cron expression run. When none matches, nothing runs
+ * and a warning names the registered schedules (see
+ * {@link CloudflareHandlerOptions.runAllCronJobsOnUnmatchedTrigger}).
  *
  * @example
  * ```ts
@@ -57,7 +69,10 @@ export interface CloudflareWorkerExport {
  * // wrangler.toml: [triggers] crons = ["0 3 * * *"]
  * ```
  */
-export function createCloudflareHandler(app: CelsianApp): CloudflareWorkerExport {
+export function createCloudflareHandler(
+  app: CelsianApp,
+  options: CloudflareHandlerOptions = {},
+): CloudflareWorkerExport {
   return {
     async fetch(request: Request, env: CloudflareEnv, ctx: ExecutionContext): Promise<Response> {
       try {
@@ -90,7 +105,11 @@ export function createCloudflareHandler(app: CelsianApp): CloudflareWorkerExport
       }
 
       const trigger = controller?.cron || undefined;
-      const toRun = selectCronJobs(jobs, trigger, true);
+      const toRun = selectCronJobs(jobs, trigger, options.runAllCronJobsOnUnmatchedTrigger);
+      if (toRun.length === 0) {
+        console.warn(unmatchedTriggerWarning(trigger ?? "", jobs));
+        return;
+      }
 
       const { failed: failures } = await runCronJobs(toRun);
 

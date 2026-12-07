@@ -3,7 +3,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CelsianApp } from "@celsian/core";
 import { nodeToWebRequest, writeWebResponse } from "@celsian/core";
-import { runCronJobs, selectCronJobs, timingSafeEqualDigest } from "@celsian/core/internal/platform";
+import {
+  runCronJobs,
+  selectCronJobs,
+  timingSafeEqualDigest,
+  unmatchedTriggerWarning,
+} from "@celsian/core/internal/platform";
 
 /**
  * Create a Vercel Serverless Function handler (Node.js runtime).
@@ -61,8 +66,13 @@ export interface VercelCronOptions {
    *
    * A `?schedule=` query parameter on the request takes precedence, which is
    * how one deployed handler can serve several `vercel.json` entries.
+   *
+   * When a schedule is known and no job has it, nothing runs and the response
+   * says so (`ran: []`), unless `runAllOnUnmatched` is set.
    */
   schedule?: string;
+  /** Run every job when the schedule matches none. Off by default. */
+  runAllOnUnmatched?: boolean;
 }
 
 /**
@@ -77,9 +87,9 @@ export interface VercelCronOptions {
  * on Vercel.
  *
  * Job selection mirrors the Cloudflare `scheduled` handler: run the jobs whose
- * schedule matches this invocation, and if nothing matches (or no schedule is
- * known), run every registered job, since a single endpoint commonly drives all
- * of them.
+ * schedule matches this invocation. With no schedule known, run every job, since
+ * a single endpoint commonly drives all of them. With a schedule no job has, run
+ * nothing and warn.
  *
  * Failures return 500 with the failing job names so Vercel marks the invocation
  * as failed and retries per project settings. A silent 200 on a failed job is
@@ -149,7 +159,11 @@ export function createVercelCronHandler(app: CelsianApp, cronSecret?: string, op
       // Unparseable URL, fall back to the configured schedule (or all jobs).
     }
 
-    const toRun = selectCronJobs(jobs, schedule, true);
+    const toRun = selectCronJobs(jobs, schedule, options.runAllOnUnmatched);
+    if (toRun.length === 0) {
+      console.warn(unmatchedTriggerWarning(schedule ?? "", jobs));
+      return jsonResponse({ ran: [], failed: [] }, 200);
+    }
 
     const { ran, failed } = await runCronJobs(toRun);
 
