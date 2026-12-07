@@ -330,7 +330,7 @@ app.register(jwt({ secret: "supersecret" }));
 
 const guard = createJWTGuard();
 
-app.get("/protected", { preHandler: [guard] }, async (req) => {
+app.get("/protected", { onRequest: [guard] }, async (req) => {
   return { user: req.user }; // typed via declaration merging
 });
 ```

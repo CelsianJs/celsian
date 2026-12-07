@@ -152,7 +152,7 @@ const requireAuth = createJWTGuard();
 app.route({
   method: 'GET',
   url: '/me',
-  preHandler: [requireAuth],
+  onRequest: [requireAuth],
   handler(req, reply) {
     return reply.json({ user: req.user });
   },

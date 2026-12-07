@@ -179,7 +179,8 @@ async function userPlugin(app) {
   // Default value -- will be on every request
   app.decorateRequest('user', null);
 
-  app.addHook('preHandler', async (req) => {
+  // onRequest: identify the caller before the body is parsed and validated.
+  app.addHook('onRequest', async (req) => {
     const token = req.headers.get('authorization');
     if (token) {
       (req as any).user = await verifyToken(token);

@@ -30,7 +30,7 @@ packages/
 - **No external runtime deps**: `@celsian/core` depends only on `@celsian/schema` (internal workspace package). No npm third-party runtime dependencies. Keep it that way.
 - **ESM only**: All packages use `"type": "module"`. Use `.js` extensions in imports.
 - **Plugin encapsulation**: Plugins register in an `EncapsulationContext`. Decorations and hooks are scoped.
-- **Hook lifecycle**: `onRequest` -> `preHandler` -> handler -> `onSend` -> `onResponse`. Errors go to `onError`.
+- **Hook lifecycle**: `onRequest` -> body parsing -> schema validation -> `preHandler` -> handler -> `onSend` -> `onResponse`. Errors go to `onError`. Authentication guards go in `onRequest`, so an anonymous request gets 401 before validation can answer 400.
 - **StandardSchema**: Schema validation uses a unified interface. Zod, TypeBox, and Valibot are adapted via `@celsian/schema`.
 - **Structured errors**: Use `CelsianError`, `HttpError`, `ValidationError` -- never bare `throw new Error()` in library code.
 - **Structured logging**: JSON logger (pino-style) with child loggers and request IDs.

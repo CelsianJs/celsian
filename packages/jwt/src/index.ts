@@ -468,12 +468,12 @@ export interface JWTPlugin extends PluginFunction {
  * // Single realm
  * await app.register(jwt({ secret: process.env.JWT_SECRET! }));
  * const token = await app.jwt.sign({ sub: userId });
- * app.addHook('preHandler', createJWTGuard());
+ * app.addHook('onRequest', createJWTGuard());
  *
  * // Multiple realms on one app: one prefix each, and a guard bound to its realm
  * const tenantA = jwt({ secret: process.env.TENANT_A_SECRET!, issuer: 'tenant-a' });
  * await app.register(tenantA, { prefix: '/tenant-a' });
- * app.addHook('preHandler', tenantA.guard());
+ * app.addHook('onRequest', tenantA.guard());
  * const token = await tenantA.sign({ sub: userId });  // NOT app.jwt.sign()
  * ```
  */
@@ -552,7 +552,10 @@ function createGuardForConfig(resolve: (request: CelsianRequest) => ResolvedJWTC
 }
 
 /**
- * Create a preHandler hook that verifies Bearer tokens and populates `request.user`.
+ * Create a hook that verifies Bearer tokens and populates `request.user`. Register it as
+ * `onRequest`, so an unauthenticated request gets 401 before its body is read or
+ * validated (a `preHandler` guard runs after validation, so an anonymous request
+ * with a bad body would get a 400 listing the schema instead).
  *
  * When called without arguments, the realm is resolved from the request at
  * request time: the realm whose scope covers the matched route. It THROWS
@@ -569,10 +572,10 @@ function createGuardForConfig(resolve: (request: CelsianRequest) => ResolvedJWTC
  * ```ts
  * // Option 1: No args, single-realm apps
  * await app.register(jwt({ secret: process.env.JWT_SECRET! }));
- * app.addHook('preHandler', createJWTGuard());
+ * app.addHook('onRequest', createJWTGuard());
  *
  * // Option 2: Explicit config, required when several realms share one app
- * app.addHook('preHandler', createJWTGuard({ secret: process.env.JWT_SECRET!, issuer: 'api' }));
+ * app.addHook('onRequest', createJWTGuard({ secret: process.env.JWT_SECRET!, issuer: 'api' }));
  * ```
  */
 export function createJWTGuard(options?: JWTOptions): HookHandler {

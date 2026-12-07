@@ -210,7 +210,7 @@ app.route({
   url: '/items',
   kind: 'serverless',
   schema: { body: mySchema },
-  preHandler: [authHook],
+  onRequest: [authHook],   // auth runs before the body is parsed and validated
   handler(req, reply) { return reply.status(201).json(req.parsedBody); },
 });
 ```

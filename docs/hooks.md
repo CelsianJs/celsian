@@ -18,7 +18,7 @@ Incoming Request
       |
   [Schema Validation]
       |
-  preHandler ------> Business logic guards, data loading
+  preHandler ------> Checks that need the validated input, data loading
       |
   [Route Handler]
       |
@@ -32,6 +32,27 @@ Incoming Request
       |
   onError ---------- Catches any error thrown during the lifecycle
 ```
+
+## Authentication
+
+Authenticate in `onRequest`, app-wide or per route. It runs before the body is parsed and validated, so an unauthenticated request is refused with 401 before any schema error can describe your API to it, and before its body is read at all.
+
+```typescript
+import { createJWTGuard } from '@celsian/jwt';
+
+const requireAuth = createJWTGuard();
+
+// Per route
+app.route({ method: 'POST', url: '/orders', onRequest: [requireAuth], schema: { body: orderSchema }, handler });
+
+// Every route in a scope
+await app.register(async (api) => {
+  api.addHook('onRequest', requireAuth);
+  api.post('/orders', handler);
+}, { prefix: '/api' });
+```
+
+Authorization that depends on the validated body or on loaded data (ownership, quotas) goes in `preHandler`, after `req.user` is set.
 
 ## Hook Reference
 
@@ -98,7 +119,9 @@ app.addHook('preValidation', async (req, reply) => {
 
 ### preHandler
 
-Runs after validation, right before the route handler. This is the best place for authorization checks, data loading, or any guard that needs validated input.
+Runs after validation, right before the route handler. Use it for data loading and for checks that need the validated input, such as "may this user edit the record named in the body".
+
+Authentication does not belong here. Validation runs before `preHandler`, so a `preHandler` guard lets an anonymous request with a bad body through to validation, and it gets a 400 that lists your schema's fields instead of a 401. Put the guard in `onRequest`, which runs before the body is read. See [Authentication](#authentication).
 
 ```typescript
 app.addHook('preHandler', async (req, reply) => {
@@ -117,7 +140,8 @@ app.addHook('preHandler', async (req, reply) => {
 app.route({
   method: 'DELETE',
   url: '/users/:id',
-  preHandler: [requireAdmin, loadUser],
+  onRequest: [requireAdmin],   // authentication first, before the body is read
+  preHandler: [loadUser],
   handler(req, reply) {
     return reply.status(204).send(null);
   },
