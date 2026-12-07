@@ -141,7 +141,33 @@ function v2EventToRequest(event: APIGatewayProxyEventV2): Request {
   });
 }
 
-function v1EventToRequest(event: APIGatewayProxyEventV1 | ALBEvent): Request {
+/**
+ * The query string of a v1 or ALB event. API Gateway v1 hands over decoded
+ * values, so they are encoded again here. An ALB passes each key and value
+ * exactly as the client sent it, still percent-encoded ("If the query
+ * parameters are URL-encoded, the load balancer does not decode them"), so
+ * they are joined as they are and the app decodes them once, as it would
+ * from a real request line.
+ */
+function v1QueryString(event: APIGatewayProxyEventV1 | ALBEvent, encoded: boolean): string {
+  const pairs: Array<[string, string]> = [];
+  if (event.multiValueQueryStringParameters) {
+    for (const [key, values] of Object.entries(event.multiValueQueryStringParameters)) {
+      if (!values) continue;
+      for (const value of values) pairs.push([key, value]);
+    }
+  } else if (event.queryStringParameters) {
+    for (const [key, value] of Object.entries(event.queryStringParameters)) {
+      if (value !== undefined) pairs.push([key, value]);
+    }
+  }
+  if (!encoded) return new URLSearchParams(pairs).toString();
+  // `#` cannot occur in a query a client sent; escaping it keeps a crafted
+  // event from cutting the URL short.
+  return pairs.map(([key, value]) => `${key}=${value}`.replaceAll("#", "%23")).join("&");
+}
+
+function v1EventToRequest(event: APIGatewayProxyEventV1 | ALBEvent, encodedQuery: boolean): Request {
   const headers = new Headers();
   // multiValueHeaders take precedence (REST APIs / ALB with multi-value enabled)
   if (event.multiValueHeaders) {
@@ -162,20 +188,7 @@ function v1EventToRequest(event: APIGatewayProxyEventV1 | ALBEvent): Request {
   const rawProto = headers.get("x-forwarded-proto") ?? "https";
   const proto = rawProto === "http" || rawProto === "https" ? rawProto : "https";
 
-  const search = new URLSearchParams();
-  if (event.multiValueQueryStringParameters) {
-    for (const [key, values] of Object.entries(event.multiValueQueryStringParameters)) {
-      if (!values) continue;
-      for (const value of values) {
-        search.append(key, value);
-      }
-    }
-  } else if (event.queryStringParameters) {
-    for (const [key, value] of Object.entries(event.queryStringParameters)) {
-      if (value !== undefined) search.append(key, value);
-    }
-  }
-  const queryString = search.toString();
+  const queryString = v1QueryString(event, encodedQuery);
   const url = `${proto}://${host}${event.path}${queryString ? `?${queryString}` : ""}`;
   const method = event.httpMethod;
 
@@ -204,7 +217,7 @@ function lambdaEventToRequest(event: LambdaEvent, shape: EventShape): Request {
   const request =
     shape === "v2"
       ? v2EventToRequest(event as APIGatewayProxyEventV2)
-      : v1EventToRequest(event as APIGatewayProxyEventV1 | ALBEvent);
+      : v1EventToRequest(event as APIGatewayProxyEventV1 | ALBEvent, shape === "alb");
   return setRemoteAddress(request, sourceIp(event, shape));
 }
 
