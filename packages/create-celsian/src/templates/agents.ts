@@ -67,7 +67,7 @@ const SPECIFIC: Record<AgentsTemplate, string> = {
 
 - **Auth:** protected routes attach \`onRequest: requireAuth\` from \`src/plugins/auth.ts\`. In development, \`GET /auth/token\` returns a token to send as \`Authorization: Bearer <token>\`. The app refuses to start in production with the placeholder \`JWT_SECRET\`.
 - **CSRF:** every POST, PUT, PATCH and DELETE outside \`/_rpc\` needs an \`x-csrf-token\` header equal to the \`_csrf\` cookie that a previous GET set. A 403 on your first POST means the header is missing. Tests show the full flow in \`test/api.test.ts\`.
-- **Rate limiting** is on for every route. Behind a proxy set \`TRUST_PROXY=true\` (required with \`NODE_ENV=production\`).
+- **Rate limiting** is on for every route, keyed on \`request.ip\`. Behind a proxy, set \`CLIENT_IP_HEADER\` to the header the proxy overwrites with the client address (\`fly-client-ip\` on Fly.io).
 - **OpenAPI:** the served document is at \`/docs/openapi.json\` and Swagger UI at \`/docs\`. Route \`openapi\` metadata documents auth; it never enforces it.
 - **Tasks and cron:** \`app.task()\` and \`app.cron()\` are registered in \`src/index.ts\`. \`serve()\` starts the worker and scheduler. Code that runs without \`serve()\` (tests, serverless) must call \`app.startWorker()\` itself, or enqueued tasks never run.
 `,

@@ -109,7 +109,8 @@ Unless `NODE_ENV=development` is set explicitly, the full starter checks these s
 
 - `JWT_SECRET` contains a scaffold placeholder or fewer than 32 bytes after trimming whitespace. Generate a random value for each deployment.
 - `CSRF_SECRET` is unset or empty. Generate one random value and set it on every instance, so a CSRF token issued by one instance verifies on the others.
-- The default proxy-based rate limiter is used without `TRUST_PROXY=true`, which would put every client in a single shared rate-limit bucket. Set `TRUST_PROXY=true` (and `TRUSTED_PROXY_HOPS` if more than one proxy sits in front of the app) so the limiter keys on the real client IP, or replace the `keyGenerator` in `src/plugins/security.ts`.
+
+The rate limiter keys on `request.ip`, the address that opened the connection. Behind a proxy, set `CLIENT_IP_HEADER` to the header the proxy overwrites with the client's address (`fly-client-ip` on Fly.io), or every client shares the proxy's bucket.
 
 The starter registers `GET /auth/token` only when `NODE_ENV=development` is set explicitly.
 

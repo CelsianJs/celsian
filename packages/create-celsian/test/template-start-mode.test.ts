@@ -20,11 +20,9 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-function inspect(mode?: string, secret?: string, proxy = "true") {
+function inspect(mode?: string, secret?: string) {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    TRUST_PROXY: proxy,
-    TRUSTED_PROXY_HOPS: "1",
     CSRF_SECRET: "cd".repeat(32),
   };
   if (mode === undefined) delete env.NODE_ENV;
@@ -55,7 +53,7 @@ it.each([undefined, "production", "staging", "", "test"])("uses deployment setti
 });
 
 it("requires explicit development mode for the demo route", () => {
-  const result = inspect("development", undefined, "false");
+  const result = inspect("development", undefined);
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout.trim()).toContain('["development",true]');
 });
@@ -74,8 +72,6 @@ it("refuses to start in production without CSRF_SECRET", () => {
     ...process.env,
     NODE_ENV: "production",
     JWT_SECRET: randomBytes(32).toString("hex"),
-    TRUST_PROXY: "true",
-    TRUSTED_PROXY_HOPS: "1",
   };
   delete env.CSRF_SECRET;
   const result = spawnSync(
@@ -87,8 +83,31 @@ it("refuses to start in production without CSRF_SECRET", () => {
   expect(result.stderr).toContain("csrf() needs a `secret` in production");
 });
 
-it("checks proxy configuration even if the host omits NODE_ENV", () => {
-  const result = inspect(undefined, randomBytes(32).toString("hex"), "");
-  expect(result.status).toBe(1);
-  expect(result.stderr).toContain("Set TRUST_PROXY=true");
+it("SECURITY: rate limiting keys on the connection, not on a forged X-Forwarded-For", () => {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    NODE_ENV: "production",
+    JWT_SECRET: randomBytes(32).toString("hex"),
+    CSRF_SECRET: "cd".repeat(32),
+  };
+  delete env.CLIENT_IP_HEADER;
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      `import { app } from "./src/index.ts";
+     const statuses = [];
+     for (let i = 0; i < 101; i++) {
+       const res = await app.inject({ url: "/health", remoteAddress: "198.51.100.7", headers: { "x-forwarded-for": "203.0.113." + i } });
+       statuses.push(res.status);
+     }
+     console.log(JSON.stringify([statuses.slice(0, 100).every((s) => s === 200), statuses[100]]));`,
+    ],
+    { cwd: project, env, encoding: "utf8", timeout: 10000 },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.trim()).toContain("[true,429]");
 });
