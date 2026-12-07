@@ -8,7 +8,7 @@
 
 import type { ServerResponse } from "node:http";
 import { HttpError } from "./errors.js";
-import { readConfinedFile } from "./reply.js";
+import { fileContentType, readConfinedFile } from "./reply.js";
 
 /**
  * The request URL for a request target: `origin + target` for an origin-form
@@ -46,20 +46,6 @@ export function writeFallbackError(res: ServerResponse, badRequest: boolean): vo
   res.end(badRequest ? "Bad Request" : "Internal Server Error");
 }
 
-/** Content types for files served from `staticDir`, by the requested path's extension. */
-const STATIC_TYPES: Record<string, string> = {
-  ".html": "text/html",
-  ".js": "application/javascript",
-  ".css": "text/css",
-  ".json": "application/json",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".svg": "image/svg+xml",
-  ".ico": "image/x-icon",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-};
-
 /**
  * Answer `requestUrl` from `staticDir` when it names a file inside it. Returns
  * false, having written nothing, when it does not (the app handles the
@@ -93,7 +79,7 @@ export async function serveStaticFile(
   if (!file.ok) return false;
   // The extension comes from the requested path, not the realpath()-resolved
   // one, so the content type does not change under the client's feet.
-  res.setHeader("content-type", STATIC_TYPES[extname(filePath)] ?? "application/octet-stream");
+  res.setHeader("content-type", fileContentType(extname(filePath)));
   res.setHeader("cache-control", "public, max-age=31536000, immutable");
   res.end(file.data);
   return true;

@@ -212,6 +212,15 @@ const MIME_TYPES: Record<string, string> = {
   ".ico": "image/x-icon",
 };
 
+/**
+ * The content type for a file with extension `ext` (".png", any case), or
+ * `application/octet-stream`. Used by sendFile(), download() and serve()'s
+ * staticDir, so a file gets the same type however it is served.
+ */
+export function fileContentType(ext: string): string {
+  return MIME_TYPES[ext.toLowerCase()] ?? "application/octet-stream";
+}
+
 /** JSON error body for a file that is missing (404) or outside the root (403). */
 function fileErrorResponse(status: 403 | 404, buildHeaders: (extra?: Record<string, string>) => Headers): Response {
   const error = status === 403 ? "Forbidden" : "Not Found";
@@ -558,8 +567,7 @@ const HELPERS = {
       if (!file.ok) return fileErrorResponse(file.status, buildHeaders);
 
       const data = file.data;
-      const ext = extname(file.path).toLowerCase();
-      const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
+      const contentType = fileContentType(extname(file.path));
       return new Response(data, {
         status: this.statusCode,
         headers: Reply.buildHeaders(this, { "content-type": contentType, ...this.headers }),
@@ -594,8 +602,7 @@ const HELPERS = {
     if (!file.ok) return fileErrorResponse(file.status, buildHeaders);
 
     const { extname, basename } = pathModule;
-    const ext = extname(file.path).toLowerCase();
-    const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
+    const contentType = fileContentType(extname(file.path));
     // `basename` applies to the caller-supplied name too: it is frequently a
     // value from the request, and `filename="../../x"` is exactly what
     // Content-Disposition's filename parameter is not allowed to carry.
