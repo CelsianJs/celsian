@@ -352,6 +352,15 @@ async function signWithConfig(
     builder = builder.setAudience(config.audience);
   }
 
+  // A caller's own `exp` is the expiry: replacing it with the default would
+  // turn an already-expired claim into a token that verifies.
+  if (payload.exp !== undefined) {
+    if (signOptions?.expiresIn !== undefined) {
+      throw new CelsianError("[@celsian/jwt] sign(): pass the expiry as payload.exp or as expiresIn, not both.");
+    }
+    return builder.sign(await config.getSignKey());
+  }
+
   const expiresIn = signOptions?.expiresIn ?? config.defaultExpiresIn;
   if (expiresIn !== false) {
     builder =
@@ -365,6 +374,10 @@ async function signWithConfig(
 
 /** Sign and verify methods exposed on `app.jwt` after registering the plugin. */
 export interface JWTNamespace {
+  /**
+   * Sign `payload`. A numeric `payload.exp` is kept as the expiry; otherwise
+   * `expiresIn` (or the plugin's default) sets it. Passing both throws.
+   */
   sign(payload: JWTPayload, options?: { expiresIn?: string | number | false }): Promise<string>;
   verify(token: string): Promise<JWTPayload>;
 }

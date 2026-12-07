@@ -36,6 +36,24 @@ describe("@celsian/jwt", () => {
     expect(payload.exp!).toBeGreaterThan(Math.floor(Date.now() / 1000));
   });
 
+  it("keeps a caller's exp instead of replacing it with the default", async () => {
+    const app = createApp({ logger: false });
+    await app.register(jwt({ secret: SECRET }), { encapsulate: false });
+    const jwtInstance = app.getDecoration("jwt") as JWTNamespace;
+    const now = Math.floor(Date.now() / 1000);
+
+    const later = await jwtInstance.sign({ sub: "user", exp: now + 7200 });
+    expect((await jwtInstance.verify(later)).exp).toBe(now + 7200);
+
+    // An already-expired claim must not come back as a token that verifies.
+    const past = await jwtInstance.sign({ sub: "user", exp: now - 10 });
+    await expect(jwtInstance.verify(past)).rejects.toThrow();
+
+    await expect(jwtInstance.sign({ sub: "user", exp: now + 60 }, { expiresIn: "1h" })).rejects.toThrow(
+      /payload\.exp or as expiresIn/,
+    );
+  });
+
   it("should reject invalid tokens", async () => {
     const app = createApp();
     await app.register(jwt({ secret: SECRET }), { encapsulate: false });
