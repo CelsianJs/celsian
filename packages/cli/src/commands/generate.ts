@@ -1,6 +1,6 @@
 // @celsian/cli: celsian generate command
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { UsageError } from "../utils/args.js";
 import { CliError } from "../utils/cli-error.js";
@@ -24,6 +24,24 @@ export function generatorIdentifier(name: string): string {
   return name.replace(/[-_]+([A-Za-z0-9])/g, (_m, c: string) => c.toUpperCase()).replace(/[-_]+$/, "");
 }
 
+/**
+ * The package a generated file imports Celsian's types from: `celsian` when
+ * the project in the cwd depends on the umbrella package and not on
+ * `@celsian/core` (the basic, rest-api and rpc-api scaffolds), otherwise
+ * `@celsian/core`. A generated file that imported `@celsian/core` in a
+ * project without it did not type-check.
+ */
+export function coreImportSpecifier(cwd: string = process.cwd()): "celsian" | "@celsian/core" {
+  let manifest: { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+  try {
+    manifest = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"));
+  } catch {
+    return "@celsian/core";
+  }
+  const deps = { ...manifest?.devDependencies, ...manifest?.dependencies };
+  return "celsian" in deps && !("@celsian/core" in deps) ? "celsian" : "@celsian/core";
+}
+
 /** Create `src/routes/<name>.ts`, refusing to overwrite. Returns the path relative to the cwd. */
 function writeGenerated(name: string, content: string): string {
   const relPath = `src/routes/${name}.ts`;
@@ -40,7 +58,7 @@ export function generateRoute(name: string, options: { quiet?: boolean } = {}): 
   const id = generatorIdentifier(name);
   const relPath = writeGenerated(
     name,
-    `import type { PluginFunction } from '@celsian/core';
+    `import type { PluginFunction } from '${coreImportSpecifier()}';
 
 const ${id}Routes: PluginFunction = async (app) => {
   app.get('/${name}', (req, reply) => {
@@ -66,7 +84,7 @@ export function generateRpc(name: string, options: { quiet?: boolean } = {}): st
   const id = generatorIdentifier(name);
   const relPath = writeGenerated(
     name,
-    `import type { PluginFunction } from '@celsian/core';
+    `import type { PluginFunction } from '${coreImportSpecifier()}';
 import { procedure, RPCHandler, router } from '@celsian/rpc';
 
 // RPC procedures for the "${id}" namespace. Add \`.input(schema)\` (Zod,

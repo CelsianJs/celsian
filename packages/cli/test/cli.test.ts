@@ -1,6 +1,6 @@
 // @celsian/cli -- CLI command tests
 
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { devCommand } from "../src/commands/dev.js";
@@ -84,6 +84,26 @@ describe("generateRoute", () => {
       const filePath = join(TMP_DIR, "src", "routes", "widgets.ts");
       const content = readFileSync(filePath, "utf8");
       expect(content).toContain("@celsian/core");
+    } finally {
+      process.chdir(originalCwd);
+    }
+  });
+
+  it.each([
+    ["celsian", { celsian: "^0.7.0" }, "celsian"],
+    ["@celsian/core", { "@celsian/core": "^0.7.0" }, "@celsian/core"],
+    ["both", { celsian: "^0.7.0", "@celsian/core": "^0.7.0" }, "@celsian/core"],
+  ])("imports from the Celsian package the project depends on (%s)", (_label, dependencies, expected) => {
+    writeFileSync(join(TMP_DIR, "package.json"), JSON.stringify({ dependencies }));
+    const originalCwd = process.cwd();
+    process.chdir(TMP_DIR);
+    try {
+      generateRoute("gadgets");
+      generateRpc("ledger");
+      for (const name of ["gadgets", "ledger"]) {
+        const content = readFileSync(join(TMP_DIR, "src", "routes", `${name}.ts`), "utf8");
+        expect(content, name).toContain(`import type { PluginFunction } from '${expected}';`);
+      }
     } finally {
       process.chdir(originalCwd);
     }
