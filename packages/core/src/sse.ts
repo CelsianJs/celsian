@@ -280,7 +280,15 @@ export function createSSEStream(request: Request, options?: SSEStreamOptions): S
     target = claimant;
     // One write, so the frames sent so far go out as one chunk on every Node
     // version (Node 20 and 22 frame each corked write as its own chunk).
-    if (pending.length > 0) claimant.write(pending.join(""));
+    if (pending.length > 0) {
+      claimant.write(pending.join(""));
+      if (claimant.buffered() > maxBufferedBytes) {
+        pending = [];
+        pendingSize = 0;
+        overflow();
+        return close;
+      }
+    }
     pending = [];
     pendingSize = 0;
     if (!isOpen) claimant.end();

@@ -59,6 +59,30 @@ describe("SSE buffer limits", () => {
     expect((await next).done).toBe(true);
   });
 
+  it("counts transport framing when Node takes the pending queue", () => {
+    const channel = createSSEStream(new Request("http://localhost/events"), {
+      pingInterval: 0,
+      maxBufferedBytes: bytes,
+    });
+    expect(channel.sendData(data)).toBe(true);
+    const body = channel.response.body;
+    if (!body) throw new Error("Expected an SSE body");
+    let queued = 0;
+    const destroy = vi.fn();
+    claimSSEBody(body, {
+      write(chunk) {
+        queued += new TextEncoder().encode(chunk).byteLength + 1;
+      },
+      end() {},
+      destroy,
+      buffered: () => queued,
+      needsDrain: () => false,
+      onDrain() {},
+    });
+    expect(destroy).toHaveBeenCalledOnce();
+    expect(channel.open).toBe(false);
+  });
+
   it("checks claimed Node transport bytes even when Node has not signaled drain", () => {
     const onClose = vi.fn();
     const channel = createSSEStream(new Request("http://localhost/events"), {
