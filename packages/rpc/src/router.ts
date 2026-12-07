@@ -106,8 +106,8 @@ const INTENTIONAL_ERROR = Symbol.for("celsian.httpError");
  * downgraded a 500 to their status and skipped production sanitization, so a
  * driver error went to the client with its full message (connection string
  * included). This is the rule `@celsian/core`'s error handler applies with
- * `instanceof`; this package does not depend on core, so it reads the brand
- * core sets on those two classes instead.
+ * `instanceof`; this reads the brand core sets on those two classes instead,
+ * so an error from a second copy of core still counts.
  *
  * A status outside 400-599 is rejected as well: `new Response()` throws a
  * RangeError below 200, which used to escape `handle()` as a rejection.

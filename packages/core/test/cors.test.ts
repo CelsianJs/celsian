@@ -244,3 +244,74 @@ describe("CORS Vary: Origin (CORE-05)", () => {
     expect(preflight.headers.get("vary")).toBe("Access-Control-Request-Headers");
   });
 });
+
+describe("credentialed CORS", () => {
+  async function credentialedApp(encapsulate: boolean) {
+    const app = createApp({ logger: false });
+    await app.register(cors({ origin: "https://app.example", credentials: true, allowedHeaders: ["content-type"] }), {
+      encapsulate,
+    });
+    app.post("/api/data", () => ({ ok: true }));
+    return app;
+  }
+
+  it.each([true, false])(
+    "a preflight from an allowed origin allows credentials (encapsulate: %s)",
+    async (encapsulate) => {
+      const app = await credentialedApp(encapsulate);
+      const preflight = await app.inject({
+        method: "OPTIONS",
+        url: "/api/data",
+        headers: { origin: "https://app.example", "access-control-request-method": "POST" },
+      });
+
+      // Without this header the browser blocks every credentialed cross-origin call.
+      expect(preflight.headers.get("access-control-allow-credentials")).toBe("true");
+      expect(preflight.headers.get("access-control-allow-origin")).toBe("https://app.example");
+      expect(preflight.headers.get("vary")).toBe("Origin");
+    },
+  );
+
+  it("a preflight from another origin gets no CORS headers", async () => {
+    const app = await credentialedApp(true);
+    const preflight = await app.inject({
+      method: "OPTIONS",
+      url: "/api/data",
+      headers: { origin: "https://evil.example", "access-control-request-method": "POST" },
+    });
+    expect(preflight.headers.get("access-control-allow-credentials")).toBeNull();
+    expect(preflight.headers.get("access-control-allow-origin")).toBeNull();
+  });
+});
+
+describe("Vary on reflected origins", () => {
+  it("leaves Vary: * alone, since it already covers Origin", async () => {
+    const app = createApp({ logger: false });
+    await app.register(cors({ origin: ["https://app.example"] }), { encapsulate: false });
+    app.get("/any", (_req, reply) => reply.header("vary", "*").json({ ok: true }));
+    // A hook after cors (a response cache, say) must still see the lone "*",
+    // which means "never cache"; "*, Origin" is not a valid Vary value.
+    const seen: unknown[] = [];
+    app.addHook("onSend", (_req, reply) => {
+      seen.push(reply.headers.vary);
+    });
+
+    const res = await app.inject({ url: "/any", headers: { origin: "https://app.example" } });
+
+    expect(res.headers.get("vary")).toBe("*");
+    expect(seen).toEqual(["*"]);
+  });
+
+  it("appends Origin to an existing Vary once", async () => {
+    const app = createApp({ logger: false });
+    await app.register(cors({ origin: ["https://app.example"] }), { encapsulate: false });
+    app.get("/enc", (_req, reply) => reply.header("vary", "Accept-Encoding").json({ ok: true }));
+    app.get("/both", (_req, reply) => reply.header("vary", "accept-encoding, ORIGIN").json({ ok: true }));
+
+    const enc = await app.inject({ url: "/enc", headers: { origin: "https://app.example" } });
+    const both = await app.inject({ url: "/both", headers: { origin: "https://app.example" } });
+
+    expect(enc.headers.get("vary")).toBe("Accept-Encoding, Origin");
+    expect(both.headers.get("vary")).toBe("accept-encoding, ORIGIN");
+  });
+});

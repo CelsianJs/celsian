@@ -136,6 +136,18 @@ describe("errors that merely carry a statusCode are not intentional", () => {
 });
 
 describe("intentional errors still choose the response", () => {
+  it.each([400, 599])("keeps an HttpError's status at the edge of the range (%i)", async (status) => {
+    const { handler } = throwing(new HttpError(status, "edge"));
+
+    expect((await call(handler)).status).toBe(status);
+  });
+
+  it.each([399, 600])("answers 500 for an HttpError whose status is outside 400-599 (%i)", async (status) => {
+    const { handler } = throwing(Object.assign(new HttpError(500, "edge"), { statusCode: status }));
+
+    expect((await call(handler)).status).toBe(500);
+  });
+
   it("passes an HttpError through in production: status, code and message", async () => {
     vi.stubEnv("NODE_ENV", "production");
     const { handler, logged } = throwing(new HttpError(409, "Email already registered", { code: "EMAIL_TAKEN" }));

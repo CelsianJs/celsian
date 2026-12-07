@@ -11,12 +11,12 @@ export { isInternalUrl, proxyRequest } from "./proxy.js";
 export type { CompiledRoute, EdgeRouterConfig } from "./types.js";
 export { handleUpdateRoutes } from "./update-routes.js";
 
-const MAX_CACHE_SIZE = 100;
+export const MAX_CACHE_SIZE = 100;
 
 /**
  * FIFO cache for route match results.
  */
-class RouteCache<K, V> {
+export class RouteCache<K, V> {
   private map = new Map<K, V>();
   private keys: K[] = [];
 

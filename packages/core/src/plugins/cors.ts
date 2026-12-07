@@ -87,9 +87,8 @@ export function cors(options: CORSOptions = {}): PluginFunction {
         }
       }
 
-      if (opts.credentials) {
-        headers["access-control-allow-credentials"] = "true";
-      }
+      // Access-Control-Allow-Credentials comes from the onSend hook below,
+      // which runs for this response as for every other.
 
       if (opts.maxAge > 0) {
         headers["access-control-max-age"] = String(opts.maxAge);
