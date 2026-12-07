@@ -32,6 +32,23 @@ describe("generateRoute", () => {
     }
   });
 
+  it("says how to register the generated route, in the file and on stdout", () => {
+    const originalCwd = process.cwd();
+    process.chdir(TMP_DIR);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      generateRoute("user-profile");
+      const content = readFileSync(join(TMP_DIR, "src", "routes", "user-profile.ts"), "utf8");
+      const hint = "import userProfileRoutes from './routes/user-profile.js'";
+      expect(content).toContain(hint);
+      expect(content).toContain("await app.register(userProfileRoutes);");
+      expect(log.mock.calls.map((call) => String(call[0])).join("\n")).toContain(hint);
+    } finally {
+      log.mockRestore();
+      process.chdir(originalCwd);
+    }
+  });
+
   it("generated route file contains the route name in the handler", () => {
     const originalCwd = process.cwd();
     process.chdir(TMP_DIR);

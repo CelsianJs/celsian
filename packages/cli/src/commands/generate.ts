@@ -60,6 +60,11 @@ export function generateRoute(name: string, options: { quiet?: boolean } = {}): 
     name,
     `import type { PluginFunction } from '${coreImportSpecifier()}';
 
+// Register on your Celsian app. In src/index.ts:
+//   import ${id}Routes from './routes/${name}.js';
+//   await app.register(${id}Routes);
+// Pass { prefix: '/api' } to mount it under a path; a prefix also keeps any
+// hook added here off the rest of the app.
 const ${id}Routes: PluginFunction = async (app) => {
   app.get('/${name}', (req, reply) => {
     return reply.json({ message: '${name} route' });
@@ -74,7 +79,12 @@ export default ${id}Routes;
 `,
   );
 
-  if (!options.quiet) logger.success(`Generated route: ${relPath}`);
+  if (!options.quiet) {
+    logger.success(`Generated route: ${relPath}`);
+    logger.info(
+      `Register it in src/index.ts: import ${id}Routes from './routes/${name}.js'; await app.register(${id}Routes);`,
+    );
+  }
   return relPath;
 }
 
@@ -123,6 +133,11 @@ export default ${id}Rpc;
 `,
   );
 
-  if (!options.quiet) logger.success(`Generated RPC procedure: ${relPath}`);
+  if (!options.quiet) {
+    logger.success(`Generated RPC procedure: ${relPath}`);
+    logger.info(
+      `Register it in src/index.ts: import ${id}Rpc from './routes/${name}.js'; await app.register(${id}Rpc);`,
+    );
+  }
   return relPath;
 }

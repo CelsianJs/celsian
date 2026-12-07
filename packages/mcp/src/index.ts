@@ -18,7 +18,7 @@ Model Context Protocol server (stdio) for a CelsianJS project.
   --help          Show this help
 
 Register it with your agent, e.g. for Claude Code:
-  claude mcp add celsian -- npx @celsian/mcp --cwd .
+  claude mcp add celsian -- npx celsian-mcp --cwd .
 `;
 
 function version(): string {
