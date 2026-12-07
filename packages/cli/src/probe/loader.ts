@@ -176,7 +176,7 @@ async function readOpenAPI(app: ProbedApp, generatorUrl: string): Promise<OpenAP
   const routes = app.getRoutes();
   // Older cores expose only the route table. Keep probing conventional
   // document URLs for those projects, with the same response shape check.
-  const candidates = app.getOpenAPIRoutes?.() ?? routes.filter((route) => route.url.endsWith("/openapi.json"));
+  const candidates = app.getOpenAPIRoutes?.() ?? routes.filter((route) => route.url.endsWith("openapi.json"));
   let note: string | undefined;
   for (const { method, url } of candidates) {
     if (method !== "GET" || /\/[:*]/.test(url)) continue;

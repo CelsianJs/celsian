@@ -407,6 +407,22 @@ describe("runCli: routes, openapi, validate (integration)", () => {
   );
 
   it(
+    "openapi keeps suffix discovery for older app versions and checks the response shape",
+    async () => {
+      const cwd = join(FIXTURES, "openapi-plugin");
+      const { code, stdout } = await cli(["openapi", "--entry", "src/legacy.ts", "--json"], cwd);
+      expect(code).toBe(0);
+      expect(JSON.parse(stdout)).toMatchObject({
+        ok: true,
+        source: "served",
+        url: "/api-openapi.json",
+        document: { info: { title: "Legacy API" } },
+      });
+    },
+    SPAWN_TIMEOUT,
+  );
+
+  it(
     "openapi generates a fallback when the registered endpoint returns malformed OpenAPI JSON",
     async () => {
       const cwd = join(FIXTURES, "openapi-plugin");

@@ -102,7 +102,7 @@ Use `routes`, `openapi` and `validate` only with projects and entry files you tr
 
 ### `celsian openapi`
 
-Prints the app's OpenAPI 3.1 document. When the app registers the `openapi()` plugin, the CLI requests its registered JSON endpoint, including any custom path or prefix. A usable response contains an OpenAPI version, document info and a paths object. When the endpoint is absent, unavailable or returns an invalid document, the CLI generates a document from the route table with default metadata and reports the fallback on stderr. Older core releases use conventional `/openapi.json` endpoint names for discovery. stdout is always just the document, so it can be redirected.
+Prints the app's OpenAPI 3.1 document. When the app registers the `openapi()` plugin, the CLI requests its registered JSON endpoint, including any custom path or prefix. A usable response contains an OpenAPI version, document info and a paths object. When the endpoint is absent, unavailable or returns an invalid document, the CLI generates a document from the route table with default metadata and reports the fallback on stderr. For older core releases, discovery tries paths ending in `openapi.json`. stdout is always just the document, so it can be redirected.
 
 | Flag | Description |
 |------|-------------|
