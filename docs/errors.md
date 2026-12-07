@@ -100,10 +100,15 @@ If a handler throws something that is not an `HttpError` or `ValidationError` (a
 
 A thrown error that is answered with a `5xx` is always recorded on the server. With a logger (`createApp({ logger: true })`) it goes through the request log as `request error`. Without one, CelsianJS writes it to `console.error` with the method, path and full error, so a production `500` is never left without a trace. `4xx` errors are not written to `console.error`, and neither is a `5xx` response your handler returns itself (for example `reply.internalServerError()`). If your own `setErrorHandler` or `onError` hook returns the response, logging it is up to you.
 
-To map your own errors to specific codes, register a custom handler:
+To map your own errors to specific codes, register a custom handler. It receives every error, Celsian's own included, so pass `ValidationError` and `HttpError` through first. Without that branch a validation failure is answered with 500 instead of 400:
 
 ```typescript
+import { HttpError, ValidationError } from '@celsian/core';
+
 app.setErrorHandler((error, req, reply) => {
+  if (error instanceof ValidationError || error instanceof HttpError) {
+    return reply.status(error.statusCode).json(error.toJSON());
+  }
   if (error.message.includes('UNIQUE constraint')) {
     return reply.conflict('Resource already exists'); // code: CONFLICT
   }

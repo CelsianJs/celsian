@@ -266,14 +266,18 @@ return reply.status(201).header('x-custom', 'value').json({ id: '1' });
 Thrown errors are caught and returned as structured JSON. Stack traces are stripped in production.
 
 ```typescript
-import { HttpError } from '@celsian/core';
+import { HttpError, ValidationError } from '@celsian/core';
 
 // Throw HTTP errors anywhere
 throw new HttpError(403, 'Forbidden');
 // { "error": "Forbidden", "statusCode": 403, "code": "FORBIDDEN" }
 
-// Custom error handler
+// Custom error handler. It receives every error, so pass Celsian's own
+// through first: a validation failure stays a 400 and a 404 stays a 404.
 app.setErrorHandler((error, req, reply) => {
+  if (error instanceof ValidationError || error instanceof HttpError) {
+    return reply.status(error.statusCode).json(error.toJSON());
+  }
   if (error.message.includes('UNIQUE constraint')) return reply.conflict();
   return reply.internalServerError();
 });
