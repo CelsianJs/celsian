@@ -192,6 +192,8 @@ app.cron('nightly-cleanup', '0 3 * * *', async () => {
 });
 ```
 
+Schedules are 5-field unix cron (minute, hour, day of month, month, day of week) in the server's local time. Each field takes `*`, a value, a range `a-b`, a list `a,b`, and a step `*/n`, `a-b/n` or `a/n`. Day of week runs 0 to 7, where both 0 and 7 are Sunday. Months and days also take three-letter names in any case, such as `MON-FRI` or `jan,jul`. A range written backwards, such as `5-1`, is an error rather than a job that never runs.
+
 `serve()` starts the task worker and cron scheduler for you. **If you are not using `serve()`** (tests, serverless), call `app.startWorker()` and `app.startCron()` yourself or tasks silently never run. The worker polls every second by default, so an enqueued task is not processed synchronously. Cron needs a long-running process, so on serverless use the platform's own scheduler.
 
 ## Server-sent events

@@ -7,6 +7,7 @@ export interface CronJob {
   name: string;
   schedule: string;
   handler: () => Promise<void> | void;
+  /** Not read by the scheduler: every schedule runs in the server's local time. */
   timezone?: string;
 }
 
@@ -48,54 +49,95 @@ export function parseCronExpression(expr: string): ParsedCron {
   const daysOfWeekField = parts[4]!;
 
   return {
-    minutes: parseField(parts[0]!, 0, 59),
-    hours: parseField(parts[1]!, 0, 23),
-    daysOfMonth: parseField(daysOfMonthField, 1, 31),
-    months: parseField(parts[3]!, 1, 12),
-    daysOfWeek: parseField(daysOfWeekField, 0, 6),
+    minutes: parseField(parts[0]!, MINUTE),
+    hours: parseField(parts[1]!, HOUR),
+    daysOfMonth: parseField(daysOfMonthField, DAY_OF_MONTH),
+    months: parseField(parts[3]!, MONTH),
+    daysOfWeek: parseField(daysOfWeekField, DAY_OF_WEEK),
     daysOfMonthRestricted: isRestrictedDayField(daysOfMonthField),
     daysOfWeekRestricted: isRestrictedDayField(daysOfWeekField),
   };
 }
 
-/** Parse a single integer field value, rejecting NaN with a clear error. */
-function parseIntStrict(raw: string, field: string): number {
-  const n = parseInt(raw, 10);
-  if (Number.isNaN(n)) {
-    throw new CelsianError(`Invalid cron field: "${field}" (expected an integer, got "${raw}")`);
+/** The values one cron field accepts. */
+interface FieldSpec {
+  min: number;
+  max: number;
+  /** Three-letter names, case-insensitive; `names[0]` stands for `min`. */
+  names?: readonly string[];
+}
+
+const MINUTE: FieldSpec = { min: 0, max: 59 };
+const HOUR: FieldSpec = { min: 0, max: 23 };
+const DAY_OF_MONTH: FieldSpec = { min: 1, max: 31 };
+const MONTH: FieldSpec = {
+  min: 1,
+  max: 12,
+  names: ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"],
+};
+/** 0 and 7 are both Sunday, as in every unix cron. */
+const DAY_OF_WEEK: FieldSpec = { min: 0, max: 7, names: ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] };
+
+/** One value of a field: a decimal integer or, where the field has them, a name. */
+function parseValue(raw: string, field: string, spec: FieldSpec): number {
+  let n: number | undefined;
+  if (/^\d+$/.test(raw)) {
+    n = Number(raw);
+  } else if (spec.names) {
+    const index = spec.names.indexOf(raw.toLowerCase());
+    if (index !== -1) n = spec.min + index;
+  }
+  if (n === undefined) {
+    const expected = spec.names ? `an integer or a name such as "${spec.names[1]}"` : "an integer";
+    throw new CelsianError(`Invalid cron field: "${field}" (expected ${expected}, got "${raw}")`);
+  }
+  if (n < spec.min || n > spec.max) {
+    throw new CelsianError(`Invalid cron field: "${field}" (value ${n} out of range [${spec.min}, ${spec.max}])`);
   }
   return n;
 }
 
-function parseField(field: string, min: number, max: number): Set<number> {
+function parseField(field: string, spec: FieldSpec): Set<number> {
   const values = new Set<number>();
-
-  const inRange = (n: number): number => {
-    if (n < min || n > max) {
-      throw new CelsianError(`Invalid cron field: "${field}" (value ${n} out of range [${min}, ${max}])`);
-    }
-    return n;
-  };
+  // Day of week 7 is Sunday, stored as 0 so it matches Date#getDay().
+  const add = (n: number) => values.add(spec === DAY_OF_WEEK && n === 7 ? 0 : n);
 
   for (const part of field.split(",")) {
-    if (part === "*") {
-      for (let i = min; i <= max; i++) values.add(i);
-    } else if (part.includes("/")) {
-      const [range, stepStr] = part.split("/");
-      const step = parseIntStrict(stepStr!, field);
-      if (step <= 0) {
-        throw new CelsianError(`Invalid cron field: "${field}" (step must be a positive integer, got ${step})`);
+    const pieces = part.split("/");
+    if (pieces.length > 2) throw new CelsianError(`Invalid cron field: "${field}" (more than one "/" in "${part}")`);
+    const [range = "", stepRaw] = pieces;
+
+    let step = 1;
+    if (stepRaw !== undefined) {
+      step = /^\d+$/.test(stepRaw) ? Number(stepRaw) : Number.NaN;
+      if (!(step > 0)) {
+        throw new CelsianError(`Invalid cron field: "${field}" (step must be a positive integer, got "${stepRaw}")`);
       }
-      const start = range === "*" ? min : inRange(parseIntStrict(range!, field));
-      for (let i = start; i <= max; i += step) values.add(inRange(i));
-    } else if (part.includes("-")) {
-      const [startStr, endStr] = part.split("-");
-      const start = inRange(parseIntStrict(startStr!, field));
-      const end = inRange(parseIntStrict(endStr!, field));
-      for (let i = start; i <= end; i++) values.add(inRange(i));
-    } else {
-      values.add(inRange(parseIntStrict(part, field)));
     }
+
+    let start: number;
+    let end: number;
+    if (range === "*") {
+      start = spec.min;
+      end = spec === DAY_OF_WEEK ? 6 : spec.max;
+    } else if (range.includes("-")) {
+      const [low = "", high = "", ...extra] = range.split("-");
+      if (extra.length > 0) throw new CelsianError(`Invalid cron field: "${field}" (malformed range "${range}")`);
+      start = parseValue(low, field, spec);
+      end = parseValue(high, field, spec);
+      if (start > end) {
+        // A reversed range matches nothing, so the job would never run.
+        throw new CelsianError(
+          `Invalid cron field: "${field}" (range "${range}" runs backwards; write it low-high, or as two ranges)`,
+        );
+      }
+    } else {
+      start = parseValue(range, field, spec);
+      // `5/15` means from 5 to the end of the field in steps of 15.
+      end = stepRaw === undefined ? start : spec.max;
+    }
+
+    for (let i = start; i <= end; i += step) add(i);
   }
 
   return values;
