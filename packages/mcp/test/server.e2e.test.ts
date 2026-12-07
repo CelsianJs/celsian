@@ -163,13 +163,15 @@ describe("@celsian/mcp over stdio", () => {
     TIMEOUT,
   );
 
-  it("search_docs finds the inject() rules in the project's AGENTS.md and the core README", async () => {
-    const result = await call("search_docs", { query: "inject payload status" });
+  it("search_docs labels excerpts from the project's AGENTS.md and core README once", async () => {
+    const result = await call("search_docs", { query: "inject payload" });
     const text = result.content[0]?.text ?? "";
     expect(result.isError).toBeUndefined();
-    expect(text).toContain("## AGENTS.md:");
-    expect(text).toContain("payload");
-    expect(text).toMatch(/## @celsian\/core: /);
+    const [core, guide] = text.split("\n\n---\n\n");
+    expect(core).toMatch(/^## @celsian\/core: Testing with `inject\(\)`\n\n`app\.inject\(\)` runs a request/);
+    expect(core).toContain("payload");
+    expect(guide).toMatch(/^## AGENTS\.md: Testing\n\n```ts\n/);
+    expect(guide).toContain("payload: { name: 'Ada' }");
   });
 
   it("read_doc returns a README by short name and lists docs for an unknown name", async () => {

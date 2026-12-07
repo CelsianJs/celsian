@@ -50,12 +50,13 @@ pnpm bench            # Run benchmarks
 
 The CLI's inspection commands execute the entry and plugin registration of a trusted app. OpenAPI inspection can also run the document handler and request hooks. Every command takes `--help`, and
 `routes`, `openapi`, `validate`, `generate`, `create`, `build` and `deploy` take `--json` (one JSON
-document on stdout, stable error codes, exit 1 on failure):
+document on stdout, exit 1 on failure). Command failures have `error.code` and `error.message`.
+A matched request that fails schema validation has `valid: false` and issues in `checked.<part>.issues`.
 
 ```bash
 npx celsian routes --json              # route table of src/index.ts (or --entry <file>)
 npx celsian openapi                    # the app's OpenAPI document
-npx celsian validate POST /users --body '{"name":"Ada"}'   # check a request against the route's schemas
+npx celsian validate POST /users --body '{"name":"Ada","email":"ada@example.com"}' --json  # check the REST starter's user schema
 npx celsian-mcp --cwd .                # the same, plus docs search, over MCP (stdio)
 ```
 

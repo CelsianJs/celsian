@@ -27,7 +27,16 @@ const LAYOUT: Record<AgentsTemplate, string> = {
 - \`test/app.test.js\`: \`bun:test\` tests that drive \`app\` with \`app.inject()\`.`,
 };
 
-const NODE_COMMANDS = `| Command | What it does |
+const CREATE_USER_CHECK = `POST /users --body '{"name":"Ada","email":"ada@example.com"}'`;
+const VALIDATE_EXAMPLE: Record<Exclude<AgentsTemplate, "bun">, string> = {
+  basic: "GET /hello/Ada",
+  full: CREATE_USER_CHECK,
+  "rest-api": CREATE_USER_CHECK,
+  "rpc-api": "GET /_rpc/math.add --query 'input=%7B%22a%22%3A2%2C%22b%22%3A3%7D'",
+};
+
+function nodeCommands(template: Exclude<AgentsTemplate, "bun">): string {
+  return `| Command | What it does |
 |---------|--------------|
 | \`npm run dev\` | Start with reload, loading \`.env\` |
 | \`npm test\` | Run the Vitest suite once |
@@ -36,10 +45,17 @@ const NODE_COMMANDS = `| Command | What it does |
 | \`npm start\` | Run the compiled server with settings from the host environment (does not load \`.env\`) |
 | \`npx celsian routes --json\` | The route table: method, URL, and which parts each route validates |
 | \`npx celsian openapi\` | The OpenAPI 3.1 document, as JSON on stdout |
-| \`npx celsian validate POST /users --body '{"name":"Ada"}'\` | Check a request against its route's schemas without running any handler |
+| \`npx celsian validate ${VALIDATE_EXAMPLE[template]} --json\` | Check a request against its route's schemas without running any handler |
 | \`npx celsian generate route <name>\` | Write a starter route plugin to \`src/routes/<name>.ts\` |
 
-Every \`celsian\` command takes \`--help\`. With \`--json\`, stdout is exactly one JSON document, errors included (\`{ "ok": false, "error": { "code", "message" } }\`), and failures exit 1. Run inspection commands only on trusted projects. They execute the entry and plugin registration with your local permissions and environment. OpenAPI inspection can also run the document handler and request hooks.`;
+Every \`celsian\` command takes \`--help\`. Commands that accept \`--json\` write exactly one JSON document to stdout.
+
+- A passing \`validate\` check exits 0 with \`ok: true\`, \`matched: true\` and \`valid: true\`. A route without request schemas has \`checked: {}\`.
+- A matched request that fails a schema check exits 1 with \`ok: false\`, \`matched: true\` and \`valid: false\`. Read \`checked.<part>.issues\` for the list of \`{ path, message }\` objects. The part is \`body\`, \`params\` or \`querystring\`.
+- A command failure exits 1 with \`{ "ok": false, "error": { "code": "...", "message": "..." } }\`. For example, \`validate\` uses \`NO_ROUTE\` when it cannot match the request to a route.
+
+Run inspection commands only on trusted projects. They execute the entry and plugin registration with your local permissions and environment. OpenAPI inspection can also run the document handler and request hooks.`;
+}
 
 const BUN_COMMANDS = `| Command | What it does |
 |---------|--------------|
@@ -53,6 +69,7 @@ const SPECIFIC: Record<AgentsTemplate, string> = {
 ## This template
 
 - Request bodies are validated with TypeBox schemas (\`@sinclair/typebox\`). Add \`schema: { body }\` to a route and the handler only runs for valid input.
+- Try \`npx celsian validate POST /users --body '{"name":"Ada"}' --json\` to see a schema rejection for the required \`email\` field. Try \`npx celsian validate GET /missing-route --json\` to see a \`NO_ROUTE\` command failure.
 - The \`users\` array in \`src/index.ts\` is an in-memory store. It resets on every restart and is shared by every test in a run.
 `,
   "rpc-api": `
@@ -60,7 +77,7 @@ const SPECIFIC: Record<AgentsTemplate, string> = {
 
 - Procedures live in \`appRouter\`. Add one with \`procedure.input(Type.Object({...})).query(...)\` for reads or \`.mutation(...)\` for writes. \`input\` is typed from the schema.
 - Queries are \`GET /_rpc/<namespace>.<procedure>?input=<url-encoded JSON>\`. Mutations are \`POST /_rpc/<namespace>.<procedure>\` with a JSON body. The reply is \`{ "result": ... }\`.
-- \`celsian routes\` shows the two \`/_rpc/*path\` routes, not each procedure. Read \`appRouter\` for the procedure list.
+- \`celsian routes\` lists the two \`/_rpc/*path\` routes. The \`validate\` example matches the outer GET route and returns \`checked: {}\`. To exercise a procedure and its input schema, use the \`app.inject()\` calls in \`test/rpc.test.ts\`. Read \`appRouter\` for the procedure list.
 `,
   full: `
 ## This template
@@ -133,10 +150,10 @@ const BUN_TEST_EXAMPLE = `${FENCE}js
 import { expect, test } from 'bun:test';
 import { app } from '../src/index.js';
 
-test('POST /items', async () => {
-  const res = await app.inject({ method: 'POST', url: '/items', payload: { name: 'Ada' } });
-  expect(res.status).toBe(201);
-  expect(await res.json()).toEqual({ id: '1', name: 'Ada' });
+test('GET /health', async () => {
+  const res = await app.inject({ url: '/health' });
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ status: 'ok' });
 });
 ${FENCE}`;
 
@@ -155,7 +172,7 @@ export function agentsMd(template: AgentsTemplate): string {
 
 ## Commands
 
-${isBun ? BUN_COMMANDS : NODE_COMMANDS}
+${isBun ? BUN_COMMANDS : nodeCommands(template)}
 
 ## Layout
 

@@ -33,7 +33,7 @@ Global flags: `--version` / `-v`, `--help`. Every command also takes `--help` (`
 
 - Exit code `0` on success and `1` on any failure: an unknown command or flag, a missing entry file, an app that fails to load, an existing file `generate` will not overwrite, or a request `validate` rejects.
 - Unknown flags are errors, so a typo such as `--minfy` fails instead of being ignored.
-- `routes`, `openapi`, `validate`, `build`, `generate`, `create` and `deploy` take `--json`. stdout then carries exactly one JSON document, and failures print `{ "ok": false, "error": { "code": "ENTRY_NOT_FOUND", "message": "..." } }` there too. Error codes: `USAGE`, `ENTRY_NOT_FOUND`, `NO_APP_EXPORT`, `LOAD_FAILED`, `BAD_OUTPUT`, `NO_ROUTE`, `FILE_EXISTS`, `INVALID_NAME`, `UNKNOWN_TEMPLATE`, `DIRECTORY_NOT_EMPTY`, `NO_PLATFORM`, `UNKNOWN_TARGET`, `PLATFORM_CLI_NOT_FOUND`, `DEPLOY_FAILED`, `ENV_FILE_NOT_FOUND`, `WRITE_FAILED`, `ESBUILD_NOT_INSTALLED`, `BUILD_FAILED`.
+- `routes`, `openapi`, `validate`, `build`, `generate`, `create` and `deploy` take `--json`. stdout then carries exactly one JSON document. Command failures print `{ "ok": false, "error": { "code": "ENTRY_NOT_FOUND", "message": "..." } }` there too. A matched request that fails a `validate` schema check instead returns the validation result described below. Error codes include `USAGE`, `ENTRY_NOT_FOUND`, `NO_APP_EXPORT`, `LOAD_FAILED`, `BAD_OUTPUT`, `NO_ROUTE`, `FILE_EXISTS`, `INVALID_NAME`, `UNKNOWN_TEMPLATE`, `DIRECTORY_NOT_EMPTY`, `NO_PLATFORM`, `UNKNOWN_TARGET`, `PLATFORM_CLI_NOT_FOUND`, `DEPLOY_FAILED`, `ENV_FILE_NOT_FOUND`, `WRITE_FAILED`, `ESBUILD_NOT_INSTALLED`, `BUILD_FAILED`.
 - Colors are used only when the output is a terminal. `NO_COLOR=1` turns them off and `FORCE_COLOR=1` turns them on.
 
 ---
@@ -119,7 +119,7 @@ npx celsian openapi --out docs/openapi.json
 
 ### `celsian validate <method> <path>`
 
-Checks a request against the matched route's schemas. It uses the app's configured router and schema adapters, including TypeBox coercion for path and query values. The JSON result's `params` field contains the strings extracted by the router. The checks run without dispatching a request, so they do not include request hooks, handlers or HTTP body parsing. Exits 1 when no route matches or validation fails.
+Checks a request against the matched route's schemas. It uses the app's configured router and schema adapters, including TypeBox coercion for path and query values. The JSON result's `params` field contains the strings extracted by the router. The checks run without dispatching a request, so they do not include request hooks, handlers or HTTP body parsing. A passing check exits 0. A matched request that fails a schema check exits 1 with `ok: false`, `matched: true`, `valid: false` and details in `checked.<part>.issues`. A missing route exits 1 with the command error code `NO_ROUTE`.
 
 For older core releases without live route inspection, the CLI reconstructs the route table with the router's default options.
 
@@ -128,7 +128,7 @@ For older core releases without live route inspection, the CLI reconstructs the 
 | `--entry`, `-e <path>` | Entry file |
 | `--body`, `-b <json>` | JSON request body, or `@file` to read it from a file |
 | `--query`, `-q <string>` | Query string, e.g. `page=2&limit=10` (or put it in the path) |
-| `--json` | Print `{ ok, matched, route, params, valid, checked }`, where `checked.body.issues` is a list of `{ path, message }` |
+| `--json` | Print `{ ok, entry, matched, route, params, valid, checked }` for a matched route. Each checked part has `valid` and an `issues` array of `{ path, message }` objects |
 
 ```bash
 npx celsian validate POST /users --body '{"name":"Ada","email":"ada@example.com"}'
