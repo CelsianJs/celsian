@@ -3,7 +3,7 @@
 #   docker build -f examples/docker/Dockerfile -t celsian-api ../..
 
 # Stage 1: Build
-FROM node:22-slim AS builder
+FROM node:24-slim AS builder
 WORKDIR /app
 
 # The whole workspace is copied because pnpm needs every workspace member
@@ -23,7 +23,7 @@ WORKDIR /app/examples/docker
 RUN node build.mjs
 
 # Stage 2: Run
-FROM node:22-slim AS runner
+FROM node:24-slim AS runner
 WORKDIR /app
 
 # Copy only the built output

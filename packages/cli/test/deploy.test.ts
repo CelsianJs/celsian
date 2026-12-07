@@ -124,7 +124,7 @@ describe("getFilesForTarget", () => {
       const files = getFilesForTarget("docker");
       const content = files.find(([p]) => p === "Dockerfile")?.[1] ?? "";
       expect(content).toContain("AS builder");
-      expect(content).toContain("FROM node:20-alpine");
+      expect(content).toContain("FROM node:24-alpine");
     });
 
     it("Dockerfile runs as non-root user", () => {

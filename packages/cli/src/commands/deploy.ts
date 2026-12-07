@@ -179,7 +179,7 @@ Description: CelsianJS API deployed via AWS SAM
 
 Globals:
   Function:
-    Runtime: nodejs20.x
+    Runtime: nodejs24.x
     MemorySize: 256
     Timeout: 30
     Environment:
@@ -244,7 +244,7 @@ primary_region = "iad"
   timeout = "5s"
 `;
 
-const DOCKERFILE = `FROM node:20-alpine AS builder
+const DOCKERFILE = `FROM node:24-alpine AS builder
 WORKDIR /app
 COPY package.json package-lock.json* pnpm-lock.yaml* ./
 RUN \\
@@ -254,7 +254,7 @@ RUN \\
 COPY . .
 RUN npm run build
 
-FROM node:20-alpine
+FROM node:24-alpine
 WORKDIR /app
 # serve() binds 127.0.0.1 unless NODE_ENV=production or HOST is set, and a
 # container must listen on all interfaces to be reachable.

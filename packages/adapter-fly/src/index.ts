@@ -19,9 +19,9 @@ export interface FlyAdapterOptions {
   primaryRegion?: string;
   /** Additional regions to deploy to */
   regions?: string[];
-  /** Node.js version (default: '20') */
+  /** Node.js major for the generated image (default: '24', an LTS line) */
   nodeVersion?: string;
-  /** Health check path (default: '/api/health') */
+  /** Health check path (default: '/health', the route `app.health()` serves) */
   healthCheckPath?: string;
   /** Health check interval in ms (default: 10000) */
   healthCheckInterval?: number;
@@ -63,9 +63,9 @@ export interface DeployAdapter {
  * ```
  */
 export function flyAdapter(options: FlyAdapterOptions = {}): DeployAdapter {
-  const nodeVersion = options.nodeVersion ?? "20";
+  const nodeVersion = options.nodeVersion ?? "24";
   const primaryRegion = options.primaryRegion ?? "iad";
-  const healthCheckPath = options.healthCheckPath ?? "/api/health";
+  const healthCheckPath = options.healthCheckPath ?? "/health";
   const healthCheckInterval = options.healthCheckInterval ?? 10_000;
   const memoryMb = options.memoryMb ?? 256;
   const cpuKind = options.cpuKind ?? "shared";
@@ -192,8 +192,8 @@ FROM base AS deps
 COPY package.json package-lock.json* pnpm-lock.yaml* ./
 RUN \\
   if [ -f pnpm-lock.yaml ]; then corepack enable && pnpm install --frozen-lockfile --prod; \\
-  elif [ -f package-lock.json ]; then npm ci --production; \\
-  else npm install --production; fi
+  elif [ -f package-lock.json ]; then npm ci --omit=dev; \\
+  else npm install --omit=dev; fi
 
 # Production image
 FROM base AS runner

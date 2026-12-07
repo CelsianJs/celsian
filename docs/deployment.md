@@ -37,7 +37,7 @@ For production, use a process manager:
 pm2 start dist/server.js --name my-api
 
 # Or Docker
-FROM node:20-alpine
+FROM node:24-alpine
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --production
@@ -205,7 +205,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       Handler: dist/handler.handler
-      Runtime: nodejs20.x
+      Runtime: nodejs24.x
       MemorySize: 256
       Timeout: 30
       Events:
