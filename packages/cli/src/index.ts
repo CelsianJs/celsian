@@ -7,7 +7,7 @@ import { logger } from "./utils/logger.js";
 
 runCli(process.argv.slice(2)).then(
   (code) => {
-    // Set, not exit: `celsian dev` keeps its child process and watcher alive.
+    // Let pending CLI output flush before Node exits.
     if (code !== 0) process.exitCode = code;
   },
   (error: unknown) => {

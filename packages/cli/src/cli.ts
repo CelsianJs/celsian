@@ -29,7 +29,7 @@ import { logger } from "./utils/logger.js";
 
 interface Command {
   spec: CommandSpec;
-  run(args: ParsedCommandArgs): Promise<void>;
+  run(args: ParsedCommandArgs): Promise<number | void>;
 }
 
 const ENTRY_FLAG = { name: "entry", short: "e", value: "path", description: "Entry file that exports the app" };
@@ -78,7 +78,7 @@ export const COMMANDS: Command[] = [
     },
     async run(args) {
       printBanner();
-      await devCommand({
+      return devCommand({
         entry: stringFlag(args, "entry"),
         port: parsePort(stringFlag(args, "port")),
         host: stringFlag(args, "host"),
@@ -344,8 +344,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       console.log(commandHelp(command.spec));
       return 0;
     }
-    await command.run(args);
-    return typeof process.exitCode === "number" ? process.exitCode : 0;
+    const code = await command.run(args);
+    return code ?? (typeof process.exitCode === "number" ? process.exitCode : 0);
   } catch (error) {
     if (error instanceof CliError || error instanceof UsageError) {
       reportFailure(error, command.spec.name, json);

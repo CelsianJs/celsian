@@ -1,10 +1,15 @@
 // @celsian/cli: celsian dev command
 
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, watch } from "node:fs";
+import { existsSync, type FSWatcher, watch } from "node:fs";
+import { constants } from "node:os";
 import { resolve } from "node:path";
 import { CliError } from "../utils/cli-error.js";
 import { logger } from "../utils/logger.js";
+import { resolveTsxImport } from "../utils/tsx.js";
+
+// Allow the default HTTP and task-worker shutdown deadlines to finish.
+const CHILD_STOP_TIMEOUT = 25_000;
 
 export interface DevOptions {
   entry?: string;
@@ -14,14 +19,14 @@ export interface DevOptions {
   envFile?: string;
 }
 
-export async function devCommand(options: DevOptions = {}): Promise<void> {
+export async function devCommand(options: DevOptions = {}): Promise<number> {
   const entry = options.entry ?? "src/index.ts";
   const cwd = process.cwd();
   const entryPath = resolve(cwd, entry);
   const envFile = options.envFile ?? ".env";
   const envFilePath = resolve(cwd, envFile);
   // Load .env exactly the way the scaffold's own `npm run dev` does, via Node's
-  // --env-file (tsx forwards it). Without this, `celsian dev` and `npm run dev`
+  // --env-file. Without this, `celsian dev` and `npm run dev`
   // behave differently and a scaffolded project silently falls back to its
   // placeholder JWT_SECRET. Real environment variables still win: Node's
   // --env-file never overwrites a variable that is already set.
@@ -41,73 +46,117 @@ export async function devCommand(options: DevOptions = {}): Promise<void> {
     ]);
   }
 
+  let tsxImport: string;
+  try {
+    tsxImport = resolveTsxImport(cwd);
+  } catch (error) {
+    throw new CliError("TSX_NOT_FOUND", error instanceof Error ? error.message : String(error));
+  }
+
   logger.info(`Starting dev server: ${entry}`);
-  if (hasEnvFile) {
-    logger.dim(`  Loading environment from ${envFile}`);
-  }
+  if (hasEnvFile) logger.dim(`  Loading environment from ${envFile}`);
 
-  let child: ChildProcess | null = null;
-  let restarting = false;
+  const args = ["--import", tsxImport, ...(hasEnvFile ? [`--env-file=${envFilePath}`] : []), entryPath];
+  const env = {
+    ...process.env,
+    ...(options.port !== undefined ? { PORT: String(options.port) } : {}),
+    ...(options.host ? { HOST: options.host } : {}),
+  };
 
-  function start(): void {
-    const env = {
-      ...process.env,
-      ...(options.port ? { PORT: String(options.port) } : {}),
-      ...(options.host ? { HOST: options.host } : {}),
-    };
+  return new Promise<number>((complete, reject) => {
+    let watcher: FSWatcher | undefined;
+    let child: ChildProcess | undefined;
+    let forceStop: ReturnType<typeof setTimeout> | undefined;
+    let restarting = false;
+    let signalExitCode: number | undefined;
 
-    // Use tsx for TypeScript execution
-    const tsxArgs = hasEnvFile ? ["tsx", `--env-file=${envFilePath}`, entryPath] : ["tsx", entryPath];
-    child = spawn("npx", tsxArgs, {
-      cwd,
-      stdio: "inherit",
-      env,
-    });
+    function dispose(): void {
+      clearTimeout(forceStop);
+      watcher?.close();
+      process.off("SIGINT", onInterrupt);
+      process.off("SIGTERM", onTerminate);
+    }
 
-    child.on("exit", (code) => {
-      if (!restarting) {
-        if (code !== 0 && code !== null) {
-          logger.error(`Process exited with code ${code}`);
-        }
-      }
-    });
-  }
+    function stopChild(): void {
+      const running = child;
+      if (!running || forceStop) return;
+      running.kill("SIGTERM");
+      forceStop = setTimeout(() => {
+        logger.warn("Dev server did not stop after SIGTERM, sending SIGKILL");
+        running.kill("SIGKILL");
+      }, CHILD_STOP_TIMEOUT);
+    }
 
-  function restart(): void {
-    if (restarting) return;
-    restarting = true;
+    function shutdown(code: number): void {
+      if (signalExitCode !== undefined) return;
+      signalExitCode = code;
+      watcher?.close();
+      stopChild();
+    }
 
-    logger.dim("Restarting...");
+    const onInterrupt = () => shutdown(0);
+    const onTerminate = () => shutdown(128 + constants.signals.SIGTERM);
 
-    if (child) {
-      child.kill("SIGTERM");
-      child.on("exit", () => {
+    function onExit(code: number | null, signal: NodeJS.Signals | null): void {
+      child = undefined;
+      clearTimeout(forceStop);
+      forceStop = undefined;
+      if (signalExitCode === undefined && restarting) {
         restarting = false;
         start();
-      });
-    } else {
-      restarting = false;
-      start();
-    }
-  }
-
-  // Watch for file changes
-  const srcDir = resolve(cwd, "src");
-  try {
-    const watcher = watch(srcDir, { recursive: true }, (_event, filename) => {
-      if (filename && (filename.endsWith(".ts") || filename.endsWith(".js"))) {
-        restart();
+        return;
       }
-    });
 
-    process.on("SIGINT", () => {
-      watcher.close();
-      child?.kill("SIGTERM");
-      process.exit(0);
-    });
-  } catch {
-    logger.warn("File watching not available, running without auto-restart");
-  }
+      dispose();
+      if (signalExitCode !== undefined) {
+        complete(signalExitCode);
+      } else if (signal) {
+        logger.error(`Dev server terminated by ${signal}`);
+        complete(128 + constants.signals[signal]);
+      } else {
+        if (code) logger.error(`Dev server exited with code ${code}`);
+        complete(code ?? 1);
+      }
+    }
 
-  start();
+    function onError(error: Error): void {
+      dispose();
+      reject(new CliError("DEV_PROCESS_FAILED", `Could not run the dev server: ${error.message}`));
+    }
+
+    function start(): void {
+      try {
+        child = spawn(process.execPath, args, { cwd, stdio: "inherit", env });
+      } catch (error) {
+        onError(error as Error);
+        return;
+      }
+      child.once("error", onError);
+      child.once("exit", onExit);
+    }
+
+    function warnNoWatcher(): void {
+      watcher?.close();
+      watcher = undefined;
+      logger.warn("File watching not available, running without auto-restart");
+    }
+
+    process.on("SIGINT", onInterrupt);
+    process.on("SIGTERM", onTerminate);
+    try {
+      watcher = watch(resolve(cwd, "src"), { recursive: true }, (_event, filename) => {
+        if (signalExitCode !== undefined || restarting) return;
+        if (filename && (filename.endsWith(".ts") || filename.endsWith(".js"))) {
+          restarting = true;
+          logger.dim("Restarting...");
+          stopChild();
+        }
+      });
+      watcher.once("error", warnNoWatcher);
+    } catch {
+      warnNoWatcher();
+    }
+
+    start();
+  });
 }

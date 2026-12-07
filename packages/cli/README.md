@@ -51,6 +51,8 @@ Starts your entry file under [tsx](https://tsx.is) and restarts it when any `.ts
 
 `.env` is loaded automatically when it exists (via Node's `--env-file`), so `celsian dev` matches the `npm run dev` script in the scaffolded templates. **Real environment variables win over the file** and are never overwritten. If `.env` is absent, the command runs without it rather than failing. Passing `--env-file` explicitly makes the file required.
 
+Changes to TypeScript and JavaScript files under `src/` stop the current app before starting its replacement. When the app exits on its own, the command returns its exit status. Ctrl+C and SIGTERM stop the watcher and give the app time to shut down.
+
 ```bash
 npx celsian dev
 npx celsian dev --port 8080 --entry src/server.ts
@@ -246,7 +248,7 @@ npx celsian deploy --platform docker
 ## Notes
 
 - Requires Node.js 20 or newer.
-- `routes`, `openapi` and `validate` use the project’s installed `tsx` loader. The scaffolded templates include it as a dev dependency.
+- `dev`, `routes`, `openapi` and `validate` use the project's installed `tsx` loader. The scaffolded templates include it as a dev dependency.
 - `build` requires `esbuild` as a devDependency in your project.
 
 ## License
