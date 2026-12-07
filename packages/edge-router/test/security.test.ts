@@ -1,6 +1,6 @@
 // @celsian/edge-router -- Security tests for SSRF, ReDoS, validation, and XFF
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { compileRoute } from "../src/match.js";
 import { isInternalUrl, proxyRequest } from "../src/proxy.js";
 import type { RouteEntry } from "../src/types.js";
@@ -247,26 +247,20 @@ describe("handleUpdateRoutes -- validation", () => {
   });
 });
 
-// ── XFF default ────────────────────────────────────────────────
-describe("proxyRequest -- XFF default", () => {
-  it("does not default X-Forwarded-For to 127.0.0.1", async () => {
-    // We can't easily test the full proxy (it calls fetch), but we can verify
-    // by checking the proxyRequest with an internal origin (which returns 403
-    // before the fetch). For a real origin, we'd need to mock fetch.
-    // Instead, test indirectly: the code uses "unknown" as fallback.
-    // We verify by reading the source -- this is a structural assertion.
-
-    // Create a route with a public origin and test with a request that has
-    // no CF-Connecting-IP and no X-Forwarded-For headers.
-    // Since we can't intercept the actual fetch, we verify the internal origin
-    // path returns 403 (which validates the SSRF check works).
-    const entry: RouteEntry = { pattern: "/api", methods: ["GET"], origin: "http://localhost:3000" };
-    const compiled = compileRoute(entry);
-    const match = { route: compiled, params: {} };
-    const request = new Request("https://edge.example.com/api");
-
-    // This will be blocked by SSRF check, confirming the proxy code runs
-    const response = await proxyRequest(request, match);
-    expect(response.status).toBe(403);
+describe("proxyRequest forwarding metadata", () => {
+  it.each([undefined, "192.0.2.5"])("uses the runtime client IP when provided (%s)", async (clientIp) => {
+    const entry: RouteEntry = { pattern: "/api", methods: ["GET"], origin: "https://upstream.example" };
+    const match = { route: compileRoute(entry), params: {} };
+    const headers = new Headers({ "x-forwarded-for": "198.51.100.1" });
+    if (clientIp) headers.set("cf-connecting-ip", clientIp);
+    const fetchUpstream = vi.fn(async (_request: Request) => new Response("ok"));
+    vi.stubGlobal("fetch", fetchUpstream);
+    try {
+      const response = await proxyRequest(new Request("https://edge.example/api", { headers }), match);
+      expect(await response.text()).toBe("ok");
+      expect(fetchUpstream.mock.calls[0]?.[0].headers.get("x-forwarded-for")).toBe(clientIp ?? "unknown");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
