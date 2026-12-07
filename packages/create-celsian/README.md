@@ -105,9 +105,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
 ## Production notes for the `full` template
 
-Unless `NODE_ENV=development` is set explicitly, the full starter checks these settings before serving requests. Startup fails under either condition below.
+Unless `NODE_ENV=development` is set explicitly, the full starter checks these settings before serving requests. Startup fails under any condition below.
 
 - `JWT_SECRET` contains a scaffold placeholder or fewer than 32 bytes after trimming whitespace. Generate a random value for each deployment.
+- `CSRF_SECRET` is unset or empty. Generate one random value and set it on every instance, so a CSRF token issued by one instance verifies on the others.
 - The default proxy-based rate limiter is used without `TRUST_PROXY=true`, which would put every client in a single shared rate-limit bucket. Set `TRUST_PROXY=true` (and `TRUSTED_PROXY_HOPS` if more than one proxy sits in front of the app) so the limiter keys on the real client IP, or replace the `keyGenerator` in `src/plugins/security.ts`.
 
 The starter registers `GET /auth/token` only when `NODE_ENV=development` is set explicitly.

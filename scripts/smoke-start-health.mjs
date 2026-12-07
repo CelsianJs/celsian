@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const [template = 'full', mode = 'production'] = process.argv.slice(2);
 const env = {
   ...process.env, PORT: '0', JWT_SECRET: randomBytes(32).toString('hex'),
+  CSRF_SECRET: randomBytes(32).toString('hex'),
   TRUST_PROXY: 'true', TRUSTED_PROXY_HOPS: '1', CORS_ORIGIN: 'https://starter.example',
 };
 if (mode === 'unset') delete env.NODE_ENV;
