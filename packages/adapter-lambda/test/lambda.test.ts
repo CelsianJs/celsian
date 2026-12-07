@@ -278,8 +278,7 @@ describe("@celsian/adapter-lambda", () => {
     const handler = createLambdaHandler(app);
     const result = (await handler(createEvent({ rawPath: "/cookie" }))) as { cookies?: string[]; statusCode: number };
     expect(result.statusCode).toBe(200);
-    expect(result.cookies).toBeDefined();
-    expect(result.cookies?.length).toBeGreaterThan(0);
+    expect(result.cookies).toHaveLength(1);
     expect(result.cookies?.[0]).toContain("session=abc123");
   });
 
@@ -415,7 +414,7 @@ describe("@celsian/adapter-lambda (API Gateway v1 / REST)", () => {
     const result = (await handler(createV1Event({ path: "/cookie" }))) as APIGatewayProxyResultV1;
 
     expect(result.statusCode).toBe(200);
-    expect(result.multiValueHeaders?.["set-cookie"]).toBeDefined();
+    expect(result.multiValueHeaders?.["set-cookie"]).toHaveLength(1);
     expect(result.multiValueHeaders?.["set-cookie"]?.[0]).toContain("session=v1cookie");
     // v1/ALB results must not use the v2 cookies array
     expect((result as { cookies?: string[] }).cookies).toBeUndefined();

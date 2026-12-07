@@ -256,10 +256,9 @@ async function convertResponse(response: Response): Promise<ConvertedResponse> {
   // A response with a Content-Encoding is compressed bytes whatever its
   // Content-Type says. The type describes the payload BEFORE encoding, so
   // `application/json` + `content-encoding: gzip` (what @celsian/compress
-  // produces) used to be classified as text, read with `response.text()` and
-  // returned with `isBase64Encoded: false`. Decoding gzip as UTF-8 replaces
-  // every invalid byte sequence with U+FFFD, so the client would receive a body
-  // labelled gzip that no longer gunzips. Encoded bodies always go out base64.
+  // produces) must not be read with `response.text()`: decoding gzip as UTF-8
+  // replaces every invalid byte sequence with U+FFFD, and the client would get
+  // a body labelled gzip that does not gunzip. Encoded bodies always go out base64.
   const isEncoded = (response.headers.get("content-encoding") ?? "").trim() !== "";
   const isBinary = isEncoded || (essence !== "" && !isText);
 
@@ -280,37 +279,21 @@ async function convertResponse(response: Response): Promise<ConvertedResponse> {
 }
 
 async function responseToV2Result(response: Response): Promise<APIGatewayProxyStructuredResultV2> {
-  const { statusCode, headers, cookies, body, isBase64Encoded } = await convertResponse(response);
-  return {
-    statusCode,
-    headers,
-    body,
-    isBase64Encoded,
-    ...(cookies.length > 0 ? { cookies } : {}),
-  };
+  const { cookies, ...result } = await convertResponse(response);
+  return cookies.length === 0 ? result : { ...result, cookies };
 }
 
 async function responseToV1Result(
   response: Response,
   usesMultiValueHeaders: boolean,
 ): Promise<APIGatewayProxyResultV1> {
-  const { statusCode, headers, cookies, body, isBase64Encoded } = await convertResponse(response);
-  const result: APIGatewayProxyResultV1 = { statusCode, headers, body, isBase64Encoded };
+  const { cookies, ...responseFields } = await convertResponse(response);
+  const result: APIGatewayProxyResultV1 = responseFields;
+  const firstCookie = cookies[0];
+  if (firstCookie === undefined) return result;
 
-  if (cookies.length > 0) {
-    if (usesMultiValueHeaders) {
-      // ALB with multi-value headers enabled / REST API: set-cookie as multiValueHeaders
-      result.multiValueHeaders = { "set-cookie": cookies };
-    } else if (cookies.length === 1) {
-      result.headers = { ...headers, "set-cookie": cookies[0] as string };
-    } else {
-      // Single-value header mode cannot carry duplicate keys; include
-      // multiValueHeaders (REST APIs honour it) plus the first cookie as fallback.
-      result.headers = { ...headers, "set-cookie": cookies[0] as string };
-      result.multiValueHeaders = { "set-cookie": cookies };
-    }
-  }
-
+  if (!usesMultiValueHeaders) result.headers = { ...responseFields.headers, "set-cookie": firstCookie };
+  if (usesMultiValueHeaders || cookies.length > 1) result.multiValueHeaders = { "set-cookie": cookies };
   return result;
 }
 
