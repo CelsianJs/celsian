@@ -246,7 +246,7 @@ npx celsian deploy --platform docker
 ## Notes
 
 - Requires Node.js 20 or newer.
-- `dev`, `routes`, `openapi` and `validate` shell out to `npx tsx`, so `tsx` must be resolvable (the scaffolded templates include it as a devDependency).
+- `routes`, `openapi` and `validate` use the project’s installed `tsx` loader. The scaffolded templates include it as a dev dependency.
 - `build` requires `esbuild` as a devDependency in your project.
 
 ## License

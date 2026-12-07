@@ -278,18 +278,18 @@ async function main(): Promise<void> {
   const mod = (await import(entryUrl)) as { default?: unknown; app?: unknown };
   const exportName = isApp(mod.default) ? "default" : isApp(mod.app) ? "app" : null;
   if (!exportName) {
-    console.error(NO_APP_MARKER);
-    process.exit(1);
+    process.stderr.write(`${NO_APP_MARKER}\n`, () => process.exit(1));
+    return;
   }
   const app = (exportName === "default" ? mod.default : mod.app) as ProbedApp;
   const result = await answer(app, request);
-  console.log(RESULT_MARKER + JSON.stringify({ exportName, result }));
-  // The entry may have called serve(app), leaving a listening server that
-  // keeps the event loop alive: exit explicitly now that the answer is out.
-  process.exit(0);
+  // Drain the answer before exiting. stdout is a pipe and a large route
+  // table can still be buffered when write() returns. The entry may leave a
+  // listening server running, so exit explicitly once the write completes.
+  process.stdout.write(`\n${RESULT_MARKER}${JSON.stringify({ exportName, result })}\n`, () => process.exit(0));
 }
 
 main().catch((error: unknown) => {
-  console.error(error instanceof Error ? (error.stack ?? error.message) : String(error));
-  process.exit(1);
+  const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  process.stderr.write(`${detail}\n`, () => process.exit(1));
 });

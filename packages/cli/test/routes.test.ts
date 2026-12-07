@@ -1,13 +1,16 @@
 // @celsian/cli -- `celsian routes` integration tests
-// Runs the real loader (temp .mts file + npx tsx) against fixture apps.
+// Runs the real TypeScript loader against fixture apps.
 
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routesCommand } from "../src/commands/routes.js";
+import { probeApp } from "../src/utils/app-entry.js";
 
 const FIXTURES = join(import.meta.dirname, "fixtures");
 
-// Spawning `npx tsx` per test is slow -- allow generous timeouts.
+// Allow for the loader process to boot on a busy runner.
 const SPAWN_TIMEOUT = 120_000;
 
 describe("routes command (integration)", () => {
@@ -30,6 +33,7 @@ describe("routes command (integration)", () => {
   afterEach(() => {
     process.chdir(originalCwd);
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   it(
@@ -65,6 +69,8 @@ describe("routes command (integration)", () => {
     "fails with NO_APP_EXPORT when the entry has no app export",
     async () => {
       process.chdir(join(FIXTURES, "no-app"));
+      // The project loader should work without npm or a package bin on PATH.
+      vi.stubEnv("PATH", "");
       await expect(routesCommand()).rejects.toMatchObject({
         code: "NO_APP_EXPORT",
         message: expect.stringContaining("does not export a CelsianApp"),
@@ -72,6 +78,31 @@ describe("routes command (integration)", () => {
     },
     SPAWN_TIMEOUT,
   );
+
+  it("reads a route table larger than the child stdout pipe", async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "celsian-cli-routes-"));
+    try {
+      const entry = join(scratch, "routes.mts");
+      const count = 1200;
+      writeFileSync(
+        entry,
+        `
+        export const app = {
+          getRoutes: () => Array.from({ length: ${count} }, (_, index) => ({
+            method: "GET",
+            url: "/reports/" + index + "/" + "summary".repeat(32),
+            kind: "serverless",
+          })),
+        };
+      `,
+      );
+      const { routes } = await probeApp(entry, FIXTURES);
+      expect(routes).toHaveLength(count);
+      expect(routes.at(-1)?.url).toBe(`/reports/${count - 1}/${"summary".repeat(32)}`);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
 
   it("fails with ENTRY_NOT_FOUND when the entry file does not exist", async () => {
     process.chdir(FIXTURES);

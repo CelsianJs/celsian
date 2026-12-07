@@ -480,7 +480,7 @@ describe("runCli: routes, openapi, validate (integration)", () => {
     async () => {
       const cwd = join(FIXTURES, "schema-routes");
       const ok = await cli(["validate", "POST", "/users", "--body", '{"name":"Ada","email":"ada@example.com"}'], cwd);
-      expect(ok.code).toBe(0);
+      expect(ok.code, ok.stderr).toBe(0);
       expect(ok.stdout).toContain("body valid");
 
       const bad = await cli(["validate", "post", "/users", "--body", '{"name":"","email":"nope"}', "--json"], cwd);

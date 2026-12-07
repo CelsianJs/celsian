@@ -7,6 +7,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { NO_APP_MARKER, type ProbeRequest, RESULT_MARKER, type RouteSummary } from "../probe/protocol.js";
 
+import { resolveTsxImport } from "./tsx.js";
+
 const execFileAsync = promisify(execFile);
 
 /** Entry files probed, in order, when no explicit entry is given. */
@@ -72,18 +74,13 @@ export async function runProbe<T>(
 ): Promise<{ exportName: "default" | "app"; result: T }> {
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync("npx", ["tsx", loaderPath()], {
+    ({ stdout } = await execFileAsync(process.execPath, ["--import", resolveTsxImport(cwd), loaderPath()], {
       cwd,
       encoding: "utf-8",
-      // This budget covers an `npx tsx` COLD START, not the user's app doing
-      // work, so it has to absorb module resolution and a TypeScript transpile
-      // on a machine that may be busy. Unloaded it completes in well under a
-      // second; on a loaded CI runner (or a laptop mid-build) it was observed
-      // hitting the old 30s ceiling and failing a green build for no reason.
-      // Overshooting here costs nothing in the normal case: the process exits
-      // as soon as it has answered, and the timeout is only ever reached when
-      // something is genuinely wrong.
+      // Bound the trusted entry's initialization, including apps that start
+      // a server and install their own SIGTERM handler.
       timeout: 120_000,
+      killSignal: "SIGKILL",
       maxBuffer: 64 * 1024 * 1024,
       env: {
         ...process.env,
