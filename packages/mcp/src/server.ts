@@ -93,7 +93,10 @@ export function createCelsianMcpServer(options: CelsianMcpOptions = {}): McpServ
       inputSchema: {
         method: z.string().describe("HTTP method, e.g. POST"),
         path: z.string().describe("Request path starting with /, optionally with ?query"),
-        body: z.unknown().optional().describe("JSON request body"),
+        body: z
+          .unknown()
+          .optional()
+          .describe('JSON request body: a value, or a string holding a JSON document such as \'{"name":"Ada"}\''),
         query: z.string().optional().describe("Query string, e.g. page=2&limit=10"),
         entry: entryParam,
       },
@@ -101,7 +104,7 @@ export function createCelsianMcpServer(options: CelsianMcpOptions = {}): McpServ
     },
     async ({ method, path, body, query, entry }) => {
       const args = ["validate", method, path, ...entryArgs(entry)];
-      if (body !== undefined) args.push("--body", JSON.stringify(body));
+      if (body !== undefined) args.push("--body", bodyArgument(body));
       if (query !== undefined && query !== "") args.push("--query", query);
       return cli(args, cwd);
     },
@@ -147,4 +150,23 @@ export function createCelsianMcpServer(options: CelsianMcpOptions = {}): McpServ
   );
 
   return server;
+}
+
+/**
+ * The `--body` argument for `celsian validate`. Clients often send the body as
+ * a JSON-encoded string rather than a value; stringifying that again turned
+ * `'{"name":"Ada"}'` into a JSON string literal, which every object schema
+ * rejects. A string that parses as JSON is passed through as the document it
+ * is. Any other string is a string value and is encoded as one.
+ */
+export function bodyArgument(body: unknown): string {
+  if (typeof body === "string") {
+    try {
+      JSON.parse(body);
+      return body;
+    } catch {
+      // Not a JSON document: send it as a JSON string value.
+    }
+  }
+  return JSON.stringify(body);
 }

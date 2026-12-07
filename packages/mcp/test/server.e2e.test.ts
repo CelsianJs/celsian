@@ -131,6 +131,14 @@ describe("@celsian/mcp over stdio", () => {
       expect(valid.isError).toBeUndefined();
       expect(parse(valid)).toMatchObject({ ok: true, matched: true, valid: true, route: { url: "/users" } });
 
+      // The same body sent as a JSON-encoded string, as many clients do.
+      const encoded = await call("validate_request", {
+        method: "POST",
+        path: "/users",
+        body: JSON.stringify({ name: "Ada", email: "ada@example.com" }),
+      });
+      expect(parse(encoded)).toMatchObject({ ok: true, matched: true, valid: true });
+
       // Failing validation is an answer, not a tool error.
       const invalid = await call("validate_request", { method: "POST", path: "/users", body: { name: "Ada" } });
       expect(invalid.isError).toBeUndefined();
