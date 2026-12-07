@@ -135,7 +135,7 @@ export class CelsianApp {
     "content-type": "application/json; charset=utf-8",
   };
 
-  private router = new Router();
+  private readonly router: Router;
   private rootContext: EncapsulationContext;
   private pluginContext: PluginContext;
   /** Shared registry that resolves every route's hook chain from its context chain. */
@@ -185,6 +185,7 @@ export class CelsianApp {
   private readonly usingNoopLogger: boolean;
 
   constructor(private options: CelsianAppOptions = {}) {
+    this.router = new Router(options.router);
     this.rootContext = new EncapsulationContext(null, options.prefix ?? "", this.router);
     this.pluginContext = this.rootContext.toPluginContext();
     this.scopes = this.rootContext.scopes;

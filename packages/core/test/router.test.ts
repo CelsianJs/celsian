@@ -160,3 +160,26 @@ describe("conflicting names at one path position", () => {
     expect(() => app.post("/static/*rest", () => "rest")).toThrow(/Conflicting wildcard names/);
   });
 });
+
+describe("createApp({ router }) options", () => {
+  it("ignoreTrailingSlash: false makes /users/ a different path", async () => {
+    const loose = createApp({ logger: false });
+    const strict = createApp({ logger: false, router: { ignoreTrailingSlash: false } });
+    for (const app of [loose, strict]) app.get("/users", () => ({ ok: true }));
+
+    expect((await loose.inject({ url: "/users/" })).status).toBe(200);
+    expect((await strict.inject({ url: "/users/" })).status).toBe(404);
+    expect((await strict.inject({ url: "/users" })).status).toBe(200);
+  });
+
+  it("strictParams: true answers 400 for a param that decodes to a slash", async () => {
+    const loose = createApp({ logger: false });
+    const strict = createApp({ logger: false, router: { strictParams: true } });
+    for (const app of [loose, strict]) app.get("/files/:name", (req) => ({ name: req.params.name }));
+
+    expect(await (await loose.inject({ url: "/files/a%2Fb" })).json()).toEqual({ name: "a/b" });
+    const refused = await strict.inject({ url: "/files/a%2Fb" });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { code: string }).code).toBe("INVALID_PATH_PARAM");
+  });
+});

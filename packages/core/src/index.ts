@@ -58,6 +58,7 @@ export type { ConfinedRead, SendFileOptions } from "./reply.js";
 export { createReply, readConfinedFile } from "./reply.js";
 export { buildRequest, resolveClientIp, setRemoteAddress } from "./request.js";
 export { isStatusKeyedResponseMap, resolveResponseSchema } from "./response-schema.js";
+export type { RouterOptions } from "./router.js";
 export { Router } from "./router.js";
 export type { ServeOptions, ServeResult } from "./serve.js";
 export { nodeToWebRequest, ServeListenError, serve, writeWebResponse } from "./serve.js";

@@ -524,6 +524,16 @@ export interface CelsianAppOptions {
    * always honored when `trustProxy` is enabled.
    */
   trustedHosts?: string[];
+  /**
+   * How the router treats request paths: `ignoreTrailingSlash` (default
+   * `true`, `/users/` matches `/users`) and `strictParams` (default `false`;
+   * `true` answers 400 `INVALID_PATH_PARAM` for a param that decodes to a
+   * value containing `/`, `\` or NUL).
+   *
+   * @example
+   * createApp({ router: { ignoreTrailingSlash: false, strictParams: true } })
+   */
+  router?: import("./router.js").RouterOptions;
   /** Enable structured logging. true = default logger, or pass Logger instance */
   logger?: boolean | import("./logger.js").Logger;
   /** Max request body size in bytes (default: 1MB). Set to 0 to disable. */
