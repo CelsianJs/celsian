@@ -41,14 +41,15 @@ type NodeWebSocketServerClass = new (options: Record<string, unknown>) => NodeWe
 /** The parts of Bun's and Deno's globals that serve() uses; neither is typed in this package. */
 interface RuntimeGlobals {
   Bun?: {
-    serve(options: { port: number; hostname: string; fetch: CelsianApp["fetch"] }): { stop(): void };
+    serve(options: { port: number; hostname: string; fetch: CelsianApp["fetch"] }): { port: number; stop(): void };
   };
   Deno?: {
     addSignalListener?(signal: "SIGTERM" | "SIGINT", handler: () => void): void;
+    removeSignalListener?(signal: "SIGTERM" | "SIGINT", handler: () => void): void;
     serve(
       options: { port: number; hostname: string; signal: AbortSignal; onListen(): void },
       handler: CelsianApp["fetch"],
-    ): unknown;
+    ): { addr: { port: number; hostname: string }; finished: Promise<void> };
   };
 }
 
@@ -140,10 +141,6 @@ export async function serve(app: CelsianApp, options: ServeOptions = {}): Promis
     if (err instanceof ConfigLoadError) throw err;
     // Any other unexpected failure (e.g. importing config.js itself): keep defaults.
   }
-
-  // Start task worker and cron scheduler
-  app.startWorker();
-  app.startCron();
 
   // Precedence (matches PORT): explicit option > env var > config file/default
   const port = options.port ?? parseInt(process.env.PORT || String(configPort), 10);
@@ -256,10 +253,8 @@ function installFatalErrorHandlers(app: CelsianApp, options: ServeOptions, shutd
     handling = true;
 
     const err = error instanceof Error ? error : new Error(String(error));
-    // A startup failure we already explained is a one-line fix, not a crash.
-    // `serve(app)` is normally called without being awaited, so it arrives here
-    // as an unhandled rejection, and the usual framing plus a node:net stack
-    // makes "port 3000 is busy" look like the framework fell over.
+    // Keep the developer guidance when a running server sees a listen error
+    // from an unhandled rejection elsewhere in the process.
     const explained = err instanceof ServeListenError;
     app.log.fatal(explained ? err.message : `${kind}, shutting down`, {
       type: kind,
@@ -304,12 +299,68 @@ function installSignalHandlers(handleShutdown: () => void): () => void {
   };
 }
 
-/** Shared teardown: stop worker, cron, and run user cleanup hook. */
 async function teardownApp(app: CelsianApp, options: ServeOptions): Promise<void> {
-  await app.stopWorker();
-  app.stopCron();
-  if (options.onShutdown) {
-    await options.onShutdown();
+  try {
+    await app.stopWorker();
+  } finally {
+    app.stopCron();
+  }
+  await options.onShutdown?.();
+}
+
+/** Activate app resources only after the runtime has successfully bound a listener. */
+async function activateServer(
+  app: CelsianApp,
+  options: ServeOptions,
+  stopServer: () => Promise<void> | void,
+  ready: () => void,
+  installSignals = installSignalHandlers,
+): Promise<ServeResult> {
+  let shutdown: Promise<void> | undefined;
+  const close = () => {
+    shutdown ??= Promise.resolve()
+      .then(async () => {
+        try {
+          app.log.info("shutting down gracefully");
+        } finally {
+          try {
+            await stopServer();
+          } finally {
+            await teardownApp(app, options);
+          }
+        }
+      })
+      .finally(() => {
+        options.signal?.removeEventListener("abort", onSignal);
+        detachFatal();
+        detachSignals();
+      });
+    return shutdown;
+  };
+  const onSignal = () => {
+    void close().catch((error) => {
+      console.error("[celsian] error during shutdown:", error);
+      process.exitCode = 1;
+    });
+  };
+  const detachSignals = installSignals(onSignal);
+  const detachFatal = installFatalErrorHandlers(app, options, close);
+  options.signal?.addEventListener("abort", onSignal, { once: true });
+
+  try {
+    if (options.signal?.aborted) {
+      await close();
+    } else {
+      app.startWorker();
+      app.startCron();
+      ready();
+    }
+    return { close };
+  } catch (error) {
+    await close().catch(() => {
+      // Preserve the original startup error.
+    });
+    throw error;
   }
 }
 
@@ -385,11 +436,8 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
   });
 
   // Graceful shutdown
-  const handleShutdown = async () => {
-    if (shuttingDown) return;
+  const stopServer = async () => {
     shuttingDown = true;
-
-    app.log.info("shutting down gracefully");
 
     // Stop accepting new connections. The callback fires only after Node has
     // closed every tracked HTTP connection, including responses still flushing
@@ -436,18 +484,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
       }
       await Promise.race([serverClosedPromise, new Promise((resolve) => setTimeout(resolve, 50))]);
     }
-
-    await teardownApp(app, options);
-    detachSignals();
-    detachFatal();
   };
-
-  const detachSignals = installSignalHandlers(handleShutdown);
-  const detachFatal = installFatalErrorHandlers(app, options, handleShutdown);
-
-  if (options.signal) {
-    options.signal.addEventListener("abort", () => handleShutdown());
-  }
 
   // WebSocket upgrade handling (requires the optional peer dependency 'ws')
   if (app.wsRegistry.hasAnyHandlers()) {
@@ -643,27 +680,25 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
   const familyNote =
     host !== boundAddress && boundFamily ? ` ("${host}" resolved to ${boundFamily} ${boundAddress})` : "";
 
-  app.log.info(`Server running at http://${displayHost}:${boundPort}${familyNote}`);
-  // Only echo the human-readable line when there is no structured logger, so a
-  // JSON log stream never gets a stray plain-text line on boot.
-  announce(app, `[celsian] Server running at http://${displayHost}:${boundPort}${familyNote}`);
+  return activateServer(app, options, stopServer, () => {
+    app.log.info(`Server running at http://${displayHost}:${boundPort}${familyNote}`);
+    // Only echo the human-readable line when there is no structured logger, so a
+    // JSON log stream never gets a stray plain-text line on boot.
+    announce(app, `[celsian] Server running at http://${displayHost}:${boundPort}${familyNote}`);
 
-  // Loopback binds are unreachable from outside a container, almost always a
-  // misconfiguration in production (Docker/Fly/Railway health checks fail).
-  const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
-  if (isProduction() && (LOOPBACK.has(boundAddress) || LOOPBACK.has(host))) {
-    const note =
-      `[celsian] note: production server is bound to loopback (${boundAddress}), ` +
-      "it will be unreachable from outside this machine/container. Set HOST=0.0.0.0 (or serve({ host: '0.0.0.0' })) to accept external traffic.";
-    app.log.warn(note);
-    announce(app, note, "warn");
-  }
+    // Loopback binds are unreachable from outside a container, almost always a
+    // misconfiguration in production (Docker/Fly/Railway health checks fail).
+    const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
+    if (isProduction() && (LOOPBACK.has(boundAddress) || LOOPBACK.has(host))) {
+      const note =
+        `[celsian] note: production server is bound to loopback (${boundAddress}), ` +
+        "it will be unreachable from outside this machine/container. Set HOST=0.0.0.0 (or serve({ host: '0.0.0.0' })) to accept external traffic.";
+      app.log.warn(note);
+      announce(app, note, "warn");
+    }
 
-  options.onReady?.({ port: boundPort, host: boundAddress });
-
-  return {
-    close: () => handleShutdown(),
-  };
+    options.onReady?.({ port: boundPort, host: boundAddress });
+  });
 }
 
 function serveBun(
@@ -672,44 +707,19 @@ function serveBun(
   port: number,
   host: string,
   options: ServeOptions,
-): ServeResult {
+): Promise<ServeResult> {
   warnWSUnsupported(app, "Bun");
-  const server = bun.serve({
-    port,
-    hostname: host,
-    fetch: app.fetch,
-  });
-
-  let shuttingDown = false;
-
-  const handleShutdown = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-
-    app.log.info("shutting down gracefully");
-
-    // Stop accepting new connections
-    server.stop();
-
-    await teardownApp(app, options);
-    detachSignals();
-    detachFatal();
-  };
-
-  const detachSignals = installSignalHandlers(handleShutdown);
-  const detachFatal = installFatalErrorHandlers(app, options, handleShutdown);
-
-  if (options.signal) {
-    options.signal.addEventListener("abort", () => handleShutdown());
-  }
-
-  app.log.info(`Server running at http://${host}:${port}`);
-  announce(app, `[celsian] Server running at http://${host}:${port}`);
-  options.onReady?.({ port, host });
-
-  return {
-    close: () => handleShutdown(),
-  };
+  const server = bun.serve({ port, hostname: host, fetch: app.fetch });
+  return activateServer(
+    app,
+    options,
+    () => server.stop(),
+    () => {
+      app.log.info(`Server running at http://${host}:${server.port}`);
+      announce(app, `[celsian] Server running at http://${host}:${server.port}`);
+      options.onReady?.({ port: server.port, host });
+    },
+  );
 }
 
 function serveDeno(
@@ -718,59 +728,43 @@ function serveDeno(
   port: number,
   host: string,
   options: ServeOptions,
-): ServeResult {
+): Promise<ServeResult> {
   warnWSUnsupported(app, "Deno");
   const controller = new AbortController();
-  let shuttingDown = false;
+  const server = deno.serve({ port, hostname: host, signal: controller.signal, onListen() {} }, app.fetch);
 
-  const handleShutdown = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-
-    app.log.info("shutting down gracefully");
-
-    // Stop accepting new connections
-    controller.abort();
-
-    await teardownApp(app, options);
-    detachFatal();
+  const installDenoSignals = (onSignal: () => void) => {
+    const registered: ("SIGTERM" | "SIGINT")[] = [];
+    for (const signal of ["SIGTERM", "SIGINT"] as const) {
+      try {
+        if (deno.addSignalListener && deno.removeSignalListener) {
+          deno.addSignalListener(signal, onSignal);
+          registered.push(signal);
+        }
+      } catch {
+        // Signal listening may be unavailable on this platform.
+      }
+    }
+    return () => {
+      for (const signal of registered) deno.removeSignalListener?.(signal, onSignal);
+    };
   };
 
-  // Register signal listeners, wrap in try/catch since Deno permissions may not allow signal listening
-  try {
-    deno.addSignalListener?.("SIGTERM", () => handleShutdown());
-  } catch {
-    // Signal listening not permitted
-  }
-  try {
-    deno.addSignalListener?.("SIGINT", () => handleShutdown());
-  } catch {
-    // Signal listening not permitted
-  }
-
-  const detachFatal = installFatalErrorHandlers(app, options, handleShutdown);
-
-  if (options.signal) {
-    options.signal.addEventListener("abort", () => handleShutdown());
-  }
-
-  deno.serve(
-    {
-      port,
-      hostname: host,
-      signal: controller.signal,
-      onListen() {
-        app.log.info(`Server running at http://${host}:${port}`);
-        announce(app, `[celsian] Server running at http://${host}:${port}`);
-        options.onReady?.({ port, host });
-      },
+  return activateServer(
+    app,
+    options,
+    () => {
+      controller.abort();
+      return server.finished;
     },
-    app.fetch,
+    () => {
+      const { hostname, port } = server.addr;
+      app.log.info(`Server running at http://${hostname}:${port}`);
+      announce(app, `[celsian] Server running at http://${hostname}:${port}`);
+      options.onReady?.({ port, host: hostname });
+    },
+    installDenoSignals,
   );
-
-  return {
-    close: () => handleShutdown(),
-  };
 }
 
 /** Warn at startup when `.ws()` handlers are registered on a runtime without upgrade wiring. */

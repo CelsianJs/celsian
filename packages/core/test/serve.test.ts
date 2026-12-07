@@ -132,13 +132,15 @@ describe("serve (Node)", () => {
   });
 
   it("warns that WebSocket routes are not supported on Bun (CORE-07)", async () => {
-    vi.stubGlobal("Bun", { serve: () => ({ stop: () => {} }) });
+    vi.stubGlobal("Bun", { serve: () => ({ port: 12345, stop: () => {} }) });
 
     const app = createApp();
     app.ws("/chat", { message: () => {} });
 
-    const { close } = await serve(app, { port: 0, host: "127.0.0.1" });
+    const onReady = vi.fn();
+    const { close } = await serve(app, { port: 0, host: "127.0.0.1", onReady });
     try {
+      expect(onReady).toHaveBeenCalledWith({ port: 12345, host: "127.0.0.1" });
       const bunWarnings = warnSpy.mock.calls.map((c) => String(c[0])).filter((m) => m.includes("not supported on Bun"));
       expect(bunWarnings.length).toBe(1);
     } finally {
