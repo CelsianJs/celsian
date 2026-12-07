@@ -1,7 +1,7 @@
 // @celsian/core -- CORS plugin
 
 import { CelsianError } from "../errors.js";
-import type { HookHandler, PluginFunction } from "../types.js";
+import type { HookHandler, PluginFunction, RouteHandler } from "../types.js";
 
 export interface CORSOptions {
   origin?: string | string[] | ((origin: string) => boolean);
@@ -59,49 +59,50 @@ export function cors(options: CORSOptions = {}): PluginFunction {
   }
 
   return function corsPlugin(app) {
-    // Register catch-all OPTIONS route for preflight
-    app.route({
-      method: "OPTIONS",
-      url: "/*path",
-      handler(request, _reply) {
-        const origin = request.headers.get("origin") ?? "";
-        const allowOrigin = resolveOriginHeader(origin, opts);
+    const preflight: RouteHandler = (request) => {
+      const origin = request.headers.get("origin") ?? "";
+      const allowOrigin = resolveOriginHeader(origin, opts);
 
-        // Don't leak CORS headers to disallowed origins
-        if (!allowOrigin) {
-          return new Response(null, {
-            status: 204,
-            headers: varyByOrigin ? { vary: "Origin" } : undefined,
-          });
+      // Don't leak CORS headers to disallowed origins
+      if (!allowOrigin) {
+        return new Response(null, {
+          status: 204,
+          headers: varyByOrigin ? { vary: "Origin" } : undefined,
+        });
+      }
+
+      const headers: Record<string, string> = {};
+      if (varyByOrigin) headers.vary = "Origin";
+      headers["access-control-allow-origin"] = allowOrigin;
+      headers["access-control-allow-methods"] = opts.methods.join(", ");
+
+      if (opts.allowedHeaders.length > 0) {
+        headers["access-control-allow-headers"] = opts.allowedHeaders.join(", ");
+      } else {
+        // The response depends on this field even when the request omits it.
+        headers.vary = varyByOrigin ? "Origin, Access-Control-Request-Headers" : "Access-Control-Request-Headers";
+        const requestedHeaders = request.headers.get("access-control-request-headers");
+        if (requestedHeaders) {
+          headers["access-control-allow-headers"] = requestedHeaders;
         }
+      }
 
-        const headers: Record<string, string> = {};
-        if (varyByOrigin) headers.vary = "Origin";
-        headers["access-control-allow-origin"] = allowOrigin;
-        headers["access-control-allow-methods"] = opts.methods.join(", ");
+      if (opts.credentials) {
+        headers["access-control-allow-credentials"] = "true";
+      }
 
-        if (opts.allowedHeaders.length > 0) {
-          headers["access-control-allow-headers"] = opts.allowedHeaders.join(", ");
-        } else {
-          // The response depends on this field even when the request omits it.
-          headers.vary = varyByOrigin ? "Origin, Access-Control-Request-Headers" : "Access-Control-Request-Headers";
-          const requestedHeaders = request.headers.get("access-control-request-headers");
-          if (requestedHeaders) {
-            headers["access-control-allow-headers"] = requestedHeaders;
-          }
-        }
+      if (opts.maxAge > 0) {
+        headers["access-control-max-age"] = String(opts.maxAge);
+      }
 
-        if (opts.credentials) {
-          headers["access-control-allow-credentials"] = "true";
-        }
-
-        if (opts.maxAge > 0) {
-          headers["access-control-max-age"] = String(opts.maxAge);
-        }
-
-        return new Response(null, { status: 204, headers });
-      },
-    });
+      return new Response(null, { status: 204, headers });
+    };
+    // `/*path` needs at least one segment, so `/` gets its own route. An app
+    // that registered its own `OPTIONS /` first keeps it.
+    app.route({ method: "OPTIONS", url: "/*path", handler: preflight });
+    if (!app.getRoutes().some((route) => route.method === "OPTIONS" && route.url === "/")) {
+      app.route({ method: "OPTIONS", url: "/", handler: preflight });
+    }
 
     // Actual request CORS headers
     const sendHook: HookHandler = (request, reply) => {
