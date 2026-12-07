@@ -58,6 +58,52 @@ const describeRedis = reachable ? describe : describe.skip;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** The ioredis commands RedisQueue sends. */
+const QUEUE_COMMANDS = new Set([
+  "eval",
+  "lpush",
+  "rpush",
+  "rpop",
+  "lrem",
+  "lrange",
+  "lindex",
+  "llen",
+  "zadd",
+  "zcard",
+  "hset",
+  "hdel",
+  "ltrim",
+  "del",
+]);
+
+/**
+ * A real Redis client whose N-th queue command, counted from failCall(N),
+ * rejects as a dropped connection would. failCall(0) disarms it.
+ */
+function flakyClient(): { client: Redis; failCall: (n: number) => void } {
+  const real = new Redis(REDIS_URL);
+  let failAt = 0;
+  let calls = 0;
+  const client = new Proxy(real, {
+    get(target, key) {
+      const value = Reflect.get(target, key);
+      if (typeof value !== "function") return value;
+      if (typeof key !== "string" || !QUEUE_COMMANDS.has(key)) return value.bind(target);
+      return async (...args: unknown[]) => {
+        if (failAt > 0 && ++calls === failAt) throw new Error("simulated connection reset");
+        return Reflect.apply(value, target, args);
+      };
+    },
+  });
+  return {
+    client,
+    failCall(n: number) {
+      failAt = n;
+      calls = 0;
+    },
+  };
+}
+
 let prefixCounter = 0;
 
 describeRedis("RedisQueue (real Redis)", () => {
@@ -134,6 +180,34 @@ describeRedis("RedisQueue (real Redis)", () => {
       const retried = await queue.pop();
       expect(retried?.id).toBe("msg-3");
       expect(retried?.attempt).toBe(1);
+    });
+
+    it.each([
+      [1, 0],
+      [2, 0],
+      [3, 0],
+      [1, 1000],
+      [2, 1000],
+      [3, 1000],
+    ])("a nack whose Redis command %i fails (delay %i) loses nothing", async (failAt, delay) => {
+      makeQueue(); // flushed and closed by afterEach
+      const flaky = flakyClient();
+      const queue = new RedisQueue({ client: flaky.client, prefix, visibilityTimeout: 100 });
+      await queue.push(message("nack-fault"));
+      const job = await queue.pop();
+      expect(job?.id).toBe("nack-fault");
+
+      flaky.failCall(failAt);
+      await queue.nack("nack-fault", delay, job?.leaseToken).catch(() => undefined);
+      flaky.failCall(0);
+
+      // A failed nack leaves the delivery in flight under its lease, and the
+      // reaper hands it out again once the lease expires.
+      await sleep(150);
+      await queue.reap();
+      expect(await queue.inFlightSize()).toBe(0);
+      expect(await queue.size()).toBe(1);
+      await flaky.client.quit();
     });
 
     it("records failure history across nacks", async () => {
@@ -447,6 +521,37 @@ describeRedis("RedisQueue (real Redis)", () => {
       expect(await queue.deadLetterSize()).toBe(1);
       expect(await queue.purgeDeadLetters()).toBe(1);
       expect(await queue.deadLetterSize()).toBe(0);
+    });
+
+    it.each([1, 2, 3])("redriveDeadLetters() keeps a valid entry when its Redis command %i fails", async (failAt) => {
+      const errors: string[] = [];
+      makeQueue(); // flushed and closed by afterEach
+      const flaky = flakyClient();
+      const queue = new RedisQueue({ client: flaky.client, prefix, onError: (e) => errors.push(e.message) });
+      await queue.deadLetter({ message: message("dlq-fault"), error: "boom", failures: [], deadLetteredAt: 1 });
+
+      flaky.failCall(failAt);
+      await queue.redriveDeadLetters().catch(() => 0);
+      flaky.failCall(0);
+
+      // The job is either re-queued or still dead-lettered, never neither.
+      expect((await queue.size()) + (await queue.deadLetterSize())).toBe(1);
+      expect(errors.filter((m) => m.includes("unparseable"))).toEqual([]);
+      await flaky.client.quit();
+    });
+
+    it.each([1, 2, 3])("redriveDeadLetter(id) keeps the entry when its Redis command %i fails", async (failAt) => {
+      makeQueue(); // flushed and closed by afterEach
+      const flaky = flakyClient();
+      const queue = new RedisQueue({ client: flaky.client, prefix });
+      await queue.deadLetter({ message: message("dlq-one"), error: "boom", failures: [], deadLetteredAt: 1 });
+
+      flaky.failCall(failAt);
+      await queue.redriveDeadLetter("dlq-one").catch(() => false);
+      flaky.failCall(0);
+
+      expect((await queue.size()) + (await queue.deadLetterSize())).toBe(1);
+      await flaky.client.quit();
     });
 
     it("concurrent re-drives of the same job produce exactly one re-queue", async () => {

@@ -221,6 +221,51 @@ redis.call('LTRIM', KEYS[3], 0, tonumber(ARGV[3]) - 1)
 return 1
 `;
 
+/**
+ * Release one exact in-flight entry and re-queue its rewritten message, in one
+ * atomic step.
+ *
+ * KEYS[1] = processing list, KEYS[2] = leases hash, KEYS[3] = destination
+ * (the delayed sorted set, or the pending list)
+ * ARGV[1] = exact in-flight entry, ARGV[2] = message to queue,
+ * ARGV[3] = delayed score, or an empty string to LPUSH onto the pending list
+ *
+ * Returns 1 when this call released the entry, 0 when it was already gone (a
+ * reaper or another worker took it). If the call fails, nothing has changed:
+ * the entry is still in flight under its lease and the reaper redelivers it.
+ */
+const NACK_SCRIPT = `
+if redis.call('LREM', KEYS[1], 1, ARGV[1]) == 0 then
+  return 0
+end
+redis.call('HDEL', KEYS[2], ARGV[1])
+if ARGV[3] == '' then
+  redis.call('LPUSH', KEYS[3], ARGV[2])
+else
+  redis.call('ZADD', KEYS[3], ARGV[3], ARGV[2])
+end
+return 1
+`;
+
+/**
+ * Move one dead-letter entry back to the pending list, in one atomic step.
+ *
+ * KEYS[1] = dead list, KEYS[2] = pending list
+ * ARGV[1] = exact dead-letter entry, ARGV[2] = message to queue,
+ * ARGV[3] = LREM count (1 searches from the newest entry, -1 from the oldest)
+ *
+ * Returns 1 when this call removed the entry, 0 when another caller already
+ * had, so concurrent re-drives cannot duplicate a job. If the call fails, the
+ * entry is still dead-lettered.
+ */
+const REDRIVE_SCRIPT = `
+if redis.call('LREM', KEYS[1], tonumber(ARGV[3]), ARGV[1]) == 0 then
+  return 0
+end
+redis.call('LPUSH', KEYS[2], ARGV[2])
+return 1
+`;
+
 /** Batch size for a single delayed-message promotion pass. */
 const PROMOTE_BATCH = 500;
 
@@ -352,7 +397,12 @@ export class RedisQueue implements QueueBackend {
   async nack(id: string, delay = 1000, leaseToken?: string, failure?: TaskFailure): Promise<void> {
     await this.connect();
 
-    const entry = leaseToken ? await this.releaseLease(leaseToken) : await this.releaseById(id);
+    // Read the entry first and rewrite the message here (Redis' cjson cannot
+    // round-trip arbitrary payloads), then release and re-queue it in one
+    // script, so no failure between two commands can drop the job.
+    const entry = leaseToken
+      ? await this.findLeasedEntry(`${leaseToken}${LEASE_SEP}`)
+      : await this.findProcessingEntry(id);
     if (!entry) return;
 
     const message: QueueMessage = JSON.parse(splitEntry(entry).raw);
@@ -364,12 +414,17 @@ export class RedisQueue implements QueueBackend {
     message.leaseToken = undefined;
     if (failure) message.failures = [...(message.failures ?? []), failure];
 
-    const serialized = JSON.stringify(message);
-    if (delay > 0) {
-      await this.redis.zadd(this.delayedKey, message.availableAt, serialized);
-    } else {
-      await this.redis.lpush(this.pendingKey, serialized);
-    }
+    const delayed = delay > 0;
+    await this.redis.eval(
+      NACK_SCRIPT,
+      3,
+      this.processingKey,
+      this.leasesKey,
+      delayed ? this.delayedKey : this.pendingKey,
+      entry,
+      JSON.stringify(message),
+      delayed ? message.availableAt.toString() : "",
+    );
   }
 
   /**
@@ -437,12 +492,7 @@ export class RedisQueue implements QueueBackend {
         continue;
       }
       if (entry.message?.id !== id) continue;
-      // Only the caller that actually removes the entry re-queues it, so
-      // concurrent re-drives cannot duplicate the job.
-      const removed = await this.redis.lrem(this.deadKey, 1, raw);
-      if (removed === 0) return false;
-      await this.redis.lpush(this.pendingKey, JSON.stringify(resetForRedrive(entry.message)));
-      return true;
+      return (await this.redrive(raw, entry, 1)) === 1;
     }
     return false;
   }
@@ -451,20 +501,37 @@ export class RedisQueue implements QueueBackend {
     await this.connect();
     let moved = 0;
     while (moved < limit) {
-      const raw = await this.redis.rpop(this.deadKey);
+      // Oldest first. The entry stays in the list until the script below moves
+      // it, so a failed write leaves it dead-lettered instead of dropping it.
+      const raw = await this.redis.lindex(this.deadKey, -1);
       if (raw === null) break;
+      let entry: DeadLetterEntry;
       try {
-        const entry: DeadLetterEntry = JSON.parse(raw);
-        await this.redis.lpush(this.pendingKey, JSON.stringify(resetForRedrive(entry.message)));
-        moved++;
+        entry = JSON.parse(raw);
       } catch {
         // Unparseable entry: drop it rather than spinning on it forever, but say so.
+        await this.redis.lrem(this.deadKey, -1, raw);
         this.reportError(
           new CelsianError(`queue-redis dropped an unparseable dead-letter entry: ${raw.slice(0, 200)}`),
         );
+        continue;
       }
+      moved += await this.redrive(raw, entry, -1);
     }
     return moved;
+  }
+
+  /** Re-queue one dead-letter entry atomically. Returns 1 when this call moved it, else 0. */
+  private async redrive(raw: string, entry: DeadLetterEntry, lremCount: 1 | -1): Promise<number> {
+    return (await this.redis.eval(
+      REDRIVE_SCRIPT,
+      2,
+      this.deadKey,
+      this.pendingKey,
+      raw,
+      JSON.stringify(resetForRedrive(entry.message)),
+      lremCount.toString(),
+    )) as number;
   }
 
   async purgeDeadLetters(): Promise<number> {
@@ -553,6 +620,12 @@ export class RedisQueue implements QueueBackend {
     return handled;
   }
 
+  /** The in-flight entry a lease prefix (`token|`) owns, without removing it, or null. */
+  private async findLeasedEntry(prefix: string): Promise<string | null> {
+    const entries = await this.redis.lrange(this.processingKey, 0, -1);
+    return entries.find((entry) => entry.startsWith(prefix)) ?? null;
+  }
+
   /** Remove the in-flight entry owned by a lease token. Returns the entry, or null. */
   private async releaseLease(leaseToken: string): Promise<string | null> {
     const entry = (await this.redis.eval(
@@ -563,20 +636,6 @@ export class RedisQueue implements QueueBackend {
       `${leaseToken}${LEASE_SEP}`,
     )) as string | null;
     return entry ?? null;
-  }
-
-  /** Legacy token-less release: match the in-flight entry by message id. */
-  private async releaseById(id: string): Promise<string | null> {
-    const entry = await this.findProcessingEntry(id);
-    if (!entry) return null;
-    const removed = (await this.redis.eval(
-      RELEASE_EXACT_SCRIPT,
-      2,
-      this.processingKey,
-      this.leasesKey,
-      entry,
-    )) as number;
-    return removed === 1 ? entry : null;
   }
 
   /** Find the in-flight entry for a message id (scans the processing list). */

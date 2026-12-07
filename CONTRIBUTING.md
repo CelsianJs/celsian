@@ -60,6 +60,7 @@ packages/
 - Tests live in `packages/*/test/` directories
 - Run all tests: `pnpm test`
 - Run tests in watch mode: `pnpm test:watch`
+- The `@celsian/queue-redis` and `@celsian/ws-redis` integration tests need a Redis server. They read `REDIS_URL` (default `redis://127.0.0.1:6379`) and skip with a warning when nothing answers there; CI fails instead of skipping. Start a throwaway one with `docker run --rm -p 6379:6379 redis:7-alpine`, or point `REDIS_URL` at any disposable instance: the tests write and flush their own keys.
 
 ### Test expectations
 
