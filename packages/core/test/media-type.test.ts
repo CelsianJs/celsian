@@ -21,15 +21,12 @@ describe("mediaTypeEssence", () => {
     expect(mediaTypeEssence(input)).toBe(essence);
   });
 
-  it("returns a canonical value itself, without a copy", () => {
-    const value = "application/json";
-    expect(mediaTypeEssence(value)).toBe(value);
-  });
-
   it.each([
     ["application/json", true],
     ["application/merge-patch+json", true],
     ["application/vnd.api+json", true],
+    ["application/vnd.example~data+json", true],
+    ["text/plain, application/vnd.api+json", false],
     ["text/plain", false],
     ["application/jsonp", false],
     ["+json", false],

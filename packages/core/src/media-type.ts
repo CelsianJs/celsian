@@ -1,7 +1,7 @@
 // @celsian/core -- media-type essence parsing shared by every Content-Type check
 
 /** `type/subtype` already in canonical form: lowercase, no parameters, no whitespace. */
-const CANONICAL_ESSENCE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/;
+const CANONICAL_ESSENCE = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/;
 
 /**
  * The media-type essence of a `Content-Type` value: `type/subtype`, lowercased,
@@ -22,7 +22,7 @@ export function mediaTypeEssence(contentType: string | null | undefined): string
 
 /** True for `application/json` and every structured-syntax `+json` type, such as `application/merge-patch+json`. */
 export function isJsonMediaType(essence: string): boolean {
-  return essence === "application/json" || (essence.endsWith("+json") && essence.includes("/"));
+  return essence === "application/json" || (essence.endsWith("+json") && CANONICAL_ESSENCE.test(essence));
 }
 
 /** True for the two form encodings a browser `<form>` sends. */
