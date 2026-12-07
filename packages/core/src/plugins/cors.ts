@@ -98,7 +98,10 @@ export function cors(options: CORSOptions = {}): PluginFunction {
     };
     // `/*path` needs at least one segment, so `/` gets its own route. An app
     // that registered its own `OPTIONS /` first keeps it.
-    app.route({ method: "OPTIONS", url: "/*path", handler: preflight });
+    // The router allows one wildcard name per position, so reuse the app's own
+    // root wildcard name (an SPA fallback on `/*`, say) when it has one.
+    const rootWildcard = app.getRoutes().find((route) => /^\/\*[^/]*$/.test(route.url))?.url ?? "/*path";
+    app.route({ method: "OPTIONS", url: rootWildcard, handler: preflight });
     if (!app.getRoutes().some((route) => route.method === "OPTIONS" && route.url === "/")) {
       app.route({ method: "OPTIONS", url: "/", handler: preflight });
     }

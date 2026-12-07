@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
 import { Router } from "../src/router.js";
 
 describe("Router", () => {
@@ -127,5 +128,35 @@ describe("Router", () => {
 
     expect(router.hasPath("/users/42")).toBe(true);
     expect(router.hasPath("/nope/42")).toBe(false);
+  });
+});
+
+describe("conflicting names at one path position", () => {
+  it("throws when two routes name the same param position differently", () => {
+    const app = createApp({ logger: false });
+    app.get("/a/:id", () => "id");
+    expect(() => app.post("/a/:slug", () => "slug")).toThrow(/Conflicting param names.*"\/a\/:id"/);
+  });
+
+  it("throws when two routes name the same wildcard position differently", () => {
+    const app = createApp({ logger: false });
+    app.get("/files/*path", () => "path");
+    expect(() => app.post("/files/*rest", () => "rest")).toThrow(/Conflicting wildcard names.*"\/files\/\*path"/);
+  });
+
+  it("accepts the same wildcard name on another method, and fills it", async () => {
+    const app = createApp({ logger: false });
+    app.get("/files/*path", (req) => ({ get: req.params.path }));
+    app.post("/files/*path", (req) => ({ post: req.params.path }));
+
+    const res = await app.inject({ method: "POST", url: "/files/a/b" });
+
+    expect(await res.json()).toEqual({ post: "a/b" });
+  });
+
+  it("treats an unnamed wildcard as a name of its own", () => {
+    const app = createApp({ logger: false });
+    app.get("/static/*", () => "any");
+    expect(() => app.post("/static/*rest", () => "rest")).toThrow(/Conflicting wildcard names/);
   });
 });

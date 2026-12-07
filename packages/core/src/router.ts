@@ -118,9 +118,18 @@ export class Router {
         node = node.paramChild;
       } else if (seg.startsWith("*")) {
         isStatic = false;
+        const name = seg.slice(1) || "*";
         if (!node.wildcardChild) {
           node.wildcardChild = createNode(seg);
-          node.wildcardName = seg.slice(1) || "*";
+          node.wildcardName = name;
+        } else if (node.wildcardName !== name) {
+          // The same rule as params: one wildcard child per node, so a second
+          // name would never be populated.
+          const existing = findFirstRouteUrl(node.wildcardChild) ?? `*${node.wildcardName}`;
+          throw new CelsianError(
+            `Conflicting wildcard names at the same path position: "${url}" declares "${seg}" where "${existing}" already declares "*${node.wildcardName === "*" ? "" : node.wildcardName}". ` +
+              `Rename one so both routes use the same wildcard name.`,
+          );
         }
         node = node.wildcardChild;
         break;

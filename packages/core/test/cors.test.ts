@@ -315,3 +315,22 @@ describe("Vary on reflected origins", () => {
     expect(both.headers.get("vary")).toBe("accept-encoding, ORIGIN");
   });
 });
+
+describe("cors() next to an app's own root wildcard", () => {
+  it("reuses the app's wildcard name, so a SPA fallback on /* still registers", async () => {
+    const app = createApp({ logger: false });
+    app.get("/*", (req) => ({ fallback: req.params["*"] }));
+    await app.register(cors({ origin: "https://app.example" }), { encapsulate: false });
+
+    const preflight = await app.inject({
+      method: "OPTIONS",
+      url: "/deep/link",
+      headers: { origin: "https://app.example", "access-control-request-method": "GET" },
+    });
+    const page = await app.inject({ url: "/deep/link" });
+
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("https://app.example");
+    expect(await page.json()).toEqual({ fallback: "deep/link" });
+  });
+});
