@@ -198,6 +198,9 @@ export type ResponseSchemaMap = Record<number, unknown> & { default?: unknown };
 export type RouteResponseSchema = ResponseSchemaMap | object;
 
 /** Declarative documentation only; authentication still requires runtime hooks. */
+/** Identifies a registered OpenAPI document handler across copies of core. */
+export const OPENAPI_DOCUMENT = Symbol.for("@celsian/core/openapi-document");
+
 export interface RouteOpenAPIOptions {
   /** Leave this route out of generated OpenAPI documents. The CORS preflight routes set it. */
   hidden?: boolean;

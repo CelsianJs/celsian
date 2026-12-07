@@ -2,7 +2,7 @@
 
 import { fromSchema, type StandardSchema } from "@celsian/schema";
 import { isStatusKeyedResponseMap } from "../response-schema.js";
-import type { InternalRoute, PluginFunction } from "../types.js";
+import { type InternalRoute, OPENAPI_DOCUMENT, type PluginFunction, type RouteHandler } from "../types.js";
 
 export interface OpenAPIOptions {
   title?: string;
@@ -384,27 +384,29 @@ export function openapi(options: OpenAPIOptions = {}): PluginFunction {
   const uiPath = options.uiPath ?? "/docs";
 
   return function openapiPlugin(app) {
-    // Serve the OpenAPI JSON spec
+    const serveDocument: RouteHandler = (_request, reply) => {
+      // Generate lazily so routes registered after the plugin are included.
+      const spec = generateSpec(app.getRoutes(), options);
+      return reply.header("content-type", "application/json; charset=utf-8").send(JSON.stringify(spec, null, 2));
+    };
+    Object.assign(serveDocument, { [OPENAPI_DOCUMENT]: true });
     app.route({
       method: "GET",
       url: jsonPath,
-      handler(_request, reply) {
-        // Lazily generate the spec at request time so all routes are registered
-        const routes = app.getRoutes().filter((r) => r.url !== jsonPath && r.url !== uiPath);
-        const spec = generateSpec(routes, options);
-        return reply.header("content-type", "application/json; charset=utf-8").send(JSON.stringify(spec, null, 2));
-      },
+      openapi: { hidden: true },
+      handler: serveDocument,
     });
 
-    // Serve the Swagger UI HTML page
     if (options.ui === false) return;
     const assets = options.swaggerUi ?? SWAGGER_UI;
     app.route({
       method: "GET",
       url: uiPath,
+      openapi: { hidden: true },
       handler(_request, reply) {
         const title = options.title ?? "CelsianJS API";
-        return reply.html(swaggerHTML(jsonPath, title, assets));
+        const documentUrl = app.getRoutes().find((route) => route.handler === serveDocument)?.url ?? jsonPath;
+        return reply.html(swaggerHTML(documentUrl, title, assets));
       },
     });
   };

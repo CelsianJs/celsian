@@ -62,7 +62,7 @@ export async function openapiCommand(entry: string | undefined, options: OpenAPI
 
   // Status goes to stderr so stdout stays a clean document for `> openapi.json`.
   if (result.source === "generated") {
-    const why = result.note ? ` (${result.note})` : " (the app does not register the openapi() plugin)";
+    const why = result.note ? ` (${result.note})` : "";
     console.error(`Generated from the route table with default metadata${why}.`);
   }
   if (options.out) {

@@ -102,7 +102,7 @@ Your entry is imported to do this, so guard any top-level `serve()` call behind 
 
 ### `celsian openapi`
 
-Prints the app's OpenAPI 3.1 document. When the app registers the `openapi()` plugin, this is the document it serves at its JSON path, with the title, servers and security schemes you configured. Otherwise the document is generated from the route table with default metadata, and a note saying so goes to stderr. stdout is always just the document, so it can be redirected.
+Prints the app's OpenAPI 3.1 document. When the app registers the `openapi()` plugin, the CLI requests its registered JSON endpoint, including any custom path or prefix. A usable response contains an OpenAPI version, document info and a paths object. When the endpoint is absent, unavailable or returns an invalid document, the CLI generates a document from the route table with default metadata and reports the fallback on stderr. Older core releases use conventional `/openapi.json` endpoint names for discovery. stdout is always just the document, so it can be redirected.
 
 | Flag | Description |
 |------|-------------|

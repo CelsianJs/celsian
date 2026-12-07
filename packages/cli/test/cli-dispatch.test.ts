@@ -389,6 +389,41 @@ describe("runCli: routes, openapi, validate (integration)", () => {
   );
 
   it(
+    "openapi uses the registered custom path under a plugin prefix",
+    async () => {
+      const cwd = join(FIXTURES, "openapi-plugin");
+      const { app } = await import("./fixtures/openapi-plugin/src/custom.js");
+      const spec = await app.inject({ url: "/v1/spec" });
+      const ui = await app.inject({ url: "/v1/reference" });
+      expect(await ui.text()).toContain("url: '/v1/spec'");
+
+      const { code, stdout } = await cli(["openapi", "--entry", "src/custom.ts", "--json"], cwd);
+      expect(code).toBe(0);
+      const result = JSON.parse(stdout);
+      expect(result).toMatchObject({ source: "served", url: "/v1/spec", document: await spec.json() });
+      expect(Object.keys(result.document.paths)).toEqual(["/assets/openapi.json", "/ping"]);
+    },
+    SPAWN_TIMEOUT,
+  );
+
+  it(
+    "openapi generates a fallback when the registered endpoint returns malformed OpenAPI JSON",
+    async () => {
+      const cwd = join(FIXTURES, "openapi-plugin");
+      const { code, stdout } = await cli(["openapi", "--entry", "src/invalid.ts", "--json"], cwd);
+      expect(code).toBe(0);
+      const result = JSON.parse(stdout);
+      expect(result).toMatchObject({
+        ok: true,
+        source: "generated",
+        note: "GET /v1/docs/openapi.json did not return an OpenAPI document",
+      });
+      expect(Object.keys(result.document.paths)).toEqual(["/ping"]);
+    },
+    SPAWN_TIMEOUT,
+  );
+
+  it(
     "openapi generates a document from the route table otherwise, with stdout a clean document",
     async () => {
       const { code, stdout, stderr } = await cli(["openapi"], join(FIXTURES, "schema-routes"));

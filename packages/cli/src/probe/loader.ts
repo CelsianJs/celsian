@@ -12,7 +12,7 @@
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { NO_APP_MARKER, type ProbeRequest, RESULT_MARKER, type RouteSummary } from "./protocol.js";
+import { NO_APP_MARKER, type OpenAPIResult, type ProbeRequest, RESULT_MARKER, type RouteSummary } from "./protocol.js";
 
 /** The slice of a CelsianApp the probe relies on. Stable since 0.1. */
 interface ProbedRoute {
@@ -32,6 +32,7 @@ interface ProbedApp {
   ready?(): Promise<void>;
   inspectRoute?(method: string, pathname: string): { match: ProbedMatch | null; allowedMethods: string[] };
   getRoutes(): ProbedRoute[];
+  getOpenAPIRoutes?(): ProbedRoute[];
   inject(options: { method: string; url: string }): Promise<Response>;
 }
 
@@ -151,6 +152,60 @@ async function loadSchema(fallbackUrl: string): Promise<ProbeSchema> {
   return (await import(fallbackUrl)) as ProbeSchema;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Check the document envelope expected from a Celsian OpenAPI endpoint. */
+function isOpenAPIDocument(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.openapi === "string" &&
+    /^3\.\d+\.\d+$/.test(value.openapi) &&
+    isRecord(value.info) &&
+    typeof value.info.title === "string" &&
+    typeof value.info.version === "string" &&
+    isRecord(value.paths) &&
+    Object.entries(value.paths).every(
+      ([path, item]) => path.startsWith("x-") || (path.startsWith("/") && isRecord(item)),
+    )
+  );
+}
+
+async function readOpenAPI(app: ProbedApp, generatorUrl: string): Promise<OpenAPIResult> {
+  const routes = app.getRoutes();
+  // Older cores expose only the route table. Keep probing conventional
+  // document URLs for those projects, with the same response shape check.
+  const candidates = app.getOpenAPIRoutes?.() ?? routes.filter((route) => route.url.endsWith("/openapi.json"));
+  let note: string | undefined;
+  for (const { method, url } of candidates) {
+    if (method !== "GET" || /\/[:*]/.test(url)) continue;
+    let response: Response;
+    try {
+      response = await app.inject({ method: "GET", url });
+    } catch {
+      note ??= `GET ${url} could not be inspected`;
+      continue;
+    }
+    if (response.status !== 200) {
+      void response.body?.cancel().catch(() => {});
+      note ??= `GET ${url} answered ${response.status}`;
+      continue;
+    }
+    try {
+      const document: unknown = await response.json();
+      if (isOpenAPIDocument(document)) return { source: "served", url, document };
+      note ??= `GET ${url} did not return an OpenAPI document`;
+    } catch {
+      note ??= `GET ${url} did not return JSON`;
+    }
+  }
+  const { generateOpenAPISpec } = (await import(generatorUrl)) as {
+    generateOpenAPISpec: (routes: ProbedRoute[]) => unknown;
+  };
+  return { source: "generated", note, document: generateOpenAPISpec(routes) };
+}
+
 async function answer(app: ProbedApp, request: ProbeRequest): Promise<unknown> {
   await app.ready?.();
 
@@ -159,32 +214,7 @@ async function answer(app: ProbedApp, request: ProbeRequest): Promise<unknown> {
   }
 
   if (request.mode === "openapi") {
-    const routes = app.getRoutes();
-    // Prefer the document the app itself serves: it carries the title,
-    // servers and security schemes passed to openapi({...}).
-    const served = routes.find(
-      (r) => r.method === "GET" && r.url.endsWith("openapi.json") && !r.url.includes(":") && !r.url.includes("*"),
-    );
-    let note: string | undefined;
-    if (served) {
-      const response = await app.inject({ method: "GET", url: served.url });
-      if (response.status === 200) {
-        try {
-          return { source: "served", url: served.url, document: await response.json() };
-        } catch {
-          note = `GET ${served.url} did not return JSON`;
-        }
-      } else {
-        note = `GET ${served.url} answered ${response.status}`;
-      }
-    }
-    const { generateOpenAPISpec } = (await import(request.generatorUrl)) as {
-      generateOpenAPISpec: (routes: ProbedRoute[], options?: object) => unknown;
-    };
-    // Leave out the plugin's own JSON and UI routes, as the plugin itself does.
-    const uiPath = served?.url.replace(/\/openapi\.json$/, "");
-    const documented = routes.filter((r) => !served || (r.url !== served.url && r.url !== uiPath));
-    return { source: "generated", note, document: generateOpenAPISpec(documented) };
+    return readOpenAPI(app, request.generatorUrl);
   }
 
   // validate

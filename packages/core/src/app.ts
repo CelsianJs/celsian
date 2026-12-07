@@ -41,6 +41,7 @@ import {
   type InferQuery,
   type InternalRoute,
   type OnErrorHandler,
+  OPENAPI_DOCUMENT,
   type PluginContext,
   type PluginFunction,
   type PluginOptions,
@@ -1086,6 +1087,11 @@ export class CelsianApp {
     const match =
       this.router.match(method, pathname) ?? (method === "HEAD" ? this.router.match("GET", pathname) : null);
     return { match, allowedMethods: match ? [] : this.router.allowedMethods(pathname) };
+  }
+
+  /** Return the document routes registered by the OpenAPI plugin. */
+  getOpenAPIRoutes(): InternalRoute[] {
+    return this.getRoutes().filter((route) => OPENAPI_DOCUMENT in route.handler);
   }
 
   /**
