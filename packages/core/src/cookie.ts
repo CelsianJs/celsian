@@ -9,6 +9,11 @@ export interface CookieOptions {
   maxAge?: number;
   path?: string;
   sameSite?: "strict" | "lax" | "none";
+  /**
+   * Defaults from the request (see {@link resolveSecureDefault}), and is always
+   * on with `sameSite: "none"`: browsers drop a `SameSite=None` cookie that is
+   * not `Secure`, so `{ sameSite: "none", secure: false }` throws.
+   */
   secure?: boolean;
 }
 
@@ -286,11 +291,21 @@ export function serializeCookie(
   // reasons. It has to consult the request context (see resolveSecureDefault),
   // and `{ secure: undefined }` spread over a default would have overwritten
   // that default with `undefined`, which is not what an absent option means.
+  // Browsers reject `SameSite=None` without `Secure`, so the cookie would be
+  // set and then never stored. `localhost` counts as secure in browsers, so
+  // this holds in development too.
+  const sameSiteNone = options.sameSite === "none";
+  if (sameSiteNone && options.secure === false) {
+    throw new CelsianError(
+      `Cookie "${name}" has sameSite: "none" with secure: false. Browsers drop SameSite=None cookies ` +
+        'that are not Secure. Remove secure: false, or use sameSite: "lax".',
+    );
+  }
   const opts: CookieOptions = {
     httpOnly: true,
     sameSite: "lax",
     ...options,
-    secure: options.secure ?? resolveSecureDefault(context),
+    secure: options.secure ?? (sameSiteNone || resolveSecureDefault(context)),
   };
 
   let cookie = `${name}=${encodeURIComponent(value)}`;

@@ -111,6 +111,27 @@ describe("Cookie secure defaults", () => {
     expect(cookie).toContain("SameSite=None");
     expect(cookie).toContain("Secure");
   });
+
+  it("SameSite=None is always Secure, even over plain HTTP to a local host", () => {
+    // Browsers drop SameSite=None without Secure, so the default the request
+    // context would pick (no Secure on http://localhost) does not apply.
+    const local = { url: "http://localhost:3000/", headers: new Headers({ host: "localhost:3000" }) };
+    expect(serializeCookie("a", "1", { sameSite: "lax" }, local)).not.toContain("Secure");
+    expect(serializeCookie("a", "1", { sameSite: "none" }, local)).toBe("a=1; HttpOnly; SameSite=None; Secure");
+  });
+
+  it("refuses SameSite=None with secure: false", () => {
+    expect(() => serializeCookie("a", "1", { sameSite: "none", secure: false })).toThrow(/SameSite=None/);
+  });
+});
+
+describe("reply.cookie with SameSite=None", () => {
+  it("sends Secure over plain HTTP", async () => {
+    const app = createApp({ logger: false });
+    app.get("/embed", (_req, reply) => reply.cookie("embed", "1", { sameSite: "none" }).json({ ok: true }));
+    const res = await app.inject({ url: "/embed", headers: { host: "localhost" } });
+    expect(res.headers.get("set-cookie")).toBe("embed=1; HttpOnly; SameSite=None; Secure");
+  });
 });
 
 describe("Cookie integration with app", () => {
