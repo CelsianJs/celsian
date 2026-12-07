@@ -76,6 +76,10 @@ await app.register(security({
 
 // ─── Routes ───
 
+// Health check for load balancers, and for the Fly and Railway configs that
+// \`celsian deploy\` writes.
+app.get('/health', () => ({ status: 'ok' }));
+
 const appRouter = router({
   greeting: {
     hello: procedure

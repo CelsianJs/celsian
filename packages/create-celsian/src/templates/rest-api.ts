@@ -74,6 +74,10 @@ await app.register(security({
 
 // ─── Routes ───
 
+// Health check for load balancers, and for the Fly and Railway configs that
+// \`celsian deploy\` writes.
+app.get('/health', () => ({ status: 'ok' }));
+
 // Note: TypeBox string formats (e.g. { format: 'email' }) require registering
 // the format in TypeBox's FormatRegistry first: a plain pattern keeps this
 // template self-contained and working out of the box.
