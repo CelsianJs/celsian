@@ -9,7 +9,7 @@
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, normalize, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { COMMANDS } from "../../cli/src/cli.js";
@@ -110,14 +110,14 @@ describe("AGENTS.md examples against the real packages", () => {
     tsconfig.compilerOptions.outDir = undefined;
     writeFileSync(tsconfigPath, JSON.stringify(tsconfig, null, 2));
 
-    let output = "";
-    try {
-      execFileSync(TSC, ["-p", projectDir], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-    } catch (error) {
-      const err = error as { stdout?: string; stderr?: string };
-      output = `${err.stdout ?? ""}${err.stderr ?? ""}`;
-    }
-    expect(output, "AGENTS.md examples must compile").toBe("");
+    // --listFiles still type-checks the project and shows which files were checked.
+    const output = execFileSync(TSC, ["-p", projectDir, "--listFiles"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const compiledFiles = output.trim().split(/\r?\n/).map(normalize);
+    expect(compiledFiles).toContain(join(projectDir, "src/items.ts"));
+    expect(compiledFiles).toContain(join(projectDir, "src/items.test.ts"));
   }, 120_000);
 
   it("the test example passes against the route example", () => {
@@ -126,19 +126,16 @@ describe("AGENTS.md examples against the real packages", () => {
       join(projectDir, "vitest.config.mjs"),
       "export default { test: { include: ['src/**/*.test.ts'] } };\n",
     );
-    let output = "";
-    try {
-      execFileSync(VITEST, ["run", "--config", "vitest.config.mjs"], {
-        cwd: projectDir,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
-      });
-    } catch (error) {
-      const err = error as { stdout?: string; stderr?: string };
-      output = `${err.stdout ?? ""}${err.stderr ?? ""}`;
-    }
-    expect(output, "the AGENTS.md test example must pass").toBe("");
+    const output = execFileSync(VITEST, ["run", "--config", "vitest.config.mjs", "--reporter=json"], {
+      cwd: projectDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
+    });
+    expect(JSON.parse(output)).toMatchObject({
+      numPassedTests: 1,
+      testResults: [{ assertionResults: [{ title: "creates an item", status: "passed" }] }],
+    });
   }, 120_000);
 
   it("the route example behaves as the prose describes", async () => {
