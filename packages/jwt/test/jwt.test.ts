@@ -14,15 +14,14 @@ describe("@celsian/jwt", () => {
     await app.register(jwt({ secret: SECRET }), { encapsulate: false });
 
     const jwtInstance = app.getDecoration("jwt") as JWTNamespace;
-    expect(jwtInstance).toBeDefined();
-
     const token = await jwtInstance.sign({ sub: "user123", role: "admin" });
     expect(typeof token).toBe("string");
 
     const payload = await jwtInstance.verify(token);
     expect(payload.sub).toBe("user123");
     expect(payload.role).toBe("admin");
-    expect(payload.iat).toBeDefined();
+    // iat is the signing second.
+    expect(Math.abs((payload.iat ?? 0) - Math.floor(Date.now() / 1000))).toBeLessThanOrEqual(2);
   });
 
   it("should sign tokens with expiration", async () => {
@@ -69,10 +68,10 @@ describe("@celsian/jwt", () => {
 
     // app.jwt should be accessible via getDecoration
     const jwtInstance = app.getDecoration("jwt") as JWTNamespace;
-    expect(jwtInstance).toBeDefined();
+    expect(typeof jwtInstance.sign).toBe("function");
 
-    // app.jwt should also be directly accessible on the app instance
-    expect((app as any).jwt).toBeDefined();
+    // app.jwt is the same namespace, directly on the app instance
+    expect((app as any).jwt).toBe(jwtInstance);
 
     const token = await jwtInstance.sign({ sub: "user456" });
     const payload = await jwtInstance.verify(token);

@@ -13,7 +13,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("cookie names: every C0 control character is refused (M01)", () => {
+describe("cookie names: every C0 control character is refused", () => {
   it("refuses 0x1f, the last C0 control character", () => {
     expect(() => serializeCookie("a\x1fb", "v")).toThrow(/Invalid cookie name/);
   });
@@ -25,7 +25,7 @@ describe("cookie names: every C0 control character is refused (M01)", () => {
   });
 });
 
-describe("strictParams refuses a backslash as well as a slash (M04)", () => {
+describe("strictParams refuses a backslash as well as a slash", () => {
   const router = new Router({ strictParams: true });
   router.addRoute("GET", "/files/:name", () => new Response("ok"));
 
@@ -40,7 +40,7 @@ describe("strictParams refuses a backslash as well as a slash (M04)", () => {
   });
 });
 
-describe("an HttpError of exactly 500 is reported like any other 5xx (M06)", () => {
+describe("an HttpError of exactly 500 is reported like any other 5xx", () => {
   async function reported(status: number): Promise<boolean> {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const app = createApp();
@@ -64,7 +64,7 @@ describe("an HttpError of exactly 500 is reported like any other 5xx (M06)", () 
   });
 });
 
-describe("172.16.0.0/12 ends at 172.31 (M02)", () => {
+describe("172.16.0.0/12 ends at 172.31", () => {
   it("172.31.x is private, so cookies default to not Secure over http", () => {
     expect(resolveSecureDefault("http://172.31.0.5/")).toBe(false);
   });

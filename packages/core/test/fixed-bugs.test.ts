@@ -1,5 +1,5 @@
-// @celsian/core, QA Regression Tests for All 13 Bugs
-// Each bug has at least one test to prevent regressions.
+// @celsian/core -- behaviour that was once broken: ESM loading, Set-Cookie, decorations,
+// onSend headers, 405, HEAD, RPC bodies, bad JSON, params, preflight, repeated query keys.
 
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
@@ -9,9 +9,9 @@ import { Router } from "../src/router.js";
 import { createSSEHub, createSSEStream } from "../src/sse.js";
 import { json } from "./helpers/json.js";
 
-// ─── BUG-1: ESM serve() crash (require() calls) ───
+// ─── ESM serve() crash (require() calls) ───
 
-describe("BUG-1: serve.ts uses dynamic imports, not require()", () => {
+describe("serve.ts uses dynamic imports, not require()", () => {
   it("should use await import() for config loading (no require)", async () => {
     // Verify serve.ts can be imported without errors in ESM
     const serveMod = await import("../src/serve.js");
@@ -21,18 +21,18 @@ describe("BUG-1: serve.ts uses dynamic imports, not require()", () => {
   });
 });
 
-// ─── BUG-2: TypeBox adapter ESM crash ───
+// ─── TypeBox adapter ESM crash ───
 
-describe("BUG-2: TypeBox adapter uses dynamic import, not require()", () => {
+describe("TypeBox adapter uses dynamic import, not require()", () => {
   it("should import the typebox adapter without ESM errors", async () => {
     const mod = await import("../../schema/src/adapters/typebox.js");
     expect(typeof mod.fromTypeBox).toBe("function");
   });
 });
 
-// ─── BUG-3: Multiple Set-Cookie headers lost ───
+// ─── Multiple Set-Cookie headers lost ───
 
-describe("BUG-3: Multiple Set-Cookie headers preserved in writeWebResponse", () => {
+describe("Multiple Set-Cookie headers preserved in writeWebResponse", () => {
   it("should preserve multiple Set-Cookie headers through writeWebResponse", async () => {
     const { writeWebResponse } = await import("../src/serve.js");
     const { ServerResponse } = await import("node:http");
@@ -68,9 +68,9 @@ describe("BUG-3: Multiple Set-Cookie headers preserved in writeWebResponse", () 
   });
 });
 
-// ─── BUG-4: Plugin decorate() not on CelsianApp instance ───
+// ─── Plugin decorate() not on CelsianApp instance ───
 
-describe("BUG-4: Plugin decorations accessible on app instance", () => {
+describe("Plugin decorations accessible on app instance", () => {
   it("should make non-encapsulated plugin decorations available on app", async () => {
     const app = createApp();
     await app.register(
@@ -105,9 +105,9 @@ describe("BUG-4: Plugin decorations accessible on app instance", () => {
   });
 });
 
-// ─── BUG-5/6: onSend hook headers lost + CORS broken ───
+// ─── onSend hook headers lost + CORS broken ───
 
-describe("BUG-5/6: onSend hook headers merged into response", () => {
+describe("onSend hook headers merged into response", () => {
   it("should include headers set in onSend hooks in the final response", async () => {
     const app = createApp();
     app.addHook("onSend", (_req, reply) => {
@@ -135,9 +135,9 @@ describe("BUG-5/6: onSend hook headers merged into response", () => {
   });
 });
 
-// ─── BUG-7: 404 vs 405 ───
+// ─── 404 vs 405 ───
 
-describe("BUG-7: Router returns 405 for method mismatch, not 404", () => {
+describe("Router returns 405 for method mismatch, not 404", () => {
   it("should return 405 when path exists but method does not", async () => {
     const app = createApp();
     app.get("/users", (_req, reply) => reply.json([]));
@@ -158,9 +158,9 @@ describe("BUG-7: Router returns 405 for method mismatch, not 404", () => {
   });
 });
 
-// ─── BUG-8: HEAD fallback to GET ───
+// ─── HEAD fallback to GET ───
 
-describe("BUG-8: HEAD requests fall back to GET handler", () => {
+describe("HEAD requests fall back to GET handler", () => {
   it("should prefer explicit HEAD handler over GET fallback", async () => {
     const app = createApp();
     app.route({ method: "HEAD", url: "/data", handler: (_req, reply) => reply.status(204).send(null) });
@@ -171,9 +171,9 @@ describe("BUG-8: HEAD requests fall back to GET handler", () => {
   });
 });
 
-// ─── BUG-9: RPC POST body already consumed ───
+// ─── RPC POST body already consumed ───
 
-describe("BUG-9: RPC handler uses pre-parsed body instead of re-reading", () => {
+describe("RPC handler uses pre-parsed body instead of re-reading", () => {
   it("should use parsedBody in RPC handler instead of request.json()", async () => {
     // This tests the core body parsing pipeline: parseBody stores parsedBody,
     // and downstream code can use it without re-consuming the body stream.
@@ -195,9 +195,9 @@ describe("BUG-9: RPC handler uses pre-parsed body instead of re-reading", () => 
   });
 });
 
-// ─── BUG-10: Malformed JSON returns 200 ───
+// ─── Malformed JSON returns 200 ───
 
-describe("BUG-10: Malformed JSON returns 400, not 200", () => {
+describe("Malformed JSON returns 400, not 200", () => {
   it("should return 400 with INVALID_JSON code for malformed JSON", async () => {
     const app = createApp();
     app.post("/data", (req, reply) => reply.json({ body: req.parsedBody }));
@@ -231,9 +231,9 @@ describe("BUG-10: Malformed JSON returns 400, not 200", () => {
   });
 });
 
-// ─── BUG-11: Path params not URL-decoded ───
+// ─── Path params not URL-decoded ───
 
-describe("BUG-11: Path parameters are URL-decoded", () => {
+describe("Path parameters are URL-decoded", () => {
   it("should decode encoded special characters in params", () => {
     const router = new Router();
     router.addRoute("GET", "/search/:query", (() => {}) as any);
@@ -256,9 +256,9 @@ describe("BUG-11: Path parameters are URL-decoded", () => {
   });
 });
 
-// ─── BUG-12: CORS preflight leaks to disallowed origins ───
+// ─── CORS preflight leaks to disallowed origins ───
 
-describe("BUG-12: CORS preflight does not leak headers to disallowed origins", () => {
+describe("CORS preflight does not leak headers to disallowed origins", () => {
   it("should include CORS headers for allowed origin on preflight", async () => {
     const app = createApp();
     await app.register(cors({ origin: "http://allowed.com" }));
@@ -274,9 +274,9 @@ describe("BUG-12: CORS preflight does not leak headers to disallowed origins", (
   });
 });
 
-// ─── BUG-13: Duplicate query params keep last only ───
+// ─── Duplicate query params keep last only ───
 
-describe("BUG-13: Duplicate query parameters accumulated as arrays", () => {
+describe("Duplicate query parameters accumulated as arrays", () => {
   it("should keep single query param as string", async () => {
     const app = createApp();
     app.get("/search", (req, reply) => reply.json({ q: req.query.q }));

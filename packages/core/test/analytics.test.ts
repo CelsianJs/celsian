@@ -103,8 +103,7 @@ describe("trackedPool", () => {
     const metrics = pool.metrics;
     // BEGIN + 2 queries + COMMIT = 4
     expect(metrics.queryCount).toBe(4);
-    expect(metrics.queries.find((q) => q.sql === "BEGIN")).toBeDefined();
-    expect(metrics.queries.find((q) => q.sql === "COMMIT")).toBeDefined();
+    expect(metrics.queries.map((q) => q.sql)).toEqual(expect.arrayContaining(["BEGIN", "COMMIT"]));
   });
 
   it("should track rollback in transactions", async () => {
@@ -114,7 +113,7 @@ describe("trackedPool", () => {
     await tx.rollback();
 
     const metrics = pool.metrics;
-    expect(metrics.queries.find((q) => q.sql === "ROLLBACK")).toBeDefined();
+    expect(metrics.queries.map((q) => q.sql)).toContain("ROLLBACK");
   });
 });
 

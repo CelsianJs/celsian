@@ -1,4 +1,4 @@
-// @celsian/core -- Production-hardening regression tests (workstream A)
+// @celsian/core -- Untrusted input: bodies, cron fields, host headers, cookies, params
 
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
@@ -7,7 +7,7 @@ import { parseCronExpression } from "../src/cron.js";
 import { csrf } from "../src/plugins/csrf.js";
 import { json } from "./helpers/json.js";
 
-describe("[1] JSON body prototype-pollution scrub", () => {
+describe("JSON body prototype-pollution scrub", () => {
   it("strips __proto__ from parsed JSON and does not pollute Object.prototype", async () => {
     const app = createApp();
     app.post("/data", (req, reply) => reply.json({ received: req.parsedBody }));
@@ -46,7 +46,7 @@ describe("[1] JSON body prototype-pollution scrub", () => {
   });
 });
 
-describe("[2] cron field validation", () => {
+describe("cron field validation", () => {
   it("throws (does not hang) on */0 step", () => {
     expect(() => parseCronExpression("*/0 * * * *")).toThrow();
   });
@@ -69,7 +69,7 @@ describe("[2] cron field validation", () => {
   });
 });
 
-describe("[3] trustProxy host-header injection guard", () => {
+describe("trustProxy host-header injection guard", () => {
   it("ignores x-forwarded-host without an allowlist", async () => {
     const app = createApp({ trustProxy: true });
     app.get("/whoami", (req, reply) => reply.json({ url: req.url }));
@@ -106,7 +106,7 @@ describe("[3] trustProxy host-header injection guard", () => {
   });
 });
 
-describe("[5] request timeout aborts handler signal", () => {
+describe("request timeout aborts handler signal", () => {
   it("aborts request.signal after timeout fires", async () => {
     const app = createApp({ requestTimeout: 50 });
     let aborted = false;
@@ -129,7 +129,7 @@ describe("[5] request timeout aborts handler signal", () => {
   });
 });
 
-describe("[6] CSRF cookie Secure follows the request protocol", () => {
+describe("CSRF cookie Secure follows the request protocol", () => {
   // This used to assert `NODE_ENV === 'production'`, which was the CSRF
   // plugin exempting itself from the secure-by-default policy core imposed on
   // every user cookie. Both now derive `secure` from the request protocol, so
@@ -163,7 +163,7 @@ describe("[6] CSRF cookie Secure follows the request protocol", () => {
   });
 });
 
-describe("[7] body parse errors surface as 400", () => {
+describe("body parse errors surface as 400", () => {
   it("returns 400 for malformed multipart body", async () => {
     const app = createApp();
     app.post("/upload", (req, reply) => reply.json({ ok: true, body: req.parsedBody ?? null }));
@@ -179,7 +179,7 @@ describe("[7] body parse errors surface as 400", () => {
   });
 });
 
-describe("[8] formData enforces byte limit", () => {
+describe("formData enforces byte limit", () => {
   it("returns 413 for oversized urlencoded body", async () => {
     const app = createApp({ bodyLimit: 64 });
     app.post("/form", (req, reply) => reply.json({ ok: true, body: req.parsedBody ?? null }));
@@ -215,7 +215,7 @@ describe("[8] formData enforces byte limit", () => {
   });
 });
 
-describe("[9] serializeCookie sanitizes name/domain/path", () => {
+describe("serializeCookie sanitizes name/domain/path", () => {
   it("throws on CRLF in cookie name", () => {
     expect(() => serializeCookie("bad\r\nname", "v")).toThrow();
   });
@@ -232,7 +232,7 @@ describe("[9] serializeCookie sanitizes name/domain/path", () => {
   });
 });
 
-describe("[10] router decodes params safely", () => {
+describe("router decodes params safely", () => {
   it("returns 400 for malformed percent-encoding in a param", async () => {
     const app = createApp();
     app.get("/items/:id", (req, reply) => reply.json({ id: req.params.id }));

@@ -19,10 +19,10 @@ describe("generateOpenAPI", () => {
     const spec = generateOpenAPI(routes);
     expect(spec.openapi).toBe("3.1.0");
     expect(spec.info.title).toBe("Celsian RPC API");
-    expect(spec.paths["/_rpc/users.list"]).toBeDefined();
-    expect(spec.paths["/_rpc/users.list"].get).toBeDefined();
-    expect(spec.paths["/_rpc/users.create"]).toBeDefined();
-    expect(spec.paths["/_rpc/users.create"].post).toBeDefined();
+    // Queries are GETs, mutations are POSTs, and nothing else is listed.
+    expect(Object.keys(spec.paths).sort()).toEqual(["/_rpc/users.create", "/_rpc/users.list"]);
+    expect(Object.keys(spec.paths["/_rpc/users.list"] ?? {})).toEqual(["get"]);
+    expect(Object.keys(spec.paths["/_rpc/users.create"] ?? {})).toEqual(["post"]);
   });
 
   it("should use custom info", () => {
@@ -45,7 +45,7 @@ describe("generateOpenAPI", () => {
     });
 
     const spec = generateOpenAPI(routes, undefined, "/api/rpc");
-    expect(spec.paths["/api/rpc/ping"]).toBeDefined();
+    expect(Object.keys(spec.paths)).toEqual(["/api/rpc/ping"]);
   });
 
   it("should include schema info when present", () => {

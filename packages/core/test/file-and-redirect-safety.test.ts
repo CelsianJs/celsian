@@ -15,7 +15,7 @@ import { resetCookieSecurityWarnings, serializeCookie } from "../src/cookie.js";
 import { type UploadedFile, upload } from "../src/plugins/upload.js";
 import { serve } from "../src/serve.js";
 
-const TMP_DIR = join(import.meta.dirname ?? ".", "__tmp_workstream_c__");
+const TMP_DIR = join(import.meta.dirname ?? ".", "__tmp_file_redirect_safety__");
 const STATIC_DIR = join(TMP_DIR, "public");
 const SECRET_FILE = join(TMP_DIR, "secret.env");
 
@@ -43,7 +43,7 @@ async function freePort(): Promise<number> {
   });
 }
 
-describe("[HIGH-1] reply.redirect() rejects tab/newline open redirects", () => {
+describe("reply.redirect() rejects tab/newline open redirects", () => {
   // new URL("/\t/evil.com", "https://victim/go") === "https://evil.com/", because
   // the URL parser deletes tab and newline BEFORE parsing. A startsWith("//")
   // check on the raw string therefore never sees the protocol-relative URL the
@@ -87,7 +87,7 @@ describe("[HIGH-1] reply.redirect() rejects tab/newline open redirects", () => {
   });
 });
 
-describe("[LOW] reply.redirect() returns 400, never an uncaught 500, on control chars", () => {
+describe("reply.redirect() returns 400, never an uncaught 500, on control chars", () => {
   it("rejects a NUL byte with a 400 instead of a Headers TypeError", async () => {
     const app = createApp();
     app.get("/go", (_req, reply) => reply.redirect(`/safe${String.fromCharCode(0)}path`));
@@ -99,7 +99,7 @@ describe("[LOW] reply.redirect() returns 400, never an uncaught 500, on control 
   });
 });
 
-describe("[LOW] reply.download() handles non-Latin-1 filenames", () => {
+describe("reply.download() handles non-Latin-1 filenames", () => {
   // Beyond Latin-1 on purpose: a header value is Latin-1 at best, so undici
   // accepts "rapport-\u00e9t\u00e9.txt" but throws a TypeError on this one,
   // and the bare catch reported that as 404 for a file it had just read.
@@ -133,7 +133,7 @@ describe("[LOW] reply.download() handles non-Latin-1 filenames", () => {
   });
 });
 
-describe("[HIGH-2] serve({ staticDir }) does not follow symlinks out of the root", () => {
+describe("serve({ staticDir }) does not follow symlinks out of the root", () => {
   it("refuses a symlinked file pointing outside staticDir", async () => {
     const app = createApp();
     app.get("/ok", (_req, reply) => reply.json({ ok: true }));
@@ -161,7 +161,7 @@ describe("[HIGH-2] serve({ staticDir }) does not follow symlinks out of the root
   });
 });
 
-describe("[HIGH-3] sanitizeFileName() cannot escape the upload directory", () => {
+describe("sanitizeFileName() cannot escape the upload directory", () => {
   /** Round-trip a multipart upload and return the sanitized names. */
   async function uploadNames(fileNames: string[]): Promise<string[]> {
     const app = createApp();
@@ -227,7 +227,7 @@ describe("[HIGH-3] sanitizeFileName() cannot escape the upload directory", () =>
   });
 });
 
-describe("[MEDIUM-1] the insecure-host warn set is bounded", () => {
+describe("the insecure-host warn set is bounded", () => {
   it("stops warning after a fixed number of distinct client-supplied hosts", () => {
     resetCookieSecurityWarnings();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
