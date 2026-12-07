@@ -759,6 +759,24 @@ describe("upload() request fields", () => {
 });
 
 describe("validated handler params", () => {
+  it("preserves callers that explicitly supply the original route type arguments", () => {
+    const app = createApp();
+    const schema = { params: Type.Object({ id: Type.String() }) };
+    app.get<"/numbers/:id", unknown, unknown>("/numbers/:id", { schema }, (req) => {
+      expectTypeOf(req.params).toEqualTypeOf<{ id: string }>();
+      return req.params;
+    });
+    app.route<unknown, unknown, "/other/:id">({
+      method: "GET",
+      url: "/other/:id",
+      schema,
+      handler(req) {
+        expectTypeOf(req.params).toEqualTypeOf<{ id: string }>();
+        return req.params;
+      },
+    });
+  });
+
   it("uses TypeBox output across shorthand routes and transforms in route()", async () => {
     const app = createApp();
     const schema = { params: Type.Object({ id: Type.Integer() }) };

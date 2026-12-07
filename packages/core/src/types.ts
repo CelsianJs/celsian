@@ -197,10 +197,10 @@ export type ResponseSchemaMap = Record<number, unknown> & { default?: unknown };
  */
 export type RouteResponseSchema = ResponseSchemaMap | object;
 
-/** Declarative documentation only; authentication still requires runtime hooks. */
 /** Identifies a registered OpenAPI document handler across copies of core. */
 export const OPENAPI_DOCUMENT = Symbol.for("@celsian/core/openapi-document");
 
+/** Declarative documentation only; authentication still requires runtime hooks. */
 export interface RouteOpenAPIOptions {
   /** Leave this route out of generated OpenAPI documents. The CORS preflight routes set it. */
   hidden?: boolean;
@@ -237,6 +237,10 @@ export type InferParams<TUrl extends string, TParamsSchema> = TParamsSchema exte
   ? ExtractRouteParams<TUrl>
   : InferOutput<TParamsSchema>;
 
+// The direct T reference infers the supplied schema. The default preserves
+// callers that explicitly pass only the older body/query type arguments.
+type ParamsSchemaOption<T> = T | ([T] extends [undefined] ? unknown : never);
+
 /** Schema options for route registration with type inference */
 export interface RouteSchemaOptions<
   TBody = unknown,
@@ -248,7 +252,7 @@ export interface RouteSchemaOptions<
   schema?: {
     body?: TBody;
     querystring?: TQuery;
-    params?: TParamsSchema;
+    params?: ParamsSchemaOption<TParamsSchema>;
     response?: RouteResponseSchema;
   };
   /**
@@ -329,7 +333,7 @@ export interface TypedRouteOptions<
   schema?: {
     body?: TBody;
     querystring?: TQuery;
-    params?: TParamsSchema;
+    params?: ParamsSchemaOption<TParamsSchema>;
     response?: RouteResponseSchema;
   };
   /** Route-specific hooks */
