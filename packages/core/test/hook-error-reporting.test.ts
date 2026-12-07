@@ -8,6 +8,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { HttpError } from "../src/errors.js";
 import type { Logger } from "../src/logger.js";
 
 function recordingLogger() {
@@ -145,4 +146,32 @@ describe("an onSend hook that throws fails the request", () => {
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ failed: "404 hook failed" });
   });
+});
+
+it("lets a custom error handler defer to hooks and default formatting", async () => {
+  const app = createApp();
+  app.setErrorHandler(async (error, _req, reply) => {
+    if (error.message === "Duplicate item") return reply.conflict(error.message);
+    return undefined;
+  });
+  app.addHook("onError", (error) => {
+    if (error.message === "Moved item") return new Response("Use the new item", { status: 410 });
+  });
+  app.get("/duplicate", () => {
+    throw new Error("Duplicate item");
+  });
+  app.get("/moved", () => {
+    throw new Error("Moved item");
+  });
+  app.get("/missing", () => {
+    throw new HttpError(404, "Missing item");
+  });
+
+  expect((await app.inject({ url: "/duplicate" })).status).toBe(409);
+  const moved = await app.inject({ url: "/moved" });
+  expect(moved.status).toBe(410);
+  expect(await moved.text()).toBe("Use the new item");
+  const missing = await app.inject({ url: "/missing" });
+  expect(missing.status).toBe(404);
+  expect(await missing.json()).toMatchObject({ code: "NOT_FOUND", error: "Missing item" });
 });

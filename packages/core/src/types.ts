@@ -557,7 +557,10 @@ export interface CelsianAppOptions {
   router?: import("./router.js").RouterOptions;
   /** Enable structured logging. true = default logger, or pass Logger instance */
   logger?: boolean | import("./logger.js").Logger;
-  /** Max request body size in bytes (default: 1MB). Set to 0 to disable. */
+  /**
+   * Max bytes read by built-in and registered body parsers (default: 1 MiB).
+   * Set to 0 to disable. Application code reading other media types must enforce its own limit.
+   */
   bodyLimit?: number;
   /** Per-request timeout in ms (default: 30000). Set to 0 to disable. */
   requestTimeout?: number;

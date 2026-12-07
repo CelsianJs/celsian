@@ -159,9 +159,7 @@ export class CelsianApp {
 
   // Custom handlers
   private notFoundHandler: RouteHandler | null = null;
-  private errorHandler:
-    | ((error: Error, request: CelsianRequest, reply: CelsianReply) => Response | Promise<Response>)
-    | null = null;
+  private errorHandler: OnErrorHandler | null = null;
 
   // Custom content-type parsers
   private contentTypeParsers = new Map<string, (request: Request) => Promise<unknown>>();
@@ -583,10 +581,8 @@ export class CelsianApp {
     this.notFoundHandler = handler;
   }
 
-  /** Set a custom error handler that receives thrown errors before the default handler. */
-  setErrorHandler(
-    handler: (error: Error, request: CelsianRequest, reply: CelsianReply) => Response | Promise<Response>,
-  ): void {
+  /** Set a custom error handler. Returning void defers to onError hooks and the default handler. */
+  setErrorHandler(handler: OnErrorHandler): void {
     this.errorHandler = handler;
   }
 
