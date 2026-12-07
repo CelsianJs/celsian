@@ -65,6 +65,17 @@ export interface SessionOptions {
 
 const DEFAULT_TTL = 24 * 60 * 60 * 1000; // 24 hours
 
+/** Select the first same-name cookie when scopes produce multiple values. */
+function readSessionCookie(header: string, name: string): string | undefined {
+  for (const pair of header.split(";")) {
+    const separator = pair.indexOf("=");
+    if (separator !== -1 && pair.slice(0, separator).trim() === name) {
+      return parseCookies(pair)[name];
+    }
+  }
+  return undefined;
+}
+
 /**
  * Generate a cryptographically random session ID.
  */
@@ -214,7 +225,7 @@ export function createSessionManager(options: SessionOptions) {
    * every privilege boundary.
    */
   async function fromRequest(request: Request): Promise<Session> {
-    const sid = parseCookies(request.headers.get("cookie") ?? "")[cookieName];
+    const sid = readSessionCookie(request.headers.get("cookie") ?? "", cookieName);
 
     if (sid) {
       const existing = await load(sid);

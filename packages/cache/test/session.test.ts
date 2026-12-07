@@ -155,6 +155,19 @@ describe("Session Manager", () => {
     expect(session.all()).toEqual({});
   });
 
+  it("fromRequest loads the first same-name cookie in header order", async () => {
+    const { manager } = makeManager();
+    const pathSession = await manager.create({ theme: "blue" });
+    const rootSession = await manager.create({ theme: "green" });
+    const request = new Request("http://localhost/settings/profile", {
+      headers: { cookie: `sid=${pathSession.id}; layout=wide; sid=${rootSession.id}` },
+    });
+
+    const loaded = await manager.fromRequest(request);
+    expect(loaded.id).toBe(pathSession.id);
+    expect(loaded.get("theme")).toBe("blue");
+  });
+
   it("fromRequest creates new session when cookie is invalid", async () => {
     const { manager } = makeManager();
 
