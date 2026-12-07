@@ -10,16 +10,19 @@ import type { InferOutput } from "@celsian/schema";
  * Examples:
  *   ExtractRouteParams<'/users/:id'>           → { id: string }
  *   ExtractRouteParams<'/users/:id/posts/:pid'> → { id: string; pid: string }
- *   ExtractRouteParams<'/static/*'>             → { '*': string }
+ *   ExtractRouteParams<'/static/*'>            → { '*': string }
+ *   ExtractRouteParams<'/static/*path'>        → { path: string }
  *   ExtractRouteParams<'/no-params'>            → {}
  */
 export type ExtractRouteParams<T extends string> = T extends `${string}:${infer Param}/${infer Rest}`
   ? { [K in Param | keyof ExtractRouteParams<`/${Rest}`>]: string }
   : T extends `${string}:${infer Param}`
     ? { [K in Param]: string }
-    : T extends `${string}*`
-      ? { "*": string }
-      : {};
+    : T extends `${string}/*${infer Name}`
+      ? { [K in Name extends "" ? "*" : Name]: string }
+      : T extends "*"
+        ? { "*": string }
+        : {};
 
 // ─── Hook Types ───
 

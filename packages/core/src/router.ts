@@ -3,6 +3,13 @@
 import { CelsianError, HttpError } from "./errors.js";
 import type { InternalRoute, RouteHandler, RouteHooks, RouteMatch, RouteMethod } from "./types.js";
 
+/** Internal route handlers that match a wildcard without claiming its parameter name. */
+export const MATCH_ONLY_WILDCARD = Symbol("celsian.matchOnlyWildcard");
+
+function matchesWithoutClaimingWildcard(handler: RouteHandler): boolean {
+  return (handler as RouteHandler & { [MATCH_ONLY_WILDCARD]?: boolean })[MATCH_ONLY_WILDCARD] === true;
+}
+
 /** Options controlling how the router normalizes and validates request paths. */
 export interface RouterOptions {
   /**
@@ -119,13 +126,18 @@ export class Router {
       } else if (seg.startsWith("*")) {
         isStatic = false;
         const name = seg.slice(1) || "*";
+        const matchOnly = matchesWithoutClaimingWildcard(handler);
         if (!node.wildcardChild) {
           node.wildcardChild = createNode(seg);
+        }
+        if (!matchOnly && node.wildcardName === null) {
           node.wildcardName = name;
-        } else if (node.wildcardName !== name) {
+        } else if (!matchOnly && node.wildcardName !== name) {
           // The same rule as params: one wildcard child per node, so a second
           // name would never be populated.
-          const existing = findFirstRouteUrl(node.wildcardChild) ?? `*${node.wildcardName}`;
+          const existing =
+            [...node.wildcardChild.routes.values()].find((route) => !matchesWithoutClaimingWildcard(route.handler))
+              ?.url ?? `*${node.wildcardName}`;
           throw new CelsianError(
             `Conflicting wildcard names at the same path position: "${url}" declares "${seg}" where "${existing}" already declares "*${node.wildcardName === "*" ? "" : node.wildcardName}". ` +
               `Rename one so both routes use the same wildcard name.`,
@@ -284,15 +296,13 @@ export class Router {
     }
 
     // 3. Wildcard match (lowest priority, consumes rest)
-    if (node.wildcardChild && node.wildcardName) {
-      if (node.wildcardChild.routes.has(method)) {
-        const raw = segments.slice(index).join("/");
-        // A wildcard legitimately spans separators, so strictParams does not
-        // apply here, decode as before.
-        params[node.wildcardName] = decodeSegment(raw);
-        rawParams[node.wildcardName] = raw;
-        return node.wildcardChild;
-      }
+    if (node.wildcardChild?.routes.has(method)) {
+      const name = node.wildcardName ?? "path";
+      const raw = segments.slice(index).join("/");
+      // This capture spans segments, so strictParams does not apply.
+      params[name] = decodeSegment(raw);
+      rawParams[name] = raw;
+      return node.wildcardChild;
     }
 
     return null;
@@ -411,10 +421,8 @@ function normalizePathname(p: string): string {
 /**
  * Canonicalize an incoming request path, or return null if it is not canonical.
  *
- * `/admin`, `//admin`, `///admin`, `/admin//` and `/./admin` all used to reach
- * the same handler, which lets a request slip past an upstream rule written
- * against `= /admin`. Only one spelling is accepted here; the single allowed
- * variation is the trailing slash, and only when `ignoreTrailingSlash` is on.
+ * Reject alternate spellings of the same path so upstream routing rules and
+ * app routing agree. `ignoreTrailingSlash` permits one trailing slash.
  */
 function canonicalizePath(pathname: string, ignoreTrailingSlash: boolean): string | null {
   if (pathname === "" || pathname === "/") return "/";

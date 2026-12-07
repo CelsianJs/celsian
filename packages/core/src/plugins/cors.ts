@@ -1,6 +1,7 @@
 // @celsian/core -- CORS plugin
 
 import { CelsianError } from "../errors.js";
+import { MATCH_ONLY_WILDCARD } from "../router.js";
 import type { HookHandler, PluginFunction, RouteHandler } from "../types.js";
 
 export interface CORSOptions {
@@ -98,11 +99,12 @@ export function cors(options: CORSOptions = {}): PluginFunction {
     };
     // `/*path` needs at least one segment, so `/` gets its own route. An app
     // that registered its own `OPTIONS /` first keeps it.
-    // The router allows one wildcard name per position, so reuse the app's own
-    // root wildcard name (an SPA fallback on `/*`, say) when it has one.
-    const rootWildcard = app.getRoutes().find((route) => /^\/\*[^/]*$/.test(route.url))?.url ?? "/*path";
-    // Framework plumbing, not part of the app's API, so OpenAPI leaves it out.
-    app.route({ method: "OPTIONS", url: rootWildcard, handler: preflight, openapi: { hidden: true } });
+    app.route({
+      method: "OPTIONS",
+      url: "/*path",
+      handler: Object.assign(preflight, { [MATCH_ONLY_WILDCARD]: true }),
+      openapi: { hidden: true },
+    });
     if (!app.getRoutes().some((route) => route.method === "OPTIONS" && route.url === "/")) {
       app.route({ method: "OPTIONS", url: "/", handler: preflight, openapi: { hidden: true } });
     }

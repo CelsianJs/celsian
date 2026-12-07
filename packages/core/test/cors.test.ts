@@ -317,10 +317,19 @@ describe("Vary on reflected origins", () => {
 });
 
 describe("cors() next to an app's own root wildcard", () => {
-  it("reuses the app's wildcard name, so a SPA fallback on /* still registers", async () => {
+  it("names the application route in a wildcard conflict", async () => {
     const app = createApp({ logger: false });
+    await app.register(cors());
+    app.get("/*file", () => "ok");
+    expect(() => app.post("/*rest", () => "ok")).toThrow(/"\/\*file" already declares/);
+  });
+
+  it.each([true, false])("allows a SPA fallback whether CORS registers first (%s)", async (corsFirst) => {
+    const app = createApp({ logger: false });
+    const configureCors = () => app.register(cors({ origin: "https://app.example" }), { encapsulate: false });
+    if (corsFirst) await configureCors();
     app.get("/*", (req) => ({ fallback: req.params["*"] }));
-    await app.register(cors({ origin: "https://app.example" }), { encapsulate: false });
+    if (!corsFirst) await configureCors();
 
     const preflight = await app.inject({
       method: "OPTIONS",
