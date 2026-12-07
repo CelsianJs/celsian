@@ -523,7 +523,7 @@ function createGuardForConfig(resolve: (request: CelsianRequest) => ResolvedJWTC
     const auth = request.headers.get("authorization");
     const scheme = auth === null ? null : BEARER_SCHEME.exec(auth);
     if (scheme === null) {
-      return reply.status(401).json({ error: "Missing or invalid authorization header" });
+      return reply.unauthorized("Missing or invalid authorization header");
     }
 
     const token = (auth as string).slice(scheme[0].length);
@@ -531,7 +531,7 @@ function createGuardForConfig(resolve: (request: CelsianRequest) => ResolvedJWTC
     try {
       (request as Record<string, unknown>).user = await verifyWithConfig(config, token);
     } catch {
-      return reply.status(401).json({ error: "Invalid or expired token" });
+      return reply.unauthorized("Invalid or expired token");
     }
   };
 

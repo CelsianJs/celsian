@@ -61,10 +61,13 @@ export function createDenoHandler(app: CelsianApp): DenoFetchHandler {
       return await app.handle(setRemoteAddress(request, info?.remoteAddr?.hostname));
     } catch (error) {
       console.error("[celsian] Unhandled error in Deno handler:", error);
-      return new Response(JSON.stringify({ error: "Internal Server Error", statusCode: 500 }), {
-        status: 500,
-        headers: { "content-type": "application/json; charset=utf-8" },
-      });
+      return new Response(
+        JSON.stringify({ error: "Internal Server Error", statusCode: 500, code: "INTERNAL_SERVER_ERROR" }),
+        {
+          status: 500,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        },
+      );
     }
   };
 }

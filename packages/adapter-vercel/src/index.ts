@@ -24,7 +24,7 @@ export function createVercelHandler(app: CelsianApp) {
       if (!res.headersSent) {
         res.statusCode = 500;
         res.setHeader("content-type", "application/json; charset=utf-8");
-        res.end(JSON.stringify({ error: "Internal Server Error", statusCode: 500 }));
+        res.end(JSON.stringify({ error: "Internal Server Error", statusCode: 500, code: "INTERNAL_SERVER_ERROR" }));
       }
     }
   };
@@ -40,10 +40,13 @@ export function createVercelEdgeHandler(app: CelsianApp) {
       return await app.handle(request);
     } catch (error) {
       console.error("[celsian] Unhandled error in Vercel Edge handler:", error);
-      return new Response(JSON.stringify({ error: "Internal Server Error", statusCode: 500 }), {
-        status: 500,
-        headers: { "content-type": "application/json; charset=utf-8" },
-      });
+      return new Response(
+        JSON.stringify({ error: "Internal Server Error", statusCode: 500, code: "INTERNAL_SERVER_ERROR" }),
+        {
+          status: 500,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        },
+      );
     }
   };
 }
@@ -123,17 +126,20 @@ export function createVercelCronHandler(app: CelsianApp, cronSecret?: string, op
     const secret = (cronSecret ?? process.env.CRON_SECRET ?? "").trim();
     if (!secret) {
       console.error("[celsian] CRON_SECRET not set -- rejecting all cron requests");
-      return new Response(JSON.stringify({ error: "Service Unavailable", statusCode: 503 }), {
-        status: 503,
-        headers: { "content-type": "application/json; charset=utf-8" },
-      });
+      return new Response(
+        JSON.stringify({ error: "Service Unavailable", statusCode: 503, code: "SERVICE_UNAVAILABLE" }),
+        {
+          status: 503,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        },
+      );
     }
 
     const authHeader = request.headers.get("authorization") ?? "";
     const expected = `Bearer ${secret}`;
     // Timing-safe comparison: hash both to normalize length, then compare digests
     if (!(await timingSafeEqualWeb(authHeader, expected))) {
-      return new Response(JSON.stringify({ error: "Unauthorized", statusCode: 401 }), {
+      return new Response(JSON.stringify({ error: "Unauthorized", statusCode: 401, code: "UNAUTHORIZED" }), {
         status: 401,
         headers: { "content-type": "application/json; charset=utf-8" },
       });
@@ -155,7 +161,7 @@ export function createVercelCronHandler(app: CelsianApp, cronSecret?: string, op
         return await app.handle(request);
       } catch (error) {
         console.error("[celsian] Unhandled error in Vercel Cron handler:", error);
-        return jsonResponse({ error: "Internal Server Error", statusCode: 500 }, 500);
+        return jsonResponse({ error: "Internal Server Error", statusCode: 500, code: "INTERNAL_SERVER_ERROR" }, 500);
       }
     }
 
@@ -188,7 +194,10 @@ export function createVercelCronHandler(app: CelsianApp, cronSecret?: string, op
     });
 
     if (failed.length > 0) {
-      return jsonResponse({ error: "Internal Server Error", statusCode: 500, ran, failed }, 500);
+      return jsonResponse(
+        { error: "Internal Server Error", statusCode: 500, code: "INTERNAL_SERVER_ERROR", ran, failed },
+        500,
+      );
     }
     return jsonResponse({ ran, failed }, 200);
   };

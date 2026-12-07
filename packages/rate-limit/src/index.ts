@@ -451,6 +451,7 @@ export function rateLimit(options: RateLimitOptions): PluginFunction {
         return reply.status(429).header("retry-after", String(retryAfter)).json({
           error: "Too Many Requests",
           statusCode: 429,
+          code: "TOO_MANY_REQUESTS",
           retryAfter,
         });
       }

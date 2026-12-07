@@ -138,7 +138,11 @@ describe("createBunHandler, HTTP", () => {
     const res = await createBunHandler(app)(new Request("http://localhost/x"), fakeServer());
 
     expect(res?.status).toBe(500);
-    expect(await res?.json()).toEqual({ error: "Internal Server Error", statusCode: 500 });
+    expect(await res?.json()).toEqual({
+      error: "Internal Server Error",
+      statusCode: 500,
+      code: "INTERNAL_SERVER_ERROR",
+    });
     spy.mockRestore();
   });
 });

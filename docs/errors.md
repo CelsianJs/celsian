@@ -51,6 +51,8 @@ These codes come from CelsianJS itself (request parsing, routing, and validation
 | `RESPONSE_VALIDATION_FAILED` | 500 | A route that declares `schema.response` returned a body that does not match it. The response body is generic; the issues go to the app's logger (or stderr without one). | Fix the handler or the schema. Turn the check off with `createApp({ validateResponses: false })` if you only want the schema for OpenAPI. |
 | `TOO_MANY_FILES` | 413 | A multipart upload handled by the `upload()` plugin had more files than its `maxFiles`. | Send fewer files, or raise `maxFiles`. |
 | `FILE_TOO_LARGE` | 413 | A file in a multipart upload handled by `upload()` was larger than its `maxFileSize`. | Send a smaller file, or raise `maxFileSize` (and `bodyLimit`, which caps the whole body first). |
+| `CSRF_ORIGIN_MISMATCH` | 403 | The `csrf()` plugin refused a state-changing request that the browser marks cross-site (`Sec-Fetch-Site`) from an origin outside `trustedOrigins`, or whose `Origin` is neither the app's own host nor in `trustedOrigins`. | Send the request from an allowed origin, or add that origin to `trustedOrigins`. |
+| `CSRF_TOKEN_MISMATCH` | 403 | The `csrf()` plugin refused a state-changing request whose CSRF header is missing, differs from the CSRF cookie, or was not signed with the app's `secret`. | Send the cookie's token back in the CSRF header. Give every instance the same `secret`. |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | A file handled by `upload()` has a type outside its `allowedMimeTypes`, or its content does not match the type it declares. | Send an allowed type, or add it to `allowedMimeTypes`. |
 
 ## Codes from `HttpError`

@@ -331,7 +331,7 @@ export function createLambdaHandler(app: CelsianApp) {
       return {
         statusCode: 500,
         headers: { "content-type": "application/json; charset=utf-8" },
-        body: JSON.stringify({ error: "Internal Server Error", statusCode: 500 }),
+        body: JSON.stringify({ error: "Internal Server Error", statusCode: 500, code: "INTERNAL_SERVER_ERROR" }),
       };
     }
   };

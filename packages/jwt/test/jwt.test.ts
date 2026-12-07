@@ -118,7 +118,11 @@ describe("createJWTGuard", () => {
     const { app, token } = await guardedApp();
     const res = await app.inject({ url: "/protected", headers: { authorization: header(token) } });
     expect(res.status).toBe(401);
-    expect(await res.json()).toEqual({ error: "Missing or invalid authorization header" });
+    expect(await res.json()).toEqual({
+      error: "Missing or invalid authorization header",
+      statusCode: 401,
+      code: "UNAUTHORIZED",
+    });
   });
 
   it("should protect routes with JWT", async () => {

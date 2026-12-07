@@ -254,7 +254,9 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
           try {
             originHost = new URL(usableOrigin).host.toLowerCase();
           } catch {
-            return reply.status(403).json({ error: "CSRF origin mismatch", statusCode: 403 });
+            return reply
+              .status(403)
+              .json({ error: "CSRF origin mismatch", statusCode: 403, code: "CSRF_ORIGIN_MISMATCH" });
           }
         }
         const isTrusted =
@@ -268,17 +270,23 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
           // host is not enough here, since the browser has already said the
           // initiator is a different site (another scheme, say).
           if (!isTrusted) {
-            return reply.status(403).json({ error: "CSRF origin mismatch", statusCode: 403 });
+            return reply
+              .status(403)
+              .json({ error: "CSRF origin mismatch", statusCode: 403, code: "CSRF_ORIGIN_MISMATCH" });
           }
         } else if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
-          return reply.status(403).json({ error: "CSRF origin mismatch", statusCode: 403 });
+          return reply
+            .status(403)
+            .json({ error: "CSRF origin mismatch", statusCode: 403, code: "CSRF_ORIGIN_MISMATCH" });
         } else if (originHost !== null) {
           // Compare authorities, the same test `checkWSOrigin` applies to a
           // handshake. `url.host` is the host the browser addressed, not the
           // interface this process bound to.
           const expectedHost = url.host.toLowerCase();
           if (originHost !== expectedHost && !isTrusted) {
-            return reply.status(403).json({ error: "CSRF origin mismatch", statusCode: 403 });
+            return reply
+              .status(403)
+              .json({ error: "CSRF origin mismatch", statusCode: 403, code: "CSRF_ORIGIN_MISMATCH" });
           }
         }
       }
@@ -295,6 +303,7 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
         return reply.status(403).json({
           error: "CSRF token mismatch",
           statusCode: 403,
+          code: "CSRF_TOKEN_MISMATCH",
         });
       }
 
@@ -302,6 +311,7 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
         return reply.status(403).json({
           error: "CSRF token mismatch",
           statusCode: 403,
+          code: "CSRF_TOKEN_MISMATCH",
         });
       }
     };

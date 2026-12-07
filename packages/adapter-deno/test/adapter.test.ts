@@ -130,7 +130,11 @@ describe("createDenoHandler", () => {
 
     expect(res.status).toBe(500);
     expect(res.headers.get("content-type")).toBe("application/json; charset=utf-8");
-    expect(await res.json()).toEqual({ error: "Internal Server Error", statusCode: 500 });
+    expect(await res.json()).toEqual({
+      error: "Internal Server Error",
+      statusCode: 500,
+      code: "INTERNAL_SERVER_ERROR",
+    });
   });
 });
 
