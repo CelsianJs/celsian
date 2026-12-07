@@ -856,15 +856,8 @@ export class CelsianApp {
       }
     }
 
-    // The URL the *browser* addressed, not the address this process bound to.
-    // `serve()` builds `request.url` as `http://${bindHost}:${port}`, so without
-    // this the app's own host-sensitive controls (CSRF same-origin, response
-    // cache keys, absolute redirects) all compare against `0.0.0.0`. The
-    // computed value used to be dropped on the floor: it was passed to
-    // `buildRequestFast` as `_fullUrl` and never read.
-    //
-    // Returns `rawUrl` itself when nothing overrides the transport authority,
-    // so the hot path stays allocation-free and `new URL()`-free.
+    // CSRF, response cache keys and redirects need the browser-facing URL.
+    // When the transport authority already matches, reuse `rawUrl`.
     const effectiveUrl = applyForwardedAuthority(rawUrl, authorityStart, authorityEnd, request.headers, this.options);
 
     let match: import("./types.js").RouteMatch | null;
@@ -1252,9 +1245,7 @@ export class CelsianApp {
       response = await this.validateResponse(response, handlerResult, route);
     }
 
-    // 9. preSerialization hooks (skip if empty). Headers and cookies they set
-    // on the reply are carried onto the response here; they used to reach it
-    // only when some onSend hook happened to be registered too.
+    // 9. Run preSerialization hooks and apply their headers and cookies.
     if (scope.preSerialization.length > 0) {
       const pending = runHooksSyncFirst(scope.preSerialization, request, reply);
       if (pending !== null && !(pending instanceof Response)) await pending;

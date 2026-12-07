@@ -9,9 +9,8 @@ import {
 } from "@celsian/core";
 import Redis from "ioredis";
 
-// Re-exported so consumers of the Redis backend get the dead-letter types
-// without a second import. These used to be structural mirrors declared here
-// because core did not export them; core does now, so these are the real ones.
+// Re-exported from core so consumers of the Redis backend get the dead-letter
+// types without a second import.
 export type { DeadLetterEntry, QueueMessage, TaskFailure };
 
 export interface RedisQueueOptions {

@@ -110,7 +110,7 @@ const INTENTIONAL_ERROR = Symbol.for("celsian.httpError");
  * so an error from a second copy of core still counts.
  *
  * A status outside 400-599 is rejected as well: `new Response()` throws a
- * RangeError below 200, which used to escape `handle()` as a rejection.
+ * RangeError below 200, which would escape `handle()` as a rejection.
  */
 function intentionalStatus(error: unknown): number | undefined {
   if (!(error instanceof Error) || !isCelsianHttpError(error)) return undefined;

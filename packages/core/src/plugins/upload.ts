@@ -196,10 +196,10 @@ export function upload(options: UploadOptions = {}): PluginFunction {
         }
       }
 
-      // Count and size-check every part BEFORE reading any of them into memory.
-      // Both limits used to be applied after the bytes were already buffered,
-      // so neither bounded memory. (The overall payload is still bounded by the
-      // app's bodyLimit, which is what caps the multipart body itself.)
+      // Count and size-check every part BEFORE reading any of them into memory:
+      // a limit checked after buffering would not bound memory at all. (The
+      // overall payload is bounded by the app's bodyLimit, which caps the
+      // multipart body itself.)
       let declaredFiles = 0;
       for (const [, value] of formData.entries()) {
         if (typeof value === "string") continue;

@@ -12,8 +12,8 @@ const GENERATOR_NAME = /^[A-Za-z][A-Za-z0-9_-]*$/;
 /**
  * The JavaScript identifier for a generator name: `user-profile` becomes
  * `userProfile`. Throws UsageError for a name that cannot be one, such as
- * `../x` or `2fa`, which used to be written straight into the file and
- * produced a module that did not parse.
+ * `../x` or `2fa`, which would otherwise be written straight into the file as
+ * a module that does not parse.
  */
 export function generatorIdentifier(name: string): string {
   if (!GENERATOR_NAME.test(name)) {

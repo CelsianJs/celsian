@@ -3,8 +3,8 @@
 //
 // Internal: exported as `@celsian/core/internal/node-http` for
 // @celsian/adapter-node only. Not public API; it can change in any release.
-// Both servers used to carry their own copy of each function here, and the
-// copies had started to drift.
+// Both servers share these so their static-file and fallback-error handling
+// cannot drift apart.
 
 import type { ServerResponse } from "node:http";
 import { HttpError } from "./errors.js";

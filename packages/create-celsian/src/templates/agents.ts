@@ -173,7 +173,7 @@ ${isBun ? BUN_ROUTE_EXAMPLE : ROUTE_EXAMPLE}
 - Fail with \`throw new HttpError(status, message)\` or a reply shortcut such as \`reply.notFound()\`, \`reply.badRequest()\`, \`reply.unauthorized()\`. Any other thrown error becomes a 500, and its message is hidden when \`NODE_ENV=production\`.
 - Schemas go in \`schema: { body, querystring, params, response }\`. TypeBox, Zod and Valibot are detected automatically. A bad request gets a 400 before the handler runs. A response that fails \`schema.response\` becomes a 500 \`RESPONSE_VALIDATION_FAILED\`, logged on the server.
 - Group routes in a plugin, \`async (app) => { app.get(...) }\`, and \`await app.register(plugin, { prefix: '/api' })\`. A plugin registered with a \`prefix\` is encapsulated: its hooks and decorations apply only to routes inside that prefix. A plugin registered without a prefix is app-wide: its hooks apply to every route in the scope it was registered into, including routes added later. Only a prefix scopes a plugin; \`{ encapsulate: true }\` does not.
-- Hooks run in this order: \`onRequest\`, \`preParsing\`, \`preValidation\`, \`preHandler\`, handler, \`preSerialization\`, \`onSend\`, \`onResponse\`. Thrown errors go to \`onError\`. A hook that returns a \`Response\`, such as \`return reply.unauthorized()\`, ends the request there.
+- Hooks run in this order: \`onRequest\`, \`preParsing\`, \`preValidation\`, \`preHandler\`, handler, \`preSerialization\`, \`onSend\`, \`onResponse\`. Thrown errors go to \`onError\`. A hook that returns a \`Response\`, such as \`return reply.unauthorized()\`, ends the request there. Register authentication guards in \`onRequest\` so unauthenticated requests receive 401 before body parsing and schema validation.
 
 ## Testing
 

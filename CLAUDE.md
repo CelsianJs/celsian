@@ -49,7 +49,7 @@ pnpm bench            # Run benchmarks
 ```
 
 The CLI inspects an app without starting it. Every command takes `--help`, and
-`routes`, `openapi`, `validate`, `generate` and `create` take `--json` (one JSON
+`routes`, `openapi`, `validate`, `generate`, `create`, `build` and `deploy` take `--json` (one JSON
 document on stdout, stable error codes, exit 1 on failure):
 
 ```bash
@@ -94,8 +94,7 @@ const res = await app.inject({ method: 'POST', url: '/users', payload: { name: '
 const res = await app.inject({ method: 'POST', url: '/users', body: { name: 'Ada' } });
 ```
 
-Since `packages/*/test/**` is now covered by `pnpm typecheck` (see `tsconfig.typecheck.json`),
-a stray `body:` in a real test file is a compile error rather than a mystery failure.
+`pnpm typecheck` checks `InjectOptions` in `packages/*/test/**` through `tsconfig.typecheck.json`.
 
 ## Conventions
 

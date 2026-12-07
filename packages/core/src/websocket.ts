@@ -209,12 +209,8 @@ export async function checkWSOrigin(request: Request, options: WSUpgradeGuardOpt
  * Minimal shape of the app needed to authorize an upgrade. Declared structurally
  * so `websocket.ts` never imports `app.ts` (which imports this module).
  *
- * `getUpgradeHooks(pathname)` is the public accessor on `CelsianApp`. It resolves
- * the chain from the encapsulation tree for the path being upgraded, so hooks
- * contributed by `app.register(plugin)` AND by `app.register(plugin, { prefix })`
- * are included. It is passed the pathname because a prefixed plugin's hooks live
- * in a child scope: asking only for the root scope (as this module used to) let
- * the identical auth plugin gate `/chat` but pass `/api/chat` straight to 101.
+ * Resolve hooks for the upgrade pathname so the chain includes hooks in any
+ * matching prefixed plugin scope.
  */
 export interface WSUpgradeApp {
   getUpgradeHooks?: (pathname?: string) => HookHandler[];

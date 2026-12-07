@@ -79,11 +79,8 @@ export function fromSchema<T>(schema: unknown, options?: { typebox?: TypeBoxAdap
     return fromValibot<T>(schema);
   }
 
-  // Back-compat: legacy TypeBox / plain JSON-Schema OBJECT schemas without a Kind symbol that
-  // previous versions accepted. Narrowed from the old over-broad `type!==undefined &&
-  // properties!==undefined` to `type === "object" && properties is an object`, so arbitrary records
-  // like `{ type: "x", properties: {} }` are no longer misdetected as TypeBox. Kept last so it
-  // can't shadow more specific detection.
+  // Accept legacy TypeBox and plain JSON Schema objects after checking for
+  // specific schema libraries.
   if (schema.type === "object" && isRecord(schema.properties)) {
     return fromTypeBox<T>(schema, options?.typebox);
   }

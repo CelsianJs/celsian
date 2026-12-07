@@ -76,15 +76,8 @@ function extractJsonSchema(schema: unknown): Record<string, unknown> | null {
     return s.toJsonSchema() as Record<string, unknown>;
   }
 
-  // Try the adapters BEFORE any structural guess. `fromSchema` recognizes
-  // TypeBox (by its Kind symbol), Zod, Valibot, and plain JSON Schema object
-  // schemas, and converts each one properly.
-  //
-  // Order matters: a `"type" in s` shortcut used to run first, and every
-  // Valibot schema natively carries `type: "object"`, so Valibot routes shipped
-  // their raw internal AST (`kind`, `expects`, `entries`, `~standard`) into the
-  // document verbatim. That is not JSON Schema, and Swagger UI rendered it as
-  // an empty model.
+  // Detect known schema libraries before falling back to structural JSON Schema.
+  // Valibot schemas also carry a `type` field, but need to be converted.
   try {
     const wrapped: StandardSchema = fromSchema(s);
     return wrapped.toJsonSchema() as Record<string, unknown>;
@@ -201,16 +194,8 @@ function responseObject(description: string, responseSchema: unknown): Record<st
 /**
  * Turn a route's `schema.response` into the OpenAPI `responses` object.
  *
- * `schema.response` has two accepted spellings (see `resolveResponseSchema` in
- * `response-schema.ts`): the status-keyed map `{ 200: schema }` and a bare
- * schema applied to 2xx. This used to iterate `Object.entries()` over whichever
- * one it got, so a bare Zod schema enumerated the Zod INSTANCE'S OWN METHODS as
- * status codes and emitted ~29 responses called `spa`, `_def`, `parse`,
- * `safeParse`, `refine`, and so on. That is not a valid OpenAPI document.
- *
- * `isStatusKeyedResponseMap` is the same guard the runtime validator uses, so
- * the document and the enforcement can no longer disagree about which spelling
- * a route used.
+ * Share the runtime validator's distinction between a status-keyed response
+ * map and a bare schema for successful responses.
  */
 function buildResponses(response: unknown): Record<string, unknown> {
   const fallback: Record<string, unknown> = { "200": { description: "Successful response" } };

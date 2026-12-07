@@ -43,9 +43,8 @@ export function isStatusKeyedResponseMap(value: object): value is ResponseSchema
  * - `schema`, a bare schema, applied to every 2xx response.
  *
  * The bare form is the spelling that mirrors `schema.body` and
- * `schema.querystring`, and it used to be ignored entirely: a route whose
- * response schema forbade extra keys happily returned them with a 200. A safety
- * feature that no-ops on its most natural spelling is worse than not having it.
+ * `schema.querystring`, so it must be enforced: a safety feature that no-ops on
+ * its most natural spelling is worse than not having it.
  *
  * A bare schema is scoped to 2xx deliberately, NOT treated as `default`. A
  * `default` entry also covers 4xx/5xx, so applying a success-shaped schema

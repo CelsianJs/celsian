@@ -41,8 +41,8 @@ export interface RedirectOptions {
   allowedHosts?: string[];
 }
 
-// Extra overloads for the reply methods hardened in 0.6.0. These belong in
-// types.ts (owned elsewhere); declared here so the options are typed for users.
+// The option-taking overloads of these reply methods, declared next to the
+// option types they use so both stay in one file.
 declare module "./types.js" {
   interface CelsianReply {
     sendFile(filePath: string, options?: SendFileOptions): Promise<Response>;
@@ -340,8 +340,8 @@ function safeRedirectLocation(url: string, allowedHosts?: string[]): string {
  *
  * A header value is Latin-1 at best, and `new Response()` throws a TypeError on
  * anything outside it, so a perfectly ordinary filename ("rapport-été.pdf",
- * anything in Japanese) used to blow up response construction. Two parameters
- * are emitted instead:
+ * anything in Japanese) cannot go in a plain `filename=`. Two parameters are
+ * emitted instead:
  *
  * - `filename=` carries a printable-ASCII reduction that every client
  *   understands. Quotes and backslashes are dropped so they cannot terminate

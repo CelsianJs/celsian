@@ -210,12 +210,10 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
             token,
             {
               path: cookieOpts.path ?? "/",
-              // `secure` is left to serializeCookie so this plugin gets exactly
-              // the policy it imposes on everyone else. It used to read
-              // `process.env.NODE_ENV === 'production'`, which meant the
-              // framework's own plugin exempted itself from the
-              // secure-by-default rule it enforced on user cookies. An explicit
-              // `cookie.secure` still overrides.
+              // `secure` is left to serializeCookie so this plugin follows the
+              // same secure-by-default policy as every user cookie, rather than
+              // a NODE_ENV check of its own. An explicit `cookie.secure` still
+              // overrides.
               secure: cookieOpts.secure,
               sameSite: cookieOpts.sameSite ?? "lax",
               domain: cookieOpts.domain,
