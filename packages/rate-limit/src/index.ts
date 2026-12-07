@@ -26,12 +26,13 @@ export interface RateLimitOptions {
   store?: RateLimitStore;
   /**
    * Declare the reverse proxies in front of this app, as IPs or CIDR blocks
-   * (e.g. `['10.0.0.0/8', '2001:db8::/32']`). The client IP is then the
-   * rightmost `X-Forwarded-For` entry that is NOT one of these, the standard
-   * untrusted-hop algorithm. This is the safe way to key on a proxy header:
-   * every value to the left of your own proxies is client-supplied and
-   * spoofable, and this is the only option that actually verifies which entries
-   * your infrastructure appended.
+   * (e.g. `['10.0.0.0/8', '2001:db8::/32']`). The walk starts at the
+   * connecting peer (`req.ip`). A peer that is not one of these is the client,
+   * and its `X-Forwarded-For` is ignored. A peer that is one of these is
+   * followed by the rightmost `X-Forwarded-For` entry that is NOT one of them,
+   * the standard untrusted-hop algorithm. Every value to the left of your own
+   * proxies is client-supplied and spoofable; this is the only option that
+   * verifies which entries your infrastructure appended.
    */
   trustedProxies?: string[];
   /**
@@ -249,10 +250,21 @@ function splitForwardedFor(value: string): string[] {
 }
 
 /**
- * Client IP from the rightmost X-Forwarded-For entry that is NOT one of our own
- * proxies. Everything to the left of the first untrusted hop is client-supplied.
+ * The client address, walking from the connecting peer towards the client.
+ *
+ * The peer (`req.ip`) is the first hop. If it is not one of our proxies, it is
+ * the client, and nothing it wrote in a header is trusted: a client that reaches
+ * the app directly could otherwise name any address it likes. Only when the
+ * peer is a trusted proxy is X-Forwarded-For read, right to left, for as long
+ * as each entry is a trusted proxy too; the first entry that is not is the
+ * client. When the runtime reports no peer (`app.handle()` called directly, an
+ * AWS ALB event), there is nothing to check and the walk starts at the header.
  */
 function clientIpFromTrustedProxies(req: CelsianRequest, trusted: Cidr[]): string | null {
+  if (typeof req.ip === "string" && !isTrustedProxy(req.ip, trusted)) {
+    const peer = canonicalizeIp(req.ip);
+    if (peer) return peer;
+  }
   const xff = req.headers.get("x-forwarded-for");
   if (!xff) return null;
   const entries = splitForwardedFor(xff);

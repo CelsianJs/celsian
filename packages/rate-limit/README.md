@@ -40,17 +40,26 @@ await app.register(rateLimit({
 }));
 ```
 
-The client IP is the **rightmost `X-Forwarded-For` entry that is not one of your
-proxies**. Everything to the left of that is client-supplied and ignored, so
-rotating a forged prefix cannot mint a fresh bucket. IPv4 and IPv6 CIDR blocks
-are both supported, as are bare addresses.
+The walk starts at the address that opened the connection, `request.ip`:
 
-If no untrusted entry exists (or the header is absent), the key is the request's
-`request.ip`: the address that opened the connection, which the client cannot
-choose (or the header named by the app's `clientIp` option). Only when that is
-unknown too, as with `inject()` or an adapter that has no peer address, do such
-requests share one bucket. The same applies when the entry is not an address at
-all: unparseable text is client-chosen, so it is never used as a key.
+1. If that peer is **not** one of your proxies, it is the client. Its
+   `X-Forwarded-For` is ignored, so a client that reaches the app directly cannot
+   name another address, mint a fresh bucket, or burn someone else's.
+2. If the peer is one of your proxies, the client IP is the **rightmost
+   `X-Forwarded-For` entry that is not one of your proxies**. Everything to the
+   left of that is client-supplied and ignored, so rotating a forged prefix
+   cannot mint a fresh bucket.
+
+IPv4 and IPv6 CIDR blocks are both supported, as are bare addresses.
+
+If the peer is a proxy and no untrusted entry exists (or the header is absent),
+the key is the peer address. When the runtime reports no peer at all, as with
+`app.handle()` called directly or an AWS ALB event, the walk starts at the header;
+with no header either, such requests share one bucket. An entry that is not an
+address at all is client-chosen text, so it is never used as a key.
+
+If the app sets `clientIp`, `request.ip` is already the address that header
+names, and the walk starts there.
 
 To key on `request.ip` directly, without declaring proxies to the limiter, pass
 it as the key. Behind a proxy, set `clientIp` on the app so it is the client's

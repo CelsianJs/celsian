@@ -6,6 +6,7 @@ import { json } from "../../core/test/helpers/json.js";
 import {
   createRedisRateLimitStore,
   ipInCidr,
+  isTrustedProxy,
   MemoryRateLimitStore,
   parseCidr,
   parseIp,
@@ -21,15 +22,19 @@ async function buildApp(options: RateLimitOptions) {
   return app;
 }
 
-/** Count how many of `n` requests were blocked with 429. */
+/** The connecting peer: one of the declared proxies, so the header is evidence. */
+const PROXY = "10.0.0.9";
+
+/** Count how many of `n` requests from `peer` were blocked with 429. */
 async function countBlocked(
   app: Awaited<ReturnType<typeof buildApp>>,
   n: number,
   headers: (i: number) => Record<string, string>,
+  peer = PROXY,
 ): Promise<number> {
   let blocked = 0;
   for (let i = 0; i < n; i++) {
-    const response = await app.inject({ url: "/api", headers: headers(i) });
+    const response = await app.inject({ url: "/api", remoteAddress: peer, headers: headers(i) });
     if (response.status === 429) blocked++;
   }
   return blocked;
@@ -68,9 +73,12 @@ describe("trustedProxies declares a real trust boundary (H-8)", () => {
     const app = await buildApp({ max: 2, window: 60_000, trustedProxies: ["2001:db8::/32"] });
     // The two rightmost entries are our IPv6 proxies, so the client is the
     // fixed 203.0.113.5 and the rotating attacker prefix is ignored.
-    const blocked = await countBlocked(app, 10, (i) => ({
-      "x-forwarded-for": `dead::${i}, 203.0.113.5, 2001:db8::1, 2001:db8:ffff::2`,
-    }));
+    const blocked = await countBlocked(
+      app,
+      10,
+      (i) => ({ "x-forwarded-for": `dead::${i}, 203.0.113.5, 2001:db8::1, 2001:db8:ffff::2` }),
+      "2001:db8::9",
+    );
     expect(blocked).toBe(8);
   });
 
@@ -102,6 +110,7 @@ describe("X-Real-IP is never a silent fallback (M-5/M-6)", () => {
     // The victim (identified through the verified XFF chain) is unaffected.
     const victim = await app.inject({
       url: "/api",
+      remoteAddress: PROXY,
       headers: { "x-forwarded-for": "203.0.113.99, 10.0.0.7" },
     });
     expect(victim.status).toBe(200);
@@ -323,6 +332,15 @@ describe("IP / CIDR parsing", () => {
     expect(parseIp("2001:db8::1")?.version).toBe(6);
     expect(parseIp("999.1.1.1")).toBeNull();
     expect(parseIp("nonsense")).toBeNull();
+  });
+
+  it("accepts octets up to 255 and refuses 256, which would alias the next address", () => {
+    expect(parseIp("255.255.255.255")).toEqual({ version: 4, value: 0xffffffff });
+    // 1.1.1.256 read as a number is 1.1.2.0: one host under two spellings,
+    // and a way to land inside or outside a trusted CIDR by spelling.
+    expect(parseIp("1.1.1.256")).toBeNull();
+    expect(parseIp("10.255.255.256")).toBeNull();
+    expect(isTrustedProxy("9.255.255.256", [parseCidr("10.0.0.0/8")!])).toBe(false);
   });
 
   it("matches IPv4 prefixes", () => {

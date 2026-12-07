@@ -20,7 +20,8 @@ async function statuses(
 ): Promise<number[]> {
   const result: number[] = [];
   for (let i = 0; i < n; i++) {
-    result.push((await app.inject({ url: "/api", headers: headers(i) })).status);
+    // The peer is one of the declared proxies, so the header is evidence.
+    result.push((await app.inject({ url: "/api", remoteAddress: "10.0.0.9", headers: headers(i) })).status);
   }
   return result;
 }
