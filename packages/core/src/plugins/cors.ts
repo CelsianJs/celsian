@@ -101,9 +101,10 @@ export function cors(options: CORSOptions = {}): PluginFunction {
     // The router allows one wildcard name per position, so reuse the app's own
     // root wildcard name (an SPA fallback on `/*`, say) when it has one.
     const rootWildcard = app.getRoutes().find((route) => /^\/\*[^/]*$/.test(route.url))?.url ?? "/*path";
-    app.route({ method: "OPTIONS", url: rootWildcard, handler: preflight });
+    // Framework plumbing, not part of the app's API, so OpenAPI leaves it out.
+    app.route({ method: "OPTIONS", url: rootWildcard, handler: preflight, openapi: { hidden: true } });
     if (!app.getRoutes().some((route) => route.method === "OPTIONS" && route.url === "/")) {
-      app.route({ method: "OPTIONS", url: "/", handler: preflight });
+      app.route({ method: "OPTIONS", url: "/", handler: preflight, openapi: { hidden: true } });
     }
 
     // Actual request CORS headers

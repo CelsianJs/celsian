@@ -1,6 +1,7 @@
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { cors } from "../src/plugins/cors.js";
 import { escapeHtml, openapi } from "../src/plugins/openapi.js";
 import { json } from "./helpers/json.js";
 
@@ -182,16 +183,42 @@ describe("OpenAPI Plugin", () => {
     expect(spec.info.title).toBe("CelsianJS API");
     expect(spec.info.version).toBe("1.0.0");
 
-    // Should have all three route paths
-    expect(spec.paths["/users"]).toBeDefined();
-    expect(spec.paths["/users/{id}"]).toBeDefined();
-
-    // GET and POST on /users
-    expect(spec.paths["/users"].get).toBeDefined();
-    expect(spec.paths["/users"].post).toBeDefined();
-
+    // Exactly the app's routes: not the plugin's own /docs routes.
+    expect(Object.keys(spec.paths).sort()).toEqual(["/users", "/users/{id}"]);
+    expect(Object.keys(spec.paths["/users"]).sort()).toEqual(["get", "post"]);
     // GET on /users/:id -> /users/{id}
-    expect(spec.paths["/users/{id}"].get).toBeDefined();
+    expect(Object.keys(spec.paths["/users/{id}"])).toEqual(["get"]);
+    expect(spec.paths["/users/{id}"].get.parameters).toContainEqual(
+      expect.objectContaining({ name: "id", in: "path", required: true }),
+    );
+  });
+
+  it("leaves the CORS preflight routes out of the document", async () => {
+    const app = createApp();
+    await app.register(cors({ origin: "https://app.example" }));
+    app.get("/users", (_req, reply) => reply.json([]));
+    await app.register(openapi());
+
+    const spec = await json<OpenAPISpec>(await app.inject({ url: "/docs/openapi.json" }));
+    expect(Object.keys(spec.paths)).toEqual(["/users"]);
+    expect(Object.keys(spec.paths["/users"])).toEqual(["get"]);
+    // The preflight itself still answers.
+    const preflight = await app.inject({
+      method: "OPTIONS",
+      url: "/users",
+      headers: { origin: "https://app.example", "access-control-request-method": "GET" },
+    });
+    expect(preflight.status).toBe(204);
+  });
+
+  it("leaves out any route marked openapi.hidden", async () => {
+    const app = createApp();
+    app.get("/public", (_req, reply) => reply.json({}));
+    app.route({ method: "GET", url: "/internal", openapi: { hidden: true }, handler: (_req, reply) => reply.json({}) });
+    await app.register(openapi());
+
+    const spec = await json<OpenAPISpec>(await app.inject({ url: "/docs/openapi.json" }));
+    expect(Object.keys(spec.paths)).toEqual(["/public"]);
   });
 
   it("should include schema information for validated routes", async () => {

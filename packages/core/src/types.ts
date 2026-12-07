@@ -196,6 +196,8 @@ export type RouteResponseSchema = ResponseSchemaMap | object;
 
 /** Declarative documentation only; authentication still requires runtime hooks. */
 export interface RouteOpenAPIOptions {
+  /** Leave this route out of generated OpenAPI documents. The CORS preflight routes set it. */
+  hidden?: boolean;
   description?: string;
   /** Named schemes declared in openapi({ securitySchemes }). [] means no auth. */
   security?: Array<Record<string, string[]>>;

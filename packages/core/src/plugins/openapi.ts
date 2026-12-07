@@ -265,6 +265,7 @@ function generateSpec(routes: InternalRoute[], options: OpenAPIOptions): OpenAPI
   const paths: Record<string, Record<string, unknown>> = {};
 
   for (const route of routes) {
+    if (route.openapi?.hidden === true) continue;
     const openAPIPath = toOpenAPIPath(route.url);
     const method = route.method.toLowerCase();
 
