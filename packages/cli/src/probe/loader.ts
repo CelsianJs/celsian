@@ -23,7 +23,14 @@ interface ProbedRoute {
   openapi?: { description?: unknown };
 }
 
+interface ProbedMatch {
+  route: ProbedRoute;
+  params: Record<string, string>;
+}
+
 interface ProbedApp {
+  ready?(): Promise<void>;
+  inspectRoute?(method: string, pathname: string): { match: ProbedMatch | null; allowedMethods: string[] };
   getRoutes(): ProbedRoute[];
   inject(options: { method: string; url: string }): Promise<Response>;
 }
@@ -57,8 +64,7 @@ interface ProbeRouter {
 type RouterClass = new () => ProbeRouter;
 
 /**
- * The project's own `@celsian/core` (or `celsian`'s), so `validate` routes with
- * the router the app really runs with; the CLI's copy otherwise.
+ * Resolve the project's core directly or through the umbrella package.
  */
 function resolveProjectCore(): string | undefined {
   const projectRequire = createRequire(join(process.cwd(), "package.json"));
@@ -74,14 +80,13 @@ function resolveProjectCore(): string | undefined {
 }
 
 /**
- * Core's Router, loaded with the routes the app registered. Matching through
- * it (not a copy of its rules) means `validate` picks the route the app would,
- * including path aliasing (`//users`) and priority, in any core version.
+ * Compatibility path for apps without inspectRoute(). The project router
+ * preserves matching rules, but its instance must use default options.
  */
-async function loadRouter(
+async function loadLegacyInspector(
   routes: ProbedRoute[],
   fallbackUrl: string,
-): Promise<{ router: ProbeRouter; routeOf: Map<unknown, ProbedRoute> }> {
+): Promise<NonNullable<ProbedApp["inspectRoute"]>> {
   let RouterImpl: RouterClass | undefined;
   const corePath = resolveProjectCore();
   if (corePath !== undefined) {
@@ -96,7 +101,14 @@ async function loadRouter(
     routeOf.set(handler, route);
     router.addRoute(route.method, route.url, handler);
   }
-  return { router, routeOf };
+  return (method, pathname) => {
+    const match = router.match(method, pathname) ?? (method === "HEAD" ? router.match("GET", pathname) : null);
+    const route = match && routeOf.get(match.route.handler);
+    return {
+      match: match && route ? { route, params: match.params } : null,
+      allowedMethods: match ? [] : router.allowedMethods(pathname),
+    };
+  };
 }
 
 /** Query string to the record core hands a querystring schema (repeats become arrays). */
@@ -106,7 +118,8 @@ function parseQuery(queryString: string): Record<string, string | string[]> {
     if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
     const existing = query[key];
     if (existing === undefined) query[key] = value;
-    else query[key] = Array.isArray(existing) ? [...existing, value] : [existing, value];
+    else if (Array.isArray(existing)) existing.push(value);
+    else query[key] = [existing, value];
   }
   return query;
 }
@@ -115,34 +128,38 @@ type FromSchema = (schema: unknown) => {
   validate(input: unknown): { success: boolean; issues?: Array<{ message: string; path?: unknown[] }> };
 };
 
+interface ProbeSchema {
+  fromSchema: FromSchema;
+  coerceToSchema?(input: Record<string, unknown>, schema: unknown): Record<string, unknown>;
+}
+
 /**
- * The project's own `@celsian/schema`, resolved through its `@celsian/core`,
- * so validation uses the adapters (and the TypeBox/Zod/Valibot copies) the app
- * really runs with. Falls back to the CLI's copy.
+ * Resolve schema adapters and URL input coercion through the project's core,
+ * so the probe uses the same schema library copies as the app.
  */
-async function loadFromSchema(fallbackUrl: string): Promise<FromSchema> {
+async function loadSchema(fallbackUrl: string): Promise<ProbeSchema> {
   try {
     const corePath = resolveProjectCore();
     if (corePath !== undefined) {
       const schemaPath = createRequire(corePath).resolve("@celsian/schema");
-      const mod = (await import(pathToFileURL(schemaPath).href)) as { fromSchema?: FromSchema };
-      if (typeof mod.fromSchema === "function") return mod.fromSchema;
+      const mod = (await import(pathToFileURL(schemaPath).href)) as ProbeSchema;
+      if (typeof mod.fromSchema === "function") return mod;
     }
   } catch {
     // Not resolvable from the project (unusual layout): use the CLI's copy.
   }
-  const mod = (await import(fallbackUrl)) as { fromSchema: FromSchema };
-  return mod.fromSchema;
+  return (await import(fallbackUrl)) as ProbeSchema;
 }
 
 async function answer(app: ProbedApp, request: ProbeRequest): Promise<unknown> {
-  const routes = app.getRoutes();
+  await app.ready?.();
 
   if (request.mode === "routes") {
-    return { routes: routes.map(describeRoute) };
+    return { routes: app.getRoutes().map(describeRoute) };
   }
 
   if (request.mode === "openapi") {
+    const routes = app.getRoutes();
     // Prefer the document the app itself serves: it carries the title,
     // servers and security schemes passed to openapi({...}).
     const served = routes.find(
@@ -173,55 +190,39 @@ async function answer(app: ProbedApp, request: ProbeRequest): Promise<unknown> {
   // validate
   const method = request.method.toUpperCase();
   // Parse the path as every runtime parses a request URL before the app sees
-  // it: dot segments resolve (`/users/./me` is `/users/me`), while an aliased
-  // `//users/me` stays as it is for the router to refuse.
-  const url = new URL(request.path, "http://localhost");
+  // it in inject(). In particular, a leading double slash is part of the path.
+  const url = new URL(`http://localhost${request.path}`);
   const pathname = url.pathname;
   const queryString = [url.search.slice(1), request.query].filter(Boolean).join("&");
 
-  const { router, routeOf } = await loadRouter(routes, request.coreUrl);
-  let match: ReturnType<ProbeRouter["match"]>;
+  const inspect = app.inspectRoute?.bind(app) ?? (await loadLegacyInspector(app.getRoutes(), request.coreUrl));
+  let routing: ReturnType<typeof inspect>;
   try {
-    // HEAD falls back to GET, as the app does.
-    match = router.match(method, pathname) ?? (method === "HEAD" ? router.match("GET", pathname) : null);
+    routing = inspect(method, pathname);
   } catch (error) {
-    // Core refuses some paths outright (a malformed percent-escape): 400.
     return { matched: false, valid: false, error: error instanceof Error ? error.message : String(error) };
   }
-  const matchedRoute = match === null ? undefined : routeOf.get(match.route.handler);
-  if (match === null || matchedRoute === undefined) {
-    // The Allow header core would send: a wildcard catch-all (CORS
-    // `OPTIONS /*path`) does not make every path "exist".
-    const allowed = router.allowedMethods(pathname);
+  const { match, allowedMethods } = routing;
+  if (!match) {
     return {
       matched: false,
       valid: false,
       error:
-        allowed.length > 0
-          ? `No ${method} route for ${pathname} (it accepts ${allowed.join(", ")})`
+        allowedMethods.length > 0
+          ? `No ${method} route for ${pathname} (it accepts ${allowedMethods.join(", ")})`
           : `No route matches ${pathname}`,
     };
   }
-  const best = { route: matchedRoute, params: { ...match.params } };
 
-  const fromSchema = await loadFromSchema(request.schemaUrl);
-  const schema = best.route.schema ?? {};
-  const inputs: Record<string, unknown> = {
-    params: best.params,
-    querystring: parseQuery(queryString),
-    body: request.body,
-  };
+  const { fromSchema, coerceToSchema } = await loadSchema(request.schemaUrl);
+  const params = { ...match.params };
+  const schema = match.route.schema ?? {};
+  const urlInputs = { params: match.params, querystring: parseQuery(queryString) };
   const checked: Record<string, { valid: boolean; issues: Array<{ message: string; path: string }> }> = {};
   for (const part of ["params", "querystring", "body"] as const) {
     if (schema[part] == null) continue;
-    if (part === "body" && !request.hasBody) {
-      checked.body = {
-        valid: false,
-        issues: [{ message: "The route declares a body schema but no body was given", path: "" }],
-      };
-      continue;
-    }
-    const result = fromSchema(schema[part]).validate(inputs[part]);
+    const input = part === "body" ? request.body : (coerceToSchema?.(urlInputs[part], schema[part]) ?? urlInputs[part]);
+    const result = fromSchema(schema[part]).validate(input);
     checked[part] = {
       valid: result.success,
       issues: (result.issues ?? []).map((issue) => ({
@@ -232,8 +233,8 @@ async function answer(app: ProbedApp, request: ProbeRequest): Promise<unknown> {
   }
   return {
     matched: true,
-    route: describeRoute(best.route),
-    params: best.params,
+    route: describeRoute(match.route),
+    params,
     valid: Object.values(checked).every((c) => c.valid),
     checked,
   };

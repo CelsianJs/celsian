@@ -24,7 +24,6 @@ export type ProbeRequest =
       /** Request path, optionally with a query string. */
       path: string;
       body?: unknown;
-      hasBody: boolean;
       /** Extra query string, merged after the one in `path`. */
       query: string;
     };

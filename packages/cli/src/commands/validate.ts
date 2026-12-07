@@ -72,7 +72,6 @@ export async function validateCommand(method: string, path: string, options: Val
       method: verb,
       path,
       body,
-      hasBody: options.body !== undefined,
       query: (options.query ?? "").replace(/^\?/, ""),
     }));
   } catch (error) {

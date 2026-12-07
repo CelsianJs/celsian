@@ -47,6 +47,7 @@ import {
   ROUTE_SCOPE,
   type RouteHandler,
   type RouteManifestEntry,
+  type RouteMatch,
   type RouteMethod,
   type RouteOptions,
   type RouteSchemaOptions,
@@ -1072,6 +1073,16 @@ export class CelsianApp {
       return routes.filter((r) => r.kind === filter.kind);
     }
     return routes;
+  }
+
+  /**
+   * Inspect routing for a normalized pathname without running request hooks or
+   * handlers. Like HTTP dispatch, HEAD falls back to GET.
+   */
+  inspectRoute(method: RouteMethod, pathname: string): { match: RouteMatch | null; allowedMethods: RouteMethod[] } {
+    const match =
+      this.router.match(method, pathname) ?? (method === "HEAD" ? this.router.match("GET", pathname) : null);
+    return { match, allowedMethods: match ? [] : this.router.allowedMethods(pathname) };
   }
 
   /**

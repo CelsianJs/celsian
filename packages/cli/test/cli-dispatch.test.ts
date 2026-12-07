@@ -464,6 +464,44 @@ describe("runCli: routes, openapi, validate (integration)", () => {
   );
 
   it(
+    "validate uses the live router options and TypeBox coercion",
+    async () => {
+      const cwd = join(FIXTURES, "typebox-routes");
+      const { app } = await import("./fixtures/typebox-routes/src/index.js");
+      const url = "/v1/numbers/4?rows=3&rows=5&active=1";
+      const response = await app.inject({ url });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ params: { id: 4 }, query: { rows: [3, 5], active: true } });
+
+      const valid = await cli(["validate", "HEAD", url, "--json"], cwd);
+      expect((await app.inject({ method: "HEAD", url })).status).toBe(200);
+      expect(valid.code).toBe(0);
+      expect(JSON.parse(valid.stdout)).toMatchObject({
+        valid: true,
+        route: { method: "GET", url: "/v1/numbers/:id" },
+        params: { id: "4" },
+        checked: { params: { valid: true }, querystring: { valid: true } },
+      });
+
+      const invalidUrl = "/v1/numbers/four?rows=3.5&active=maybe";
+      expect((await app.inject({ url: invalidUrl })).status).toBe(400);
+      const invalid = await cli(["validate", "GET", invalidUrl, "--json"], cwd);
+      expect(invalid.code).toBe(1);
+      expect(JSON.parse(invalid.stdout)).toMatchObject({
+        matched: true,
+        valid: false,
+        checked: { params: { valid: false }, querystring: { valid: false } },
+      });
+
+      expect((await app.inject({ url: "/v1/fixed/" })).status).toBe(404);
+      const miss = await cli(["validate", "GET", "/v1/fixed/", "--json"], cwd);
+      expect(miss.code).toBe(1);
+      expect(JSON.parse(miss.stdout)).toMatchObject({ error: { code: "NO_ROUTE" } });
+    },
+    SPAWN_TIMEOUT,
+  );
+
+  it(
     "validate fails with NO_ROUTE, listing the methods the path accepts but not a wildcard catch-all",
     async () => {
       const cwd = join(FIXTURES, "schema-routes");

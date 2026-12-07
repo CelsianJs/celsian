@@ -117,7 +117,9 @@ npx celsian openapi --out docs/openapi.json
 
 ### `celsian validate <method> <path>`
 
-Checks a request against the schemas of the route it would reach, without running any hook or handler. It picks the route the router would (static segments beat `:params`, which beat `*wildcards`) and validates `params`, `querystring` and `body` with the app's own schema adapters. Exits 1 when no route matches or validation fails.
+Checks a request against the matched route's schemas. It uses the app's configured router and schema adapters, including TypeBox coercion for path and query values. The JSON result's `params` field contains the strings extracted by the router. The checks run without dispatching a request, so they do not include request hooks, handlers or HTTP body parsing. Exits 1 when no route matches or validation fails.
+
+For older core releases without live route inspection, the CLI reconstructs the route table with the router's default options.
 
 | Flag | Description |
 |------|-------------|
