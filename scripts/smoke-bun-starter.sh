@@ -5,7 +5,10 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-node "$root/packages/create-celsian/dist/index.js" starter --template bun
+mkdir creator
+(cd "$root/packages/create-celsian" && pnpm pack --pack-destination "$work/creator" >/dev/null)
+tar -xzf creator/*.tgz -C creator
+node creator/package/dist/index.js starter --template bun
 for pkg in schema core adapter-bun; do
   (cd "$root/packages/$pkg" && pnpm pack --pack-destination "$work" >/dev/null)
 done
@@ -22,6 +25,11 @@ for (const file of readdirSync('..').filter(name => name.endsWith('.tgz'))) {
   manifest.overrides[name] = path;
 }
 writeFileSync('package.json', JSON.stringify(manifest));
+
+const guide = readFileSync('AGENTS.md', 'utf8');
+const examples = [...guide.matchAll(/```js\n([\s\S]*?)```/g)];
+if (examples.length !== 2) throw new Error('Expected a JavaScript route and test in AGENTS.md');
+writeFileSync('test/guide.test.js', examples[1][1]);
 JS
 bun install
 bun test

@@ -242,6 +242,11 @@ else
     app_name="create-celsian-$template-smoke"
     (cd "$CONSUMER_DIR" && "$CREATE_CELSIAN_BIN" "$app_name" --template "$template" >/dev/null)
     smoke_generated_app "$CONSUMER_DIR/$app_name" "$template"
+    (
+      cd "$CONSUMER_DIR/$app_name"
+      npm test -- --maxWorkers=2
+      node "$ROOT_DIR/scripts/smoke-scaffold-guide.mjs" "$template"
+    )
   done
 fi
 
@@ -266,4 +271,4 @@ if [ "$found" -eq 1 ]; then
   exit 1
 fi
 
-echo "OK: Checked $checked packed package artifact(s); README/LICENSE payloads present; no unresolved workspace: references found; clean consumer install/import and generated app build smoke passed."
+echo "OK: Checked $checked packed package artifact(s); README/LICENSE payloads present; no unresolved workspace: references found; clean consumer install/import and generated app build, test and guide smoke passed."
