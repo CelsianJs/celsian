@@ -49,6 +49,12 @@ export interface FastPayload {
  */
 export const DEFER_RESPONSE_BODY = Symbol.for("celsian.deferResponseBody");
 
+/** Whether replies to `request` may build their Responses without a body stream (see DEFER_RESPONSE_BODY). */
+export function defersResponseBody(request: Request): boolean {
+  const marked: Request & { [DEFER_RESPONSE_BODY]?: boolean } = request;
+  return marked[DEFER_RESPONSE_BODY] === true;
+}
+
 /** Statuses `new Response()` refuses a body for. */
 const NULL_BODY_STATUS = new Set([101, 103, 204, 205, 304]);
 

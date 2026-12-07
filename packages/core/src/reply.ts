@@ -67,7 +67,14 @@ const REPLY_SENT_RESPONSE = Symbol.for("celsian.replySentResponse");
  * with no JSON, a 401 with no error document.
  */
 export function replySentResponse(reply: CelsianReply): Response | undefined {
-  return (reply as unknown as Record<symbol, Response | null | undefined>)[REPLY_SENT_RESPONSE] ?? undefined;
+  const slots: CelsianReply & ReplySlots = reply;
+  return slots[REPLY_SENT_RESPONSE] ?? undefined;
+}
+
+/** What a reply this module created keeps under symbols. */
+interface ReplySlots {
+  [REPLY_COOKIES]?: string[];
+  [REPLY_SENT_RESPONSE]?: Response | null;
 }
 
 /**
@@ -75,7 +82,8 @@ export function replySentResponse(reply: CelsianReply): Response | undefined {
  * order. Empty for a reply this module did not create.
  */
 export function replyCookies(reply: CelsianReply): readonly string[] {
-  return ((reply as unknown as Record<symbol, string[] | undefined>)[REPLY_COOKIES] ?? []) as readonly string[];
+  const slots: CelsianReply & ReplySlots = reply;
+  return slots[REPLY_COOKIES] ?? [];
 }
 
 /** Current working directory, or "/" on runtimes without a process CWD. */
@@ -371,7 +379,17 @@ function contentDisposition(name: string): string {
  * server bound to.
  */
 export function createReply(requestUrl?: string | URL, requestHeaders?: Headers, deferBody = false): CelsianReply {
-  return new Reply(requestUrl, requestHeaders, deferBody) as unknown as CelsianReply;
+  return asCelsianReply(new Reply(requestUrl, requestHeaders, deferBody));
+}
+
+/**
+ * A Reply as the public `CelsianReply` type. The helpers (`json`, `status`,
+ * `notFound`, ...) are installed on `Reply.prototype` from HELPERS in the
+ * class's static block, which the type checker cannot follow, so this is the
+ * one place that asserts a Reply has them.
+ */
+function asCelsianReply(reply: Reply): CelsianReply {
+  return reply as unknown as CelsianReply;
 }
 
 /**
@@ -596,43 +614,31 @@ const HELPERS = {
   // ─── Status Code Helpers ───
 
   notFound(this: Reply, message = "Not Found") {
-    return errorResponse(this as unknown as CelsianReply, 404, "NOT_FOUND", message);
+    return errorResponse(asCelsianReply(this), 404, "NOT_FOUND", message);
   },
   badRequest(this: Reply, message = "Bad Request") {
-    return errorResponse(this as unknown as CelsianReply, 400, "BAD_REQUEST", message);
+    return errorResponse(asCelsianReply(this), 400, "BAD_REQUEST", message);
   },
   unauthorized(this: Reply, message = "Unauthorized") {
-    return errorResponse(this as unknown as CelsianReply, 401, "UNAUTHORIZED", message);
+    return errorResponse(asCelsianReply(this), 401, "UNAUTHORIZED", message);
   },
   forbidden(this: Reply, message = "Forbidden") {
-    return errorResponse(this as unknown as CelsianReply, 403, "FORBIDDEN", message);
+    return errorResponse(asCelsianReply(this), 403, "FORBIDDEN", message);
   },
   conflict(this: Reply, message = "Conflict") {
-    return errorResponse(this as unknown as CelsianReply, 409, "CONFLICT", message);
+    return errorResponse(asCelsianReply(this), 409, "CONFLICT", message);
   },
   gone(this: Reply, message = "Gone") {
-    return errorResponse(this as unknown as CelsianReply, 410, "GONE", message);
+    return errorResponse(asCelsianReply(this), 410, "GONE", message);
   },
   tooManyRequests(this: Reply, message = "Too Many Requests") {
-    return errorResponse(this as unknown as CelsianReply, 429, "TOO_MANY_REQUESTS", message);
+    return errorResponse(asCelsianReply(this), 429, "TOO_MANY_REQUESTS", message);
   },
   internalServerError(this: Reply, message?: string) {
-    return errorResponse(
-      this as unknown as CelsianReply,
-      500,
-      "INTERNAL_SERVER_ERROR",
-      message ?? "Internal Server Error",
-      true,
-    );
+    return errorResponse(asCelsianReply(this), 500, "INTERNAL_SERVER_ERROR", message ?? "Internal Server Error", true);
   },
   serviceUnavailable(this: Reply, message?: string) {
-    return errorResponse(
-      this as unknown as CelsianReply,
-      503,
-      "SERVICE_UNAVAILABLE",
-      message ?? "Service Unavailable",
-      true,
-    );
+    return errorResponse(asCelsianReply(this), 503, "SERVICE_UNAVAILABLE", message ?? "Service Unavailable", true);
   },
 };
 

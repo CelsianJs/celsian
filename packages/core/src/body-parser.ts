@@ -1,7 +1,7 @@
 // @celsian/core -- Body parsing with content-type detection and streaming size limits
 
 import { HttpError } from "./errors.js";
-import { KEPT_BODY, takeBodyChunks } from "./request.js";
+import { keepBody, takeBodyChunks } from "./request.js";
 import type { CelsianRequest } from "./types.js";
 
 /**
@@ -92,10 +92,10 @@ async function readBody(request: CelsianRequest, limit: number): Promise<Uint8Ar
   return out;
 }
 
-/** Read the body and keep the bytes on the request, so its body readers can replay them (see KEPT_BODY). */
+/** Read the body and keep the bytes on the request, so its body readers can replay them (see keepBody). */
 async function readAndKeepBody(request: CelsianRequest, limit: number): Promise<Uint8Array> {
   const bytes = await readBody(request, limit);
-  (request as unknown as Record<symbol, unknown>)[KEPT_BODY] = bytes;
+  keepBody(request, bytes);
   return bytes;
 }
 
@@ -130,9 +130,7 @@ export async function parseBody(
     for (const [registeredType, parser] of contentTypeParsers) {
       if (contentType === registeredType || contentType.startsWith(registeredType)) {
         const source =
-          bodyLimit <= 0
-            ? (request as unknown as Request)
-            : requestOver(request, request.headers, await readAndKeepBody(request, bodyLimit));
+          bodyLimit <= 0 ? request : requestOver(request, request.headers, await readAndKeepBody(request, bodyLimit));
         request.parsedBody = await parser(source);
         return;
       }

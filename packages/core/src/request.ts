@@ -98,16 +98,34 @@ export const PEEK_ABORTED = Symbol("celsian.peekAborted");
  */
 export const TAKE_BODY_CHUNKS = Symbol("celsian.takeBodyChunks");
 
-/** The source Request's body chunks for the body parser, when its transport can provide them. */
-export function takeBodyChunks(request: CelsianRequest): AsyncIterator<Uint8Array> | undefined {
-  const source = (request as unknown as Record<symbol, unknown>)[SRC] as Record<symbol, unknown> | undefined;
-  const take = source?.[TAKE_BODY_CHUNKS];
-  return typeof take === "function" ? (take as () => AsyncIterator<Uint8Array> | undefined).call(source) : undefined;
+/** The hidden slots on the requests {@link buildRequestFast} builds. */
+interface WrapperSlots {
+  /** The Request the wrapper was built from. */
+  [SRC]?: Request;
+  /** What `signal` reports when it is not the source's: an assigned signal or a DeferredSignal. */
+  [SIGNAL]?: AbortSignal | DeferredSignal;
+  /** The body bytes the body parser read, replayed by the body readers. */
+  [KEPT_BODY]?: Uint8Array;
 }
 
-function transportAborted(source: Request): boolean {
-  const peek = (source as unknown as Record<symbol, unknown>)[PEEK_ABORTED];
-  return typeof peek === "function" ? (peek as () => boolean).call(source) : source.signal.aborted;
+/** What an adapter may add to the source Request it hands the app (serve() on Node adds all three). */
+interface TransportSlots {
+  [PEEK_ABORTED]?: () => boolean;
+  [TAKE_BODY_CHUNKS]?: () => AsyncIterator<Uint8Array> | undefined;
+  [REMOTE_ADDRESS]?: string;
+}
+
+/** The source Request's body chunks for the body parser, when its transport can provide them. */
+export function takeBodyChunks(request: CelsianRequest): AsyncIterator<Uint8Array> | undefined {
+  const wrapper: CelsianRequest & WrapperSlots = request;
+  const source: (Request & TransportSlots) | undefined = wrapper[SRC];
+  const take = source?.[TAKE_BODY_CHUNKS];
+  return typeof take === "function" ? take.call(source) : undefined;
+}
+
+function transportAborted(source: Request & TransportSlots): boolean {
+  const peek = source[PEEK_ABORTED];
+  return typeof peek === "function" ? peek.call(source) : source.signal.aborted;
 }
 
 /**
@@ -117,8 +135,8 @@ function transportAborted(source: Request): boolean {
  * did not build with {@link buildRequestFast} (the caller then combines eagerly).
  */
 export function deferTimeoutSignal(request: CelsianRequest): DeferredSignal | null {
-  const req = request as unknown as Record<symbol, unknown>;
-  const source = req[SRC] as Request | undefined;
+  const req: CelsianRequest & WrapperSlots = request;
+  const source = req[SRC];
   if (source === undefined || req[SIGNAL] !== undefined) return null;
   const deferred = new DeferredSignal(source);
   req[SIGNAL] = deferred;
@@ -149,20 +167,32 @@ export const LAZY_COOKIES: PropertyDescriptor = {
  */
 export const KEPT_BODY = Symbol("celsian.keptBody");
 
+/** Keep the body bytes the parser read on `request`, for its body readers to replay. */
+export function keepBody(request: CelsianRequest, bytes: Uint8Array): void {
+  const wrapper: CelsianRequest & WrapperSlots = request;
+  wrapper[KEPT_BODY] = bytes;
+}
+
+/** A request wrapper as REQUEST_PROTO's members see `this`. */
+type RequestWrapper = { headers: Headers; [SRC]: Request } & WrapperSlots;
+
+/** `this` inside a REQUEST_PROTO member: a wrapper buildRequestFast made. */
+function wrapperOf(self: object): RequestWrapper {
+  return self as RequestWrapper;
+}
+
 /** A Response over the kept body with the request's content-type, whose readers decode it as the Request's would. */
-function keptBody(request: Record<string | symbol, unknown>): Response | undefined {
-  const kept = request[KEPT_BODY] as Uint8Array | undefined;
+function keptBody(request: RequestWrapper): Response | undefined {
+  const kept = request[KEPT_BODY];
   if (kept === undefined) return undefined;
-  const type = (request.headers as Headers).get("content-type");
+  const type = request.headers.get("content-type");
   return new Response(kept, type === null ? undefined : { headers: { "content-type": type } });
 }
 
-type RequestWrapper = Record<string | symbol, unknown> & { [SRC]: Request };
-
 /** What a body reader on a request wrapper reads: the kept body, or else the source Request. */
-function bodySource(wrapper: object): Request | Response {
-  const self = wrapper as RequestWrapper;
-  return keptBody(self) ?? self[SRC];
+function bodySource(self: object): Request | Response {
+  const wrapper = wrapperOf(self);
+  return keptBody(wrapper) ?? wrapper[SRC];
 }
 
 // Shared prototype for fast request wrappers: body-consuming methods and the
@@ -172,18 +202,19 @@ function bodySource(wrapper: object): Request | Response {
 // construct than per-request property definition.
 const REQUEST_PROTO = {
   get signal(): AbortSignal {
-    const own = (this as Record<symbol, unknown>)[SIGNAL];
-    if (own === undefined) return (this as Record<symbol, Request>)[SRC].signal;
-    return own instanceof DeferredSignal ? own.get() : (own as AbortSignal);
+    const self = wrapperOf(this);
+    const own = self[SIGNAL];
+    if (own === undefined) return self[SRC].signal;
+    return own instanceof DeferredSignal ? own.get() : own;
   },
   set signal(value: AbortSignal) {
-    (this as Record<symbol, unknown>)[SIGNAL] = value;
+    wrapperOf(this)[SIGNAL] = value;
   },
   get body() {
     return bodySource(this).body;
   },
   get bodyUsed() {
-    const self = this as unknown as RequestWrapper;
+    const self = wrapperOf(this);
     return self[KEPT_BODY] === undefined ? self[SRC].bodyUsed : false;
   },
   json() {
@@ -202,14 +233,14 @@ const REQUEST_PROTO = {
     return bodySource(this).blob();
   },
   bytes(): Promise<Uint8Array> {
-    const self = this as unknown as RequestWrapper;
-    const kept = self[KEPT_BODY] as Uint8Array | undefined;
+    const self = wrapperOf(this);
+    const kept = self[KEPT_BODY];
     return kept === undefined ? self[SRC].bytes() : Promise.resolve(new Uint8Array(kept));
   },
   clone() {
-    const self = this as unknown as RequestWrapper;
+    const self = wrapperOf(this);
     const source = self[SRC];
-    const kept = self[KEPT_BODY] as Uint8Array | undefined;
+    const kept = self[KEPT_BODY];
     if (kept === undefined) return source.clone();
     return new Request(source.url, {
       method: source.method,
@@ -256,7 +287,8 @@ const REMOTE_ADDRESS = Symbol.for("celsian.remoteAddress");
  */
 export function setRemoteAddress(request: Request, address: string | null | undefined): Request {
   if (typeof address === "string" && address !== "") {
-    (request as unknown as Record<symbol, string>)[REMOTE_ADDRESS] = address;
+    const target: Request & TransportSlots = request;
+    target[REMOTE_ADDRESS] = address;
   }
   return request;
 }
@@ -307,7 +339,8 @@ function looksLikeIp(value: string): boolean {
  * peer address otherwise. `undefined` when neither is available.
  */
 export function resolveClientIp(request: Request, clientIp?: ClientIpOptions): string | undefined {
-  const peer = (request as unknown as Record<symbol, string | undefined>)[REMOTE_ADDRESS];
+  const source: Request & TransportSlots = request;
+  const peer = source[REMOTE_ADDRESS];
   if (clientIp === undefined) return peer;
   const raw = request.headers.get(clientIp.header);
   if (raw === null) return peer;
@@ -470,7 +503,7 @@ export function buildRequest(request: Request, url: URL, params: Record<string, 
   // Copy any custom properties set on the request (e.g., env/ctx from Cloudflare adapter)
   for (const key of Object.keys(request)) {
     if (!(key in celsianRequest)) {
-      (celsianRequest as Record<string, unknown>)[key] = (request as unknown as Record<string, unknown>)[key];
+      (celsianRequest as Record<string, unknown>)[key] = Reflect.get(request, key);
     }
   }
 
@@ -565,7 +598,7 @@ export function buildRequestFast(
   // methods delegate to the source Request via `this[SRC]`. This avoids 6
   // per-request `.bind()` calls and 2 `Object.defineProperty` calls (~10× cheaper).
   const celsianRequest = Object.create(REQUEST_PROTO) as CelsianRequest;
-  const req = celsianRequest as unknown as Record<string | symbol, unknown>;
+  const req: Record<string, unknown> & WrapperSlots = celsianRequest;
   req[SRC] = request;
   req.headers = request.headers;
   req.method = request.method;
@@ -581,7 +614,7 @@ export function buildRequestFast(
   if (requestKeys.length > 0) {
     for (const key of requestKeys) {
       if (!(key in celsianRequest)) {
-        (celsianRequest as Record<string, unknown>)[key] = (request as unknown as Record<string, unknown>)[key];
+        (celsianRequest as Record<string, unknown>)[key] = Reflect.get(request, key);
       }
     }
   }

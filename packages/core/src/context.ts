@@ -425,6 +425,6 @@ export class EncapsulationContext {
       getRoutes() {
         return ctx.router.getAllRoutes();
       },
-    } as unknown as PluginContext;
+    } as PluginContext;
   }
 }

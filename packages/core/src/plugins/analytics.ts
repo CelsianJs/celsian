@@ -116,16 +116,18 @@ export function trackedPool<T extends TrackablePool>(pool: T): T & TrackedPool {
   // Preserve transaction support if the pool has it
   if ("beginTransaction" in pool && typeof (pool as TransactionCapablePool).beginTransaction === "function") {
     const txPool = pool as TransactionCapablePool;
-    (tracked as unknown as TransactionCapablePool).beginTransaction = async () => {
-      const start = performance.now();
-      const tx = await txPool.beginTransaction();
-      const duration = performance.now() - start;
-      metrics.dbTime += duration;
-      metrics.queryCount++;
-      metrics.queries.push({ sql: "BEGIN", duration, timestamp: Date.now() });
+    Object.assign(tracked, {
+      beginTransaction: async () => {
+        const start = performance.now();
+        const tx = await txPool.beginTransaction();
+        const duration = performance.now() - start;
+        metrics.dbTime += duration;
+        metrics.queryCount++;
+        metrics.queries.push({ sql: "BEGIN", duration, timestamp: Date.now() });
 
-      return trackedTransaction(tx, metrics);
-    };
+        return trackedTransaction(tx, metrics);
+      },
+    });
   }
 
   return tracked as T & TrackedPool;

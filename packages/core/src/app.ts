@@ -6,7 +6,7 @@ import { EncapsulationContext, type ScopeRegistry } from "./context.js";
 import { type CronJob, CronScheduler } from "./cron.js";
 import { handleError as handleErrorFn, reportHookError } from "./error-handler.js";
 import { assertPlugin, CelsianError, HttpError, ValidationError, wrapNonError } from "./errors.js";
-import { DEFER_RESPONSE_BODY, fastResponse, getFastPayload, peekHeaders } from "./fast-response.js";
+import { defersResponseBody, fastResponse, getFastPayload, peekHeaders } from "./fast-response.js";
 import { isThenable, runHooks, runHooksFireAndForget, runHooksSyncFirst, runOnSendHooksSyncFirst } from "./hooks.js";
 import { createInject, type InjectOptions } from "./inject.js";
 import { createLogger, generateRequestId, type Logger } from "./logger.js";
@@ -83,6 +83,30 @@ function headResponse(response: Response): Response {
   return new Response(null, { status: response.status, headers: response.headers });
 }
 
+/**
+ * Run one early-exit hook phase (onRequest, preParsing, preValidation,
+ * preHandler): the response a hook answered with, merged with the reply, or
+ * null to continue. Synchronous while the hooks are (see runHooksSyncFirst).
+ */
+function hookPhase(
+  hooks: HookHandler[],
+  request: CelsianRequest,
+  reply: CelsianReply,
+): Response | null | Promise<Response | null> {
+  if (hooks.length === 0) return null;
+  const answer = runHooksSyncFirst(hooks, request, reply);
+  if (answer === null) return null;
+  if (answer instanceof Response) return mergeReplyIntoResponse(answer, reply, null);
+  return mergeWhenSettled(answer, reply);
+}
+
+// Separate from hookPhase on purpose: a closure over `reply` inside hookPhase
+// makes V8 allocate a context on every call, hooks or not (about 150 bytes per
+// request across the four phases).
+async function mergeWhenSettled(answer: Promise<Response | null>, reply: CelsianReply): Promise<Response | null> {
+  const response = await answer;
+  return response === null ? null : mergeReplyIntoResponse(response, reply, null);
+}
 /**
  * The main application class. Provides routing, hooks, plugins, task queues, cron,
  * WebSocket, and request handling -- all built on Web Standard APIs.
@@ -379,7 +403,7 @@ export class CelsianApp {
       url,
       // Safe cast: at runtime, the request object will have parsedBody/parsedQuery
       // populated by validateRequest before the handler is called
-      handler: resolvedHandler as unknown as RouteHandler,
+      handler: resolvedHandler as RouteHandler,
       schema: opts.schema,
       openapi: opts.openapi,
       onRequest: opts.onRequest,
@@ -955,7 +979,7 @@ export class CelsianApp {
     if (scope.requestDecorations.size > 0) {
       scope.requestDecorations.forEach((value, key) => {
         if (!(key in celsianRequest)) {
-          (celsianRequest as unknown as Record<PropertyKey, unknown>)[key] =
+          (celsianRequest as CelsianRequest & Record<symbol, unknown>)[key] =
             typeof value === "function" ? value() : value;
         }
       });
@@ -973,11 +997,7 @@ export class CelsianApp {
 
     // Hand the reply the URL *string* and let it parse lazily, and only if a
     // cookie is actually set. The hot path stays free of a `new URL()` call.
-    const reply = createReply(
-      effectiveUrl,
-      request.headers,
-      (request as unknown as Record<symbol, unknown>)[DEFER_RESPONSE_BODY] === true,
-    );
+    const reply = createReply(effectiveUrl, request.headers, defersResponseBody(request));
 
     // Apply reply decorations (skip loop if none registered)
     if (scope.replyDecorations.size > 0) {
@@ -1147,44 +1167,39 @@ export class CelsianApp {
     route: InternalRoute,
     scope: ResolvedScope,
   ): Promise<Response> {
-    let earlyResponse: Response | null | Promise<Response | null>;
+    // Each hook phase below answers synchronously while its hooks do, and is
+    // awaited only when one returned a promise: an unconditional `await` would
+    // cost a microtask per phase on every request.
+    let early: Response | null | Promise<Response | null>;
 
-    // 1. onRequest hooks (skip if empty)
-    if (scope.onRequest.length > 0) {
-      earlyResponse = runHooksSyncFirst(scope.onRequest, request, reply);
-      if (earlyResponse !== null && !(earlyResponse instanceof Response)) earlyResponse = await earlyResponse;
-      if (earlyResponse) return mergeReplyIntoResponse(earlyResponse, reply, null);
-    }
+    // 1. onRequest hooks
+    early = hookPhase(scope.onRequest, request, reply);
+    if (early !== null && !(early instanceof Response)) early = await early;
+    if (early !== null) return early;
 
-    // 2. preParsing hooks (skip if empty)
-    if (scope.preParsing.length > 0) {
-      earlyResponse = runHooksSyncFirst(scope.preParsing, request, reply);
-      if (earlyResponse !== null && !(earlyResponse instanceof Response)) earlyResponse = await earlyResponse;
-      if (earlyResponse) return mergeReplyIntoResponse(earlyResponse, reply, null);
-    }
+    // 2. preParsing hooks
+    early = hookPhase(scope.preParsing, request, reply);
+    if (early !== null && !(early instanceof Response)) early = await early;
+    if (early !== null) return early;
 
     // 3. Body parsing. parseBody() reads nothing for GET and HEAD, so they
     // skip the call and the promise it costs.
     if (request.method !== "GET" && request.method !== "HEAD") await this.parseBody(request);
 
-    // 4. preValidation hooks (skip if empty)
-    if (scope.preValidation.length > 0) {
-      earlyResponse = runHooksSyncFirst(scope.preValidation, request, reply);
-      if (earlyResponse !== null && !(earlyResponse instanceof Response)) earlyResponse = await earlyResponse;
-      if (earlyResponse) return mergeReplyIntoResponse(earlyResponse, reply, null);
-    }
+    // 4. preValidation hooks
+    early = hookPhase(scope.preValidation, request, reply);
+    if (early !== null && !(early instanceof Response)) early = await early;
+    if (early !== null) return early;
 
     // 5. Schema validation
     if (route.schema) {
       this.validateRequest(request, route.schema);
     }
 
-    // 6. preHandler hooks (skip if empty)
-    if (scope.preHandler.length > 0) {
-      earlyResponse = runHooksSyncFirst(scope.preHandler, request, reply);
-      if (earlyResponse !== null && !(earlyResponse instanceof Response)) earlyResponse = await earlyResponse;
-      if (earlyResponse) return mergeReplyIntoResponse(earlyResponse, reply, null);
-    }
+    // 6. preHandler hooks
+    early = hookPhase(scope.preHandler, request, reply);
+    if (early !== null && !(early instanceof Response)) early = await early;
+    if (early !== null) return early;
 
     // 7. Handler
     // A handler that answers synchronously is not awaited, which would wrap its
