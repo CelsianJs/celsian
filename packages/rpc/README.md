@@ -41,6 +41,12 @@ const client = createRPCClient<AppRouter>({ baseUrl: 'http://localhost:3000/_rpc
 const greeting = await client.greet.query({ name: 'Ada' });
 ```
 
+A failed call rejects with an `RPCError` carrying `message`, `code`, `status`
+and, for validation failures, `issues`. The code is the procedure's own
+(`VALIDATION_ERROR`, or an `HttpError`'s code); a response that is not RPC at
+all, such as a 404 from a wrong `baseUrl` or a proxy's 502, gives `HTTP_ERROR`,
+and a 2xx without a result gives `INVALID_RESPONSE`.
+
 `mount()` registers both `GET` and `POST` wildcard routes, the RPC client uses
 GET for queries and POST for mutations. (Note: `CelsianApp` has no `.all()`
 method.) If you prefer to register the routes yourself:
