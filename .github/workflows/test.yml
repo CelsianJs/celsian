@@ -263,6 +263,8 @@ jobs:
         # still returns what users pass to Bun.serve. Runs in well under a
         # second and exits non-zero on failure. Needs `pnpm build` first.
         run: bun run packages/adapter-bun/bun-smoke.ts
+      - name: Check built-in serve shutdown under Bun
+        run: timeout --kill-after=2s 8s bun run packages/core/bun-shutdown-smoke.ts
       - name: Boot the generated Bun starter from locally packed packages
         run: bash scripts/smoke-bun-starter.sh
 

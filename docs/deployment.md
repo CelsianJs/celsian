@@ -486,13 +486,17 @@ serve(app, {
 });
 ```
 
-On SIGTERM or SIGINT:
+On Node.js, SIGTERM, SIGINT and `close()` follow this sequence:
 
 1. Stop accepting new connections
 2. Wait for in-flight requests to complete (up to `shutdownTimeout`)
 3. Stop the task worker
 4. Stop the cron scheduler
 5. Run your `onShutdown` hook
+
+On Bun 1.4 and later, the listener stops accepting connections first. While responses drain, `serve()` stops the worker and cron scheduler, then runs `onShutdown`. The server closes lingering connections when the deadline expires. On Node.js and Bun, the connection deadline defaults to 10 seconds. Set `shutdownTimeout: 0` to skip the drain.
+
+On Deno, `serve()` aborts the HTTP listener before stopping the worker and cron scheduler and calling `onShutdown`.
 
 ## Health Checks
 

@@ -41,7 +41,10 @@ type NodeWebSocketServerClass = new (options: Record<string, unknown>) => NodeWe
 /** The parts of Bun's and Deno's globals that serve() uses; neither is typed in this package. */
 interface RuntimeGlobals {
   Bun?: {
-    serve(options: { port: number; hostname: string; fetch: CelsianApp["fetch"] }): { port: number; stop(): void };
+    serve(options: { port: number; hostname: string; fetch: CelsianApp["fetch"] }): {
+      port: number;
+      stop(closeActiveConnections?: boolean): Promise<void> | void;
+    };
   };
   Deno?: {
     addSignalListener?(signal: "SIGTERM" | "SIGINT", handler: () => void): void;
@@ -54,6 +57,7 @@ interface RuntimeGlobals {
 }
 
 const runtimeGlobals = globalThis as typeof globalThis & RuntimeGlobals;
+const DEFAULT_SHUTDOWN_TIMEOUT = 10_000;
 
 /** Options for `serve()` -- port, host, static files, graceful shutdown. */
 export interface ServeOptions {
@@ -62,7 +66,7 @@ export interface ServeOptions {
   staticDir?: string;
   signal?: AbortSignal;
   onReady?: (info: { port: number; host: string }) => void;
-  /** Graceful shutdown timeout in ms (default: 10_000) */
+  /** Node/Bun connection drain timeout in ms (default: 10_000). Set 0 to skip the drain. */
   shutdownTimeout?: number;
   /** Cleanup hook called during graceful shutdown */
   onShutdown?: () => Promise<void> | void;
@@ -308,11 +312,29 @@ async function teardownApp(app: CelsianApp, options: ServeOptions): Promise<void
   await options.onShutdown?.();
 }
 
+async function finishesBeforeTimeout(completion: Promise<void>, timeout: number): Promise<boolean> {
+  if (timeout === Infinity) {
+    await completion;
+    return true;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      completion.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(resolve, timeout, false);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Activate app resources only after the runtime has successfully bound a listener. */
 async function activateServer(
   app: CelsianApp,
   options: ServeOptions,
-  stopServer: () => Promise<void> | void,
+  shutdownServer: (teardown: () => Promise<void>) => Promise<void>,
   ready: () => void,
   installSignals = installSignalHandlers,
 ): Promise<ServeResult> {
@@ -323,11 +345,7 @@ async function activateServer(
         try {
           app.log.info("shutting down gracefully");
         } finally {
-          try {
-            await stopServer();
-          } finally {
-            await teardownApp(app, options);
-          }
+          await shutdownServer(() => teardownApp(app, options));
         }
       })
       .finally(() => {
@@ -370,7 +388,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
 
   let inFlight = 0;
   let shuttingDown = false;
-  const shutdownTimeout = options.shutdownTimeout ?? 10_000;
+  const shutdownTimeout = options.shutdownTimeout ?? DEFAULT_SHUTDOWN_TIMEOUT;
   const sockets = new Set<Socket>();
   const webSockets = new Set<{
     close: (code?: number, reason?: string) => void;
@@ -482,7 +500,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
       for (const socket of sockets) {
         socket.destroy();
       }
-      await Promise.race([serverClosedPromise, new Promise((resolve) => setTimeout(resolve, 50))]);
+      await finishesBeforeTimeout(serverClosedPromise, 50);
     }
   };
 
@@ -680,7 +698,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
   const familyNote =
     host !== boundAddress && boundFamily ? ` ("${host}" resolved to ${boundFamily} ${boundAddress})` : "";
 
-  return activateServer(app, options, stopServer, () => {
+  const ready = () => {
     app.log.info(`Server running at http://${displayHost}:${boundPort}${familyNote}`);
     // Only echo the human-readable line when there is no structured logger, so a
     // JSON log stream never gets a stray plain-text line on boot.
@@ -698,7 +716,8 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
     }
 
     options.onReady?.({ port: boundPort, host: boundAddress });
-  });
+  };
+  return activateServer(app, options, (teardown) => stopServer().finally(teardown), ready);
 }
 
 function serveBun(
@@ -710,10 +729,22 @@ function serveBun(
 ): Promise<ServeResult> {
   warnWSUnsupported(app, "Bun");
   const server = bun.serve({ port, hostname: host, fetch: app.fetch });
+  const shutdownTimeout = options.shutdownTimeout ?? DEFAULT_SHUTDOWN_TIMEOUT;
+  const stopServer = async () => {
+    if (shutdownTimeout > 0 && (await finishesBeforeTimeout(Promise.resolve(server.stop()), shutdownTimeout))) return;
+    await server.stop(true);
+  };
+
   return activateServer(
     app,
     options,
-    () => server.stop(),
+    async (teardown) => {
+      // Stop listening first. App cleanup can unblock a pending handler, and
+      // the connection deadline must still apply while cleanup is running.
+      const [transport, cleanup] = await Promise.allSettled([stopServer(), teardown()]);
+      if (cleanup.status === "rejected") throw cleanup.reason;
+      if (transport.status === "rejected") throw transport.reason;
+    },
     () => {
       app.log.info(`Server running at http://${host}:${server.port}`);
       announce(app, `[celsian] Server running at http://${host}:${server.port}`);
@@ -753,9 +784,13 @@ function serveDeno(
   return activateServer(
     app,
     options,
-    () => {
-      controller.abort();
-      return server.finished;
+    async (teardown) => {
+      try {
+        controller.abort();
+        await server.finished;
+      } finally {
+        await teardown();
+      }
     },
     () => {
       const { hostname, port } = server.addr;
