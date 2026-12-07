@@ -41,6 +41,11 @@ including one minted by a different service that happens to share the secret
 | `clockTolerance` | Skew allowance, e.g. `'30s'`. |
 | `maxTokenAge` | Maximum age since `iat`, e.g. `'1h'`. |
 | `algorithms` | Allowed signature algorithms. Always pinned; never inferred from the token header. |
+| `allowWeakSecret` | Accept an HS* `secret` shorter than 32 bytes in production. Default `false`. |
+
+## Secret length
+
+An HS* `secret` must be at least 32 bytes of random data (RFC 7518 section 3.2); a shorter one can be brute-forced offline from a captured token. In production (`NODE_ENV` or `CELSIAN_ENV` is `production`), `jwt()` and `createJWTGuard()` throw for a shorter secret unless you pass `allowWeakSecret: true`. Elsewhere they print a warning. Generate a secret with `node -e "console.log(crypto.randomBytes(32).toString('hex'))"`.
 
 ## Expiration
 

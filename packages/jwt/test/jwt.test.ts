@@ -1,5 +1,5 @@
 import { createApp } from "@celsian/core";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { json } from "../../core/test/helpers/json.js";
 import { createJWTGuard, type JWTNamespace, type JWTPayload, jwt } from "../src/index.js";
 
@@ -443,6 +443,49 @@ describe("weak HMAC secret warning", () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it.each([
+    [31, true],
+    [32, false],
+  ])("a %i-byte secret warns: %s (the 32-byte boundary)", async (length, warns) => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      createJWTGuard({ secret: "x".repeat(length) });
+      expect(warnSpy).toHaveBeenCalledTimes(warns ? 1 : 0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  describe("in production", () => {
+    const saved = process.env.NODE_ENV;
+    afterEach(() => {
+      process.env.NODE_ENV = saved;
+    });
+
+    it("refuses a secret shorter than 32 bytes, through jwt() and createJWTGuard()", () => {
+      process.env.NODE_ENV = "production";
+      expect(() => jwt({ secret: "x".repeat(31) })).toThrow(/Refusing it in production/);
+      expect(() => createJWTGuard({ secret: "short" })).toThrow(/allowWeakSecret/);
+    });
+
+    it("accepts a 32-byte secret, and a short one with allowWeakSecret: true", () => {
+      process.env.NODE_ENV = "production";
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        expect(() => jwt({ secret: "x".repeat(32) })).not.toThrow();
+        expect(() => jwt({ secret: "short", allowWeakSecret: true })).not.toThrow();
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it("does not apply to asymmetric keys", () => {
+      process.env.NODE_ENV = "production";
+      expect(() => createJWTGuard({ jwksUri: "https://issuer.example/.well-known/jwks.json" })).not.toThrow();
+    });
   });
 
   it("does not warn for secrets of 32 bytes or more", async () => {

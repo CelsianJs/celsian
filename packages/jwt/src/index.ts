@@ -5,6 +5,7 @@ import {
   type CelsianReply,
   type CelsianRequest,
   type HookHandler,
+  isProduction,
   type PluginFunction,
 } from "@celsian/core";
 import * as jose from "jose";
@@ -93,6 +94,13 @@ export interface JWTOptions {
    * requires `requireExpiration: false`.
    */
   expiresIn?: string | number | false;
+  /**
+   * Accept an HS* `secret` shorter than 32 bytes in production. Default
+   * `false`: in production (`NODE_ENV` or `CELSIAN_ENV` is `production`) such
+   * a secret throws at setup, because it can be brute-forced offline from any
+   * captured token. Outside production it only warns.
+   */
+  allowWeakSecret?: boolean;
 }
 
 /** Tuning for remote JWKS fetching. */
@@ -139,21 +147,22 @@ const DEFAULT_JWKS_CACHE_MAX_AGE_MS = 600_000;
 const DEFAULT_JWKS_TIMEOUT_MS = 5_000;
 
 /**
- * Warn (without throwing, non-breaking) when an HS* secret is shorter than
- * 32 bytes. Short HMAC secrets can be brute-forced offline from any captured
- * token. Deliberately uses console.warn rather than the app logger: the
- * default Celsian logger is a silent no-op, and a security warning must not
- * be swallowed.
+ * Refuse, in production, an HS* secret shorter than 32 bytes: short HMAC
+ * secrets can be brute-forced offline from any captured token. Outside
+ * production, or with `allowWeakSecret`, warn instead. The warning uses
+ * console.warn rather than the app logger, whose default is a silent no-op.
  */
-function warnIfWeakHmacSecret(secretKey: Uint8Array, algorithms: string[]): void {
-  if (secretKey.byteLength < MIN_HMAC_SECRET_BYTES && algorithms.some((alg) => alg.startsWith("HS"))) {
-    console.warn(
-      `[@celsian/jwt] The configured HS* secret is only ${secretKey.byteLength} bytes. ` +
-        `HMAC secrets should be at least ${MIN_HMAC_SECRET_BYTES} bytes (256 bits) of random data, ` +
-        "short secrets can be brute-forced offline from a captured token. Generate one with: " +
-        `node -e "console.log(crypto.randomBytes(${MIN_HMAC_SECRET_BYTES}).toString('hex'))"`,
-    );
+function checkHmacSecret(secretKey: Uint8Array, algorithms: string[], allowWeakSecret: boolean): void {
+  if (secretKey.byteLength >= MIN_HMAC_SECRET_BYTES || !algorithms.some((alg) => alg.startsWith("HS"))) return;
+  const problem =
+    `[@celsian/jwt] The configured HS* secret is only ${secretKey.byteLength} bytes. ` +
+    `HMAC secrets should be at least ${MIN_HMAC_SECRET_BYTES} bytes (256 bits) of random data, ` +
+    "short secrets can be brute-forced offline from a captured token. Generate one with: " +
+    `node -e "console.log(crypto.randomBytes(${MIN_HMAC_SECRET_BYTES}).toString('hex'))"`;
+  if (isProduction() && !allowWeakSecret) {
+    throw new CelsianError(`${problem}. Refusing it in production; pass allowWeakSecret: true to accept it.`);
   }
+  console.warn(problem);
 }
 
 /** Memoize an async factory so key import / JWKS set creation happens at most once. */
@@ -249,7 +258,7 @@ function resolveConfig(options: JWTOptions): ResolvedJWTConfig {
 
   if (options.secret !== undefined) {
     const secretKey = new TextEncoder().encode(options.secret);
-    warnIfWeakHmacSecret(secretKey, algorithms);
+    checkHmacSecret(secretKey, algorithms, options.allowWeakSecret === true);
     getVerifyKey = () => Promise.resolve(secretKey as VerifyKey);
     getSignKey = () => Promise.resolve(secretKey as SignKey);
   } else if (options.publicKey !== undefined) {
