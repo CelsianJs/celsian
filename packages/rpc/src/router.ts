@@ -1,5 +1,6 @@
 // @celsian/rpc, Router + handler execution
 
+import { exposesErrorDetails, isFormMediaType, isJsonMediaType, isProduction, mediaTypeEssence } from "@celsian/core";
 import { generateOpenAPI } from "./openapi.js";
 import type {
   ContextFactory,
@@ -90,47 +91,6 @@ export interface RPCHandlerOptions {
    * into log flooding.
    */
   logger?: RPCLogger;
-}
-
-/** Content types that are CORS-"simple" and therefore reachable by a cross-origin `<form>`. */
-const FORM_CONTENT_TYPES = ["multipart/form-data", "application/x-www-form-urlencoded"];
-
-/**
- * The MIME "essence": type/subtype, lowercased, with parameters and whitespace
- * stripped.
- *
- * A substring test is not a media-type test. `Content-Type: text/plain;
- * charset=application/json` contains the string "application/json" but is a
- * CORS-simple type a cross-origin form can send without a preflight, which is
- * the exact property the JSON requirement exists to guarantee.
- */
-function mimeEssence(contentType: string): string {
-  return (contentType.split(";", 1)[0] ?? "").trim().toLowerCase();
-}
-
-/** True for `application/json` and any structured-suffix `+json` type. */
-function isJsonEssence(essence: string): boolean {
-  return essence === "application/json" || essence.endsWith("+json");
-}
-
-// The same rule as @celsian/core's env.ts (isProduction and
-// exposesErrorDetails), which this package does not depend on.
-// test/env-parity.test.ts fails if the two drift.
-function envValue(name: "NODE_ENV" | "CELSIAN_ENV"): string | undefined {
-  return typeof process !== "undefined" ? process.env?.[name] : undefined;
-}
-
-/** True when `NODE_ENV` or `CELSIAN_ENV` is `"production"`. */
-export function isProductionEnv(): boolean {
-  return envValue("NODE_ENV") === "production" || envValue("CELSIAN_ENV") === "production";
-}
-
-/** True only in an explicit development or test environment: then 5xx messages are sent as they are. */
-export function exposesErrorDetails(): boolean {
-  if (isProductionEnv()) return false;
-  const nodeEnv = envValue("NODE_ENV");
-  const celsianEnv = envValue("CELSIAN_ENV");
-  return nodeEnv === "development" || nodeEnv === "test" || celsianEnv === "development" || celsianEnv === "test";
 }
 
 /** Brand `@celsian/core` puts on `HttpError` and `ValidationError` (0.6.8+). */
@@ -263,7 +223,7 @@ export class RPCHandler {
 
   /** Whether the introspection endpoints may be served in this process. */
   private introspectionEnabled(): boolean {
-    if (this.introspection === "development") return !isProductionEnv();
+    if (this.introspection === "development") return !isProduction();
     return this.introspection;
   }
 
@@ -309,8 +269,10 @@ export class RPCHandler {
     // Prefer pre-parsed body from CelsianApp (body stream already consumed)
     const preParsed: unknown = Reflect.get(request, "parsedBody");
     const contentType = request.headers.get("content-type") ?? "";
-    const essence = mimeEssence(contentType);
-    const isForm = FORM_CONTENT_TYPES.includes(essence);
+    // The essence, never a substring: `text/plain; charset=application/json` is
+    // text/plain, which a cross-origin page can send without a preflight.
+    const essence = mediaTypeEssence(contentType);
+    const isForm = isFormMediaType(essence);
 
     if (isForm) {
       if (!proc.allowFormData) {
@@ -325,7 +287,7 @@ export class RPCHandler {
 
     // text/plain is CORS-simple too, and an empty content-type would otherwise
     // reach a no-input mutation. Anything that is not JSON is refused.
-    if (!isJsonEssence(essence)) {
+    if (!isJsonMediaType(essence)) {
       return this.errorResponse(
         415,
         "UNSUPPORTED_MEDIA_TYPE",

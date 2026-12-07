@@ -25,6 +25,7 @@
     "@celsian/schema": "workspace:*"
   },
   "devDependencies": {
+    "@celsian/core": "workspace:*",
     "@sinclair/typebox": "^0.34.52",
     "valibot": "^1.4.2",
     "zod": "^4.6.7"
@@ -52,5 +53,8 @@
     "typescript",
     "api"
   ],
-  "sideEffects": false
+  "sideEffects": false,
+  "peerDependencies": {
+    "@celsian/core": "workspace:^"
+  }
 }

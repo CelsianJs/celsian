@@ -1,6 +1,7 @@
 // @celsian/core -- Body parsing with content-type detection and streaming size limits
 
 import { HttpError } from "./errors.js";
+import { isFormMediaType, isJsonMediaType, mediaTypeEssence } from "./media-type.js";
 import { keepBody, takeBodyChunks } from "./request.js";
 import type { CelsianRequest } from "./types.js";
 
@@ -126,9 +127,10 @@ export async function parseBody(
   // carrying the already-bounded bytes, so its body methods are all capped.
   // With no limit (0 or less) the parser gets the request itself and may stream
   // the body; the framework then keeps nothing.
+  const essence = mediaTypeEssence(contentType);
   if (contentTypeParsers.size > 0) {
     for (const [registeredType, parser] of contentTypeParsers) {
-      if (contentType === registeredType || contentType.startsWith(registeredType)) {
+      if (essence.startsWith(registeredType)) {
         const source =
           bodyLimit <= 0 ? request : requestOver(request, request.headers, await readAndKeepBody(request, bodyLimit));
         request.parsedBody = await parser(source);
@@ -138,7 +140,7 @@ export async function parseBody(
   }
 
   try {
-    if (contentType.includes("application/json")) {
+    if (isJsonMediaType(essence)) {
       try {
         const text = utf8.decode(await readAndKeepBody(request, bodyLimit));
         if (!text.trim()) return;
@@ -152,13 +154,10 @@ export async function parseBody(
           cause: parseErr as Error,
         });
       }
-    } else if (
-      contentType.includes("application/x-www-form-urlencoded") ||
-      contentType.includes("multipart/form-data")
-    ) {
+    } else if (isFormMediaType(essence)) {
       const bytes = await readAndKeepBody(request, bodyLimit);
       request.parsedBody = await requestOver(request, { "content-type": contentType }, bytes).formData();
-    } else if (contentType.includes("text/")) {
+    } else if (essence.startsWith("text/")) {
       request.parsedBody = utf8.decode(await readAndKeepBody(request, bodyLimit));
     } else if (!contentType) {
       // No Content-Type header, skip parsing.

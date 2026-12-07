@@ -10,6 +10,7 @@ import { defersResponseBody, fastResponse, getFastPayload, peekHeaders } from ".
 import { isThenable, runHooks, runHooksFireAndForget, runHooksSyncFirst, runOnSendHooksSyncFirst } from "./hooks.js";
 import { createInject, type InjectOptions } from "./inject.js";
 import { createLogger, generateRequestId, type Logger } from "./logger.js";
+import { isJsonMediaType, mediaTypeEssence } from "./media-type.js";
 import { MemoryQueue, type QueueBackend } from "./queue.js";
 import { createReply, replyCookies, replyDefersBody, replySentResponse } from "./reply.js";
 import {
@@ -586,7 +587,11 @@ export class CelsianApp {
   // ─── Content-Type Parsers ───
 
   /**
-   * Register a custom body parser for a content-type (exact or prefix match).
+   * Register a custom body parser for a media type. It runs for requests whose
+   * media-type essence (`type/subtype`, lowercased, parameters dropped) equals
+   * or starts with `contentType`'s, so `"application/xml"` also takes
+   * `Application/XML; charset=utf-8`, and `"application/vnd.acme"` takes
+   * `application/vnd.acme.v2+json`.
    *
    * The app's `bodyLimit` is enforced for custom parsers: the body is pre-read
    * through a capped reader (the request is rejected with a 413 HttpError when
@@ -595,7 +600,7 @@ export class CelsianApp {
    * bytes. Set `bodyLimit: 0` on the app to disable the cap.
    */
   addContentTypeParser(contentType: string, parser: (request: Request) => Promise<unknown>): void {
-    this.contentTypeParsers.set(contentType, parser);
+    this.contentTypeParsers.set(mediaTypeEssence(contentType), parser);
   }
 
   // ─── Task System ───
@@ -1396,7 +1401,7 @@ export class CelsianApp {
       payload = handlerResult;
     } else {
       // The handler built its own Response (reply.json(...), reply.send(...)).
-      if (!(peekHeaders(response).get("content-type") ?? "").includes("json")) return response;
+      if (!isJsonMediaType(mediaTypeEssence(peekHeaders(response).get("content-type")))) return response;
 
       // Only a body that was already serialized in memory may be read here.
       // `response.clone().json()` looks harmless but it TEES the body stream and

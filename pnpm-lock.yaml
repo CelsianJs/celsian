@@ -487,6 +487,9 @@ importers:
         specifier: workspace:*
         version: link:../schema
     devDependencies:
+      '@celsian/core':
+        specifier: workspace:*
+        version: link:../core
       '@sinclair/typebox':
         specifier: ^0.34.52
         version: 0.34.52

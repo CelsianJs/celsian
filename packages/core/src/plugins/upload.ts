@@ -2,6 +2,7 @@
 
 import { BLOCKED_KEYS } from "../body-parser.js";
 import { HttpError } from "../errors.js";
+import { mediaTypeEssence } from "../media-type.js";
 import type { CelsianReply, CelsianRequest, PluginFunction } from "../types.js";
 
 const DEFAULT_MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
@@ -156,8 +157,7 @@ export function upload(options: UploadOptions = {}): PluginFunction {
 
   return function uploadPlugin(app) {
     app.addHook("preHandler", async (request: CelsianRequest, _reply: CelsianReply) => {
-      const contentType = request.headers.get("content-type") ?? "";
-      if (!contentType.includes("multipart/form-data")) {
+      if (mediaTypeEssence(request.headers.get("content-type")) !== "multipart/form-data") {
         // Not a multipart request, initialize empty arrays/objects so consumers can safely check
         (request as Record<string, unknown>).files = [];
         (request as Record<string, unknown>).fields = Object.create(null);

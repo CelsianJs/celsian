@@ -1,7 +1,14 @@
 // @celsian/adapter-lambda -- AWS Lambda adapter (API Gateway v2, v1/REST, and ALB)
 
 import type { CelsianApp } from "@celsian/core";
-import { setRemoteAddress } from "@celsian/core";
+import { isJsonMediaType, mediaTypeEssence, setRemoteAddress } from "@celsian/core";
+
+/** `application/*` types whose bodies are text, returned to API Gateway unencoded. */
+const TEXT_APPLICATION_TYPES = new Set([
+  "application/xml",
+  "application/javascript",
+  "application/x-www-form-urlencoded",
+]);
 
 /** API Gateway HTTP API (payload format 2.0) event. */
 export interface APIGatewayProxyEventV2 {
@@ -240,24 +247,21 @@ async function convertResponse(response: Response): Promise<ConvertedResponse> {
   // Use getSetCookie() for proper multi-cookie extraction (avoids comma-joining)
   const cookies: string[] = response.headers.getSetCookie?.() ?? [];
 
-  const contentType = response.headers.get("content-type") ?? "";
+  const essence = mediaTypeEssence(response.headers.get("content-type"));
   const isText =
-    contentType.includes("text/") ||
-    contentType.includes("application/json") ||
-    contentType.includes("application/xml") ||
-    contentType.includes("application/javascript") ||
-    contentType.includes("application/x-www-form-urlencoded") ||
-    contentType.includes("+json") ||
-    contentType.includes("+xml");
+    essence.startsWith("text/") ||
+    isJsonMediaType(essence) ||
+    TEXT_APPLICATION_TYPES.has(essence) ||
+    essence.endsWith("+xml");
   // A response with a Content-Encoding is compressed bytes whatever its
   // Content-Type says. The type describes the payload BEFORE encoding, so
   // `application/json` + `content-encoding: gzip` (what @celsian/compress
   // produces) used to be classified as text, read with `response.text()` and
   // returned with `isBase64Encoded: false`. Decoding gzip as UTF-8 replaces
-  // every invalid byte sequence with U+FFFD, so the client received a body
+  // every invalid byte sequence with U+FFFD, so the client would receive a body
   // labelled gzip that no longer gunzips. Encoded bodies always go out base64.
   const isEncoded = (response.headers.get("content-encoding") ?? "").trim() !== "";
-  const isBinary = isEncoded || (contentType !== "" && !isText);
+  const isBinary = isEncoded || (essence !== "" && !isText);
 
   let body: string | undefined;
   let isBase64Encoded = false;

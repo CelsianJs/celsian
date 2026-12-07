@@ -28,6 +28,7 @@ export type { InjectOptions } from "./inject.js";
 export { createInject } from "./inject.js";
 export type { Logger, LoggerOptions, LogLevel } from "./logger.js";
 export { createLogger, generateRequestId } from "./logger.js";
+export { isFormMediaType, isJsonMediaType, mediaTypeEssence } from "./media-type.js";
 export { accepts, acceptsEncoding, acceptsLanguage } from "./negotiate.js";
 export type { QueryMetric, RequestMetrics } from "./plugins/analytics.js";
 export { dbAnalytics, dbTimingHeader, slowQueryLogger, trackedPool } from "./plugins/analytics.js";
