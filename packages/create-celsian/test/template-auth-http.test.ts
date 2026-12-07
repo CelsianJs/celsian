@@ -90,6 +90,7 @@ describe("full scaffold auth documentation matches HTTP enforcement", () => {
       .split("\n")
       .find((line) => line.startsWith(target === "Docker" ? "docker run " : "fly secrets set "))!;
     expect(command).toContain("JWT_SECRET");
+    expect(command).toContain("CSRF_SECRET");
     expect(command).not.toContain("--env-file");
     expect(readFileSync(join(project, "Dockerfile"), "utf8")).toContain("ENV NODE_ENV=production");
     const proxyEnv = Object.fromEntries(
@@ -113,7 +114,14 @@ describe("full scaffold auth documentation matches HTTP enforcement", () => {
       ],
       {
         cwd: project,
-        env: { ...process.env, NODE_ENV: "production", JWT_SECRET: "ab".repeat(32), TRUST_PROXY: "", ...proxyEnv },
+        env: {
+          ...process.env,
+          NODE_ENV: "production",
+          JWT_SECRET: "ab".repeat(32),
+          CSRF_SECRET: "cd".repeat(32),
+          TRUST_PROXY: "",
+          ...proxyEnv,
+        },
         stdio: "pipe",
         timeout: 10_000,
       },

@@ -890,7 +890,7 @@ A full-stack API built with [CelsianJS](https://github.com/CelsianJs/celsian), t
 npm install
 
 # Review environment variables (a .env was created from .env.example for you)
-# Set a strong JWT_SECRET before deploying anywhere.
+# Set a strong JWT_SECRET and CSRF_SECRET before deploying anywhere.
 
 # Start development server (with hot reload: loads .env automatically)
 npm run dev
@@ -899,7 +899,8 @@ npm run dev
 After a clean Git checkout, copy \`.env.example\` to \`.env\` for local development.
 For deployment, build and run \`npm start\` with host-provided settings. Only an explicit
 \`NODE_ENV=development\` enables development defaults. Supply a unique \`JWT_SECRET\`
-of at least 32 bytes and configure the rate limiter for your deployment as described below.
+of at least 32 bytes and a \`CSRF_SECRET\` (the same on every instance), and configure the
+rate limiter for your deployment as described below.
 
 The server starts at **http://localhost:3000**. Open http://localhost:3000/docs for the Swagger UI.
 
@@ -1148,19 +1149,20 @@ const body = await res.json();
 
 This example runs behind one trusted reverse proxy on the Docker host. Configure the proxy to overwrite X-Forwarded-For with the connecting client address. Only the proxy should accept public traffic. Run npm install once to create package-lock.json.
 
-Generate the signing secret once and keep it in your deployment secret store for subsequent starts.
+Generate the signing secrets once and keep them in your deployment secret store for subsequent starts.
 
 \`\`\`bash
 export JWT_SECRET="$(openssl rand -hex 32)"
+export CSRF_SECRET="$(openssl rand -hex 32)"
 docker build -t {{name}} .
-docker run -p 127.0.0.1:3000:3000 -e JWT_SECRET -e TRUST_PROXY=true -e TRUSTED_PROXY_HOPS=1 {{name}}
+docker run -p 127.0.0.1:3000:3000 -e JWT_SECRET -e CSRF_SECRET -e TRUST_PROXY=true -e TRUSTED_PROXY_HOPS=1 {{name}}
 \`\`\`
 
 ### Fly.io
 
 \`\`\`bash
 fly launch --no-deploy --internal-port 3000
-fly secrets set --stage JWT_SECRET="$(openssl rand -hex 32)" TRUST_PROXY=true TRUSTED_PROXY_HOPS=2
+fly secrets set --stage JWT_SECRET="$(openssl rand -hex 32)" CSRF_SECRET="$(openssl rand -hex 32)" TRUST_PROXY=true TRUSTED_PROXY_HOPS=2
 fly deploy
 \`\`\`
 

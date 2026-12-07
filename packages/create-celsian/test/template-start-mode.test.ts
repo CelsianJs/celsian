@@ -21,7 +21,12 @@ beforeAll(() => {
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 function inspect(mode?: string, secret?: string, proxy = "true") {
-  const env: NodeJS.ProcessEnv = { ...process.env, TRUST_PROXY: proxy, TRUSTED_PROXY_HOPS: "1" };
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    TRUST_PROXY: proxy,
+    TRUSTED_PROXY_HOPS: "1",
+    CSRF_SECRET: "cd".repeat(32),
+  };
   if (mode === undefined) delete env.NODE_ENV;
   else env.NODE_ENV = mode;
   if (secret === undefined) delete env.JWT_SECRET;
@@ -63,6 +68,24 @@ it.each([undefined, "", "short", " ".repeat(40), "change-me-to-a-real-secret-at-
     expect(result.stderr).toContain("JWT_SECRET must contain at least 32 bytes");
   },
 );
+
+it("refuses to start in production without CSRF_SECRET", () => {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    NODE_ENV: "production",
+    JWT_SECRET: randomBytes(32).toString("hex"),
+    TRUST_PROXY: "true",
+    TRUSTED_PROXY_HOPS: "1",
+  };
+  delete env.CSRF_SECRET;
+  const result = spawnSync(
+    process.execPath,
+    ["--import", "tsx", "--input-type=module", "-e", 'import { app } from "./src/index.ts"; await app.ready();'],
+    { cwd: project, env, encoding: "utf8", timeout: 10000 },
+  );
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("csrf() needs a `secret` in production");
+});
 
 it("checks proxy configuration even if the host omits NODE_ENV", () => {
   const result = inspect(undefined, randomBytes(32).toString("hex"), "");
