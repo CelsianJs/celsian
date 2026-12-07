@@ -134,7 +134,12 @@ export function createCelsianMcpServer(options: CelsianMcpOptions = {}): McpServ
       if (matches.length === 0) {
         return text(`No section matches "${query}". Available docs: ${docs.map((d) => d.name).join(", ")}.`);
       }
-      return text(matches.map((m) => `## ${m.doc}: ${m.heading}\n\n${m.text}`).join("\n\n---\n\n"));
+      const excerpts = matches.map(({ doc, heading, text }) => {
+        // The label carries the heading. Keep the original section for ranking.
+        const body = text.replace(/^#{1,4} [^\n]*(?:\n|$)/, "").replace(/^(?:[ \t\r]*\n)+/, "");
+        return `## ${doc}: ${heading}\n\n${body}`;
+      });
+      return text(excerpts.join("\n\n---\n\n"));
     },
   );
 
