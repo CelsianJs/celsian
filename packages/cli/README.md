@@ -46,7 +46,7 @@ Starts your entry file under [tsx](https://tsx.is) and restarts it when any `.ts
 |------|---------|-------------|
 | `--entry`, `-e <path>` | `src/index.ts` | Entry file |
 | `--port`, `-p <port>` | (unset) | Exported to the child as `PORT` |
-| `--host`, `-h <host>` | (unset) | Exported to the child as `HOST` |
+| `--host`, `-H <host>` | (unset) | Exported to the child as `HOST` |
 | `--env-file <path>` | `.env` | Env file to load |
 
 `.env` is loaded automatically when it exists (via Node's `--env-file`), so `celsian dev` matches the `npm run dev` script in the scaffolded templates. **Real environment variables win over the file** and are never overwritten. If `.env` is absent, the command runs without it rather than failing. Passing `--env-file` explicitly makes the file required.

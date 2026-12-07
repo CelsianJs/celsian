@@ -42,13 +42,13 @@ describe("parseCommandArgs", () => {
     positionals: [{ name: "entry", description: "" }],
     flags: [
       { name: "out", short: "o", value: "file", description: "" },
-      { name: "host", short: "h", value: "host", description: "" },
+      { name: "host", short: "H", value: "host", description: "" },
       { name: "json", description: "" },
     ],
   };
 
   it("reads long, short, inline and boolean flags plus positionals", () => {
-    const parsed = parseCommandArgs(spec, ["src/app.ts", "--out", "a.json", "-h=0.0.0.0", "--json"]);
+    const parsed = parseCommandArgs(spec, ["src/app.ts", "--out", "a.json", "-H=0.0.0.0", "--json"]);
     expect(parsed.positionals).toEqual(["src/app.ts"]);
     expect(Object.fromEntries(parsed.flags)).toEqual({ out: "a.json", host: "0.0.0.0", json: true });
     expect(parsed.help).toBe(false);
@@ -70,10 +70,26 @@ describe("parseCommandArgs", () => {
     expect(() => parseCommandArgs(spec, ["a.ts", "b.ts"])).toThrow('Unexpected argument "b.ts"');
   });
 
-  it("treats --help as help, but -h as a flag when the command declares one", () => {
+  it("treats --help and -h as help on every command", () => {
     expect(parseCommandArgs(spec, ["--help", "--bogus"]).help).toBe(true);
-    expect(parseCommandArgs(spec, ["-h", "x"]).help).toBe(false);
+    expect(parseCommandArgs(spec, ["-h", "x"]).help).toBe(true);
     expect(parseCommandArgs({ name: "x", summary: "" }, ["-h"]).help).toBe(true);
+  });
+
+  it("leaves -h free on every real command, so it always means help", () => {
+    for (const command of COMMANDS) {
+      expect(
+        command.spec.flags?.some((flag) => flag.short === "h"),
+        command.spec.name,
+      ).not.toBe(true);
+    }
+  });
+
+  it("celsian dev -h prints help instead of asking for a host", async () => {
+    const { code, stdout, stderr } = await cli(["dev", "-h"]);
+    expect(code).toBe(0);
+    expect(stderr).toBe("");
+    expect(stdout).toContain("--host, -H <host>");
   });
 
   it("stops option parsing at --", () => {

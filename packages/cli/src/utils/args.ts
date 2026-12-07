@@ -47,7 +47,7 @@ export interface ParsedCommandArgs {
   help: boolean;
 }
 
-/** The `--help` flag every command accepts. `-h` is reserved for `dev --host`. */
+/** The `--help` flag every command accepts. `-h` always means help; no command may claim it. */
 export const HELP_FLAG: FlagSpec = { name: "help", description: "Show help for this command" };
 
 /** The `--json` flag shared by the machine-readable commands. */
@@ -76,7 +76,7 @@ export function parseCommandArgs(spec: CommandSpec, argv: readonly string[]): Pa
       positionals.push(...argv.slice(i + 1));
       break;
     }
-    if (arg === "--help" || (arg === "-h" && !byShort.has("h"))) {
+    if (arg === "--help" || arg === "-h") {
       return { positionals, flags, help: true };
     }
     if (!arg.startsWith("-") || arg === "-") {

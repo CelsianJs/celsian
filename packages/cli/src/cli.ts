@@ -72,7 +72,7 @@ export const COMMANDS: Command[] = [
       flags: [
         { name: "entry", short: "e", value: "path", description: "Entry file (default: src/index.ts)" },
         { name: "port", short: "p", value: "port", description: "Exported to the app as PORT" },
-        { name: "host", short: "h", value: "host", description: "Exported to the app as HOST" },
+        { name: "host", short: "H", value: "host", description: "Exported to the app as HOST" },
         { name: "env-file", value: "path", description: "Env file to load (default: .env when present)" },
       ],
     },
