@@ -47,6 +47,7 @@ describe("published package surface", () => {
     const pkg = JSON.parse(readFileSync(join(repoRoot, "packages/core/package.json"), "utf8"));
     const subpaths = Object.keys(pkg.exports);
     expect(subpaths).toContain("./internal/node-request");
+    expect(subpaths).toContain("./internal/node-http");
     expect(subpaths).toContain("./internal/fetch-representation");
     expect(subpaths).not.toContain("./node-request");
     // The 0.7.0 path stays as an alias of the internal one until the next major.

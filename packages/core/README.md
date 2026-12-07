@@ -251,7 +251,7 @@ export default defineConfig({ server: { port: 3000 } });
 
 ## Internal subpaths
 
-`@celsian/core/internal/node-request` and `@celsian/core/internal/fetch-representation` exist so `@celsian/adapter-node`, `@celsian/cache` and `@celsian/edge-router` can share code with core. They are not public API and can change in any release; do not import them from an app. `@celsian/core/fetch-representation` is a deprecated alias of the second, kept for packages built against 0.7.0, and will be removed.
+`@celsian/core/internal/node-request`, `@celsian/core/internal/node-http` and `@celsian/core/internal/fetch-representation` exist so `@celsian/adapter-node`, `@celsian/cache` and `@celsian/edge-router` can share code with core. They are not public API and can change in any release; do not import them from an app. `@celsian/core/fetch-representation` is a deprecated alias of the second, kept for packages built against 0.7.0, and will be removed.
 
 ## Documentation
 

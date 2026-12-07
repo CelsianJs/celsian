@@ -14,7 +14,6 @@ import {
   nodeTargetUrl,
   normalizedOrigin,
 } from "./node-request.js";
-import { readConfinedFile } from "./reply.js";
 import { setRemoteAddress } from "./request.js";
 import { claimSSEBody } from "./sse.js";
 import { authorizeWSUpgrade, type WSAllowedOrigins, WSConnectionLimiter } from "./websocket.js";
@@ -126,20 +125,6 @@ export async function serve(app: CelsianApp, options: ServeOptions = {}): Promis
 
   // Default: Node.js
   return serveNode(app, port, host, options);
-}
-
-/**
- * The answer when the app's response could not be written. The failed response
- * may have staged headers, or taken its status message (writeHead), before Node
- * refused one of its headers; none of that is sent. Kept out of the async
- * request listener, whose suspended frame is allocated on every request.
- */
-function writeFallbackError(res: ServerResponse, badRequest: boolean): void {
-  for (const name of res.getHeaderNames()) res.removeHeader(name);
-  res.statusCode = badRequest ? 400 : 500;
-  res.statusMessage = badRequest ? "Bad Request" : "Internal Server Error";
-  res.setHeader("connection", "close");
-  res.end(badRequest ? "Bad Request" : "Internal Server Error");
 }
 
 /**
@@ -293,20 +278,7 @@ async function teardownApp(app: CelsianApp, options: ServeOptions): Promise<void
 
 async function serveNode(app: CelsianApp, port: number, host: string, options: ServeOptions): Promise<ServeResult> {
   const http = await import("node:http");
-  const { join, extname } = await import("node:path");
-
-  const MIME_TYPES: Record<string, string> = {
-    ".html": "text/html",
-    ".js": "application/javascript",
-    ".css": "text/css",
-    ".json": "application/json",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".svg": "image/svg+xml",
-    ".ico": "image/x-icon",
-    ".woff": "font/woff",
-    ".woff2": "font/woff2",
-  };
+  const { nodeRequestUrl, serveStaticFile, writeFallbackError } = await import("./node-http.js");
 
   let inFlight = 0;
   let shuttingDown = false;
@@ -321,7 +293,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
 
   // Cache the listener authority; update the actual address after binding port 0.
   let baseUrl = normalizedOrigin(`http://${host.includes(":") ? `[${host}]` : host}:${port}`);
-  const hasStaticDir = !!options.staticDir;
+  const staticDir = options.staticDir || undefined;
 
   const server = http.createServer(async (req: IncomingMessage, res: ServerResponse) => {
     if (shuttingDown) {
@@ -336,44 +308,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
     try {
       const requestUrl = nodeRequestUrl(req.url ?? "/", baseUrl);
       // Static files, only parse URL when staticDir is configured
-      if (hasStaticDir) {
-        const url = typeof requestUrl === "string" ? new URL(requestUrl) : requestUrl;
-        const { resolve } = await import("node:path");
-        const staticRoot = resolve(options.staticDir!);
-        // Decode URI and normalize to prevent path traversal (e.g., /../../../etc/passwd).
-        // Malformed percent-encoding (e.g. "/%ZZ") throws URIError, respond 400
-        // rather than letting it crash the async server callback.
-        let decodedPath: string;
-        try {
-          decodedPath = decodeURIComponent(url.pathname);
-        } catch {
-          throw new HttpError(400, "Bad Request");
-        }
-        // `join` first, then confine: a URL path is always absolute ("/app.js"),
-        // and handing that straight to `resolve(root, path)` would let it replace
-        // the root outright, so every request would look like an escape.
-        const filePath = resolve(join(staticRoot, decodedPath));
-        // Containment is delegated to the SAME helper reply.sendFile() uses, so
-        // this second file-serving path cannot drift from it again. It was
-        // lexical-only here (a `startsWith` on the resolved path) while sendFile
-        // had already been hardened with realpath() + O_NOFOLLOW, which meant a
-        // symlink planted inside staticDir served whatever it pointed at:
-        // `GET /avatar.png` returning the contents of `.env` with a 200.
-        //
-        // A rejection falls through to the app handler rather than answering 403,
-        // matching what the lexical check already did for traversal attempts, so
-        // the static layer still never reports on files outside its own root.
-        const file = await readConfinedFile(filePath, { root: staticRoot });
-        if (file.ok) {
-          // Extension comes from the requested path, not the realpath()-resolved
-          // one, so the content-type does not change under the client's feet.
-          const ext = extname(filePath);
-          res.setHeader("content-type", MIME_TYPES[ext] ?? "application/octet-stream");
-          res.setHeader("cache-control", "public, max-age=31536000, immutable");
-          res.end(file.data);
-          return;
-        }
-      }
+      if (staticDir !== undefined && (await serveStaticFile(res, staticDir, requestUrl))) return;
 
       // A Web Request whose real undici Request, body stream and abort signal
       // are built only if the app uses them (see NodeRequest).
@@ -804,23 +739,6 @@ function warnWSUnsupported(app: CelsianApp, runtime: string): void {
 // ─── Conversion Helpers ───
 
 const requestSignalCleanup = new WeakMap<IncomingMessage, () => void>();
-
-/** Preserve the origin-form hot path; validate and parse only absolute-form. */
-function nodeRequestUrl(target: string, baseUrl: string): string | URL {
-  // Leading // is still an origin-form path, never a network-path authority.
-  if (target.charCodeAt(0) === 47 /* '/' */) return baseUrl + target;
-  const authority = /^https?:\/\/([^/?#]+)/i.exec(target)?.[1];
-  if (!authority || authority.includes("@") || target.includes("#") || target.includes("\\")) {
-    throw new HttpError(400, "Bad Request");
-  }
-  try {
-    const url = new URL(target);
-    if (!url.hostname || url.username || url.password) throw new HttpError(400, "Bad Request");
-    return url;
-  } catch {
-    throw new HttpError(400, "Bad Request");
-  }
-}
 
 /** IncomingMessage.close also fires after a normal body; watch socket closure instead. */
 function nodeRequestSignal(req: IncomingMessage): AbortSignal {

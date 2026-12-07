@@ -56,6 +56,11 @@
       "import": "./dist/fetch-representation.js",
       "default": "./dist/fetch-representation.js"
     },
+    "./internal/node-http": {
+      "types": "./dist/node-http.d.ts",
+      "import": "./dist/node-http.js",
+      "default": "./dist/node-http.js"
+    },
     "./internal/node-request": {
       "types": "./dist/node-request.d.ts",
       "import": "./dist/node-request.js",
