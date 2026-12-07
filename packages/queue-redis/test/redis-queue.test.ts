@@ -7,8 +7,7 @@
 
 import Redis from "ioredis";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { QueueMessage } from "../src/index.js";
-import { RedisQueue } from "../src/index.js";
+import { type QueueMessage, RedisQueue, type RedisQueueOptions } from "../src/index.js";
 
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
 const IN_CI = Boolean(process.env.CI);
@@ -110,7 +109,7 @@ describeRedis("RedisQueue (real Redis)", () => {
   let prefix: string;
   let queues: RedisQueue[];
 
-  const makeQueue = (options: { visibilityTimeout?: number } = {}): RedisQueue => {
+  const makeQueue = (options: Pick<RedisQueueOptions, "maxDeadLetters" | "visibilityTimeout"> = {}): RedisQueue => {
     const q = new RedisQueue({ url: REDIS_URL, prefix, ...options });
     queues.push(q);
     return q;
@@ -485,6 +484,23 @@ describeRedis("RedisQueue (real Redis)", () => {
       const [entry] = await queue.listDeadLetters();
       expect(entry?.error).toBe("final failure");
       expect(entry?.failures).toHaveLength(1);
+    });
+
+    it("lists retained dead letters newest first and honors the limit", async () => {
+      const queue = makeQueue({ maxDeadLetters: 2 });
+      for (const id of ["oldest", "older", "newest"]) {
+        await queue.deadLetter({
+          message: message(id),
+          error: "task failed",
+          failures: [],
+          deadLetteredAt: Date.now(),
+        });
+      }
+
+      expect((await queue.listDeadLetters()).map((entry) => entry.message.id)).toEqual(["newest", "older"]);
+      expect((await queue.listDeadLetters(1)).map((entry) => entry.message.id)).toEqual(["newest"]);
+      expect(await queue.listDeadLetters(0)).toEqual([]);
+      expect(await queue.deadLetterSize()).toBe(2);
     });
 
     it("re-drives a single dead-lettered job with a clean retry budget", async () => {

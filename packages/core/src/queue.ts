@@ -59,7 +59,7 @@ export interface DeadLetterCapableQueue {
    * also release the in-flight entry identified by `leaseToken`.
    */
   deadLetter(entry: DeadLetterEntry, leaseToken?: string): Promise<void>;
-  /** List dead-lettered jobs, newest first. */
+  /** List dead-lettered jobs, newest first. A limit of zero returns an empty list. */
   listDeadLetters(limit?: number): Promise<DeadLetterEntry[]>;
   /** Re-queue a single dead-lettered job by message id. Returns whether it was found. */
   redriveDeadLetter(id: string): Promise<boolean>;
@@ -212,6 +212,7 @@ export class MemoryQueue implements QueueBackend, DeadLetterCapableQueue {
   }
 
   async listDeadLetters(limit = 100): Promise<DeadLetterEntry[]> {
+    if (limit <= 0) return [];
     return this.dead.slice(-limit).reverse();
   }
 

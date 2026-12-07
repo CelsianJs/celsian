@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import type { Logger } from "../src/logger.js";
 import { createLogger } from "../src/logger.js";
@@ -76,7 +76,7 @@ describe("Task System", () => {
     expect(results).toEqual([{ data: 42 }]);
   });
 
-  it("should retry failed tasks", async () => {
+  it("retries failed tasks after exactly one and two seconds", async () => {
     let attempts = 0;
     const logger = createLogger({ destination: () => {} });
     const queue = new MemoryQueue();
@@ -104,14 +104,25 @@ describe("Task System", () => {
     });
 
     const worker = new TaskWorker(registry, queue, logger, { pollInterval: 50 });
-    worker.start();
-
-    // Exponential backoff: attempt 0 → 1s delay, attempt 1 → 2s delay
-    // Need to wait long enough for all retries
-    await new Promise((r) => setTimeout(r, 4000));
-    await worker.stop();
-
-    expect(attempts).toBe(3);
+    vi.useFakeTimers();
+    try {
+      worker.start();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toBe(2);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(attempts).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toBe(3);
+      expect(await queue.size()).toBe(0);
+      expect(await queue.inFlightSize()).toBe(0);
+    } finally {
+      const stopped = worker.stop();
+      await vi.advanceTimersByTimeAsync(100);
+      await stopped;
+      vi.useRealTimers();
+    }
   });
 
   it("should respect task timeout", async () => {

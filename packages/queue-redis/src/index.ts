@@ -462,6 +462,7 @@ export class RedisQueue implements QueueBackend {
   }
 
   async listDeadLetters(limit = 100): Promise<DeadLetterEntry[]> {
+    if (limit <= 0) return [];
     await this.connect();
     const raws = await this.redis.lrange(this.deadKey, 0, limit - 1);
     const entries: DeadLetterEntry[] = [];

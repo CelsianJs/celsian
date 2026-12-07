@@ -47,6 +47,29 @@ describe("MemoryQueue", () => {
     expect(await queue.size()).toBe(0);
   });
 
+  it("keeps the newest completed IDs up to the configured retention limit", async () => {
+    const queue = new MemoryQueue({ maxCompletedJobs: 2 });
+
+    for (const id of ["first", "second", "third"]) {
+      const now = Date.now();
+      await queue.push({
+        id,
+        taskName: "test",
+        input: {},
+        attempt: 0,
+        maxRetries: 0,
+        createdAt: now,
+        availableAt: now,
+      });
+      const delivery = await queue.pop();
+      await queue.ack(id, delivery?.leaseToken);
+    }
+
+    // The retention cap bounds internal bookkeeping. There is no query for completed IDs.
+    expect(queue["completed"]).toEqual(["second", "third"]);
+    expect(await queue.inFlightSize()).toBe(0);
+  });
+
   it("should nack messages (re-queue with delay)", async () => {
     const queue = new MemoryQueue();
 

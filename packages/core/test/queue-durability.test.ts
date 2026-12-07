@@ -151,6 +151,23 @@ describe("MemoryQueue dead-letter queue", () => {
     expect(popped?.attempt).toBe(0);
   });
 
+  it("lists retained dead letters newest first and honors the limit", async () => {
+    const queue = new MemoryQueue({ maxDeadLetters: 2 });
+    for (const id of ["oldest", "older", "newest"]) {
+      await queue.deadLetter({
+        message: makeMessage(id),
+        error: "task failed",
+        failures: [],
+        deadLetteredAt: Date.now(),
+      });
+    }
+
+    expect((await queue.listDeadLetters()).map((entry) => entry.message.id)).toEqual(["newest", "older"]);
+    expect((await queue.listDeadLetters(1)).map((entry) => entry.message.id)).toEqual(["newest"]);
+    expect(await queue.listDeadLetters(0)).toEqual([]);
+    expect(await queue.deadLetterSize()).toBe(2);
+  });
+
   it("re-drives and purges in bulk", async () => {
     const queue = new MemoryQueue();
     for (const id of ["d1", "d2", "d3"]) {
