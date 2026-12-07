@@ -792,12 +792,13 @@ function warnWSUnsupported(app: CelsianApp, runtime: string): void {
 const requestSignalCleanup = new WeakMap<IncomingMessage, () => void>();
 
 /** IncomingMessage.close also fires after a normal body; watch socket closure instead. */
-function nodeRequestSignal(req: IncomingMessage): AbortSignal {
+function nodeRequestSignal(req: IncomingMessage, res?: ServerResponse): AbortSignal {
   const controller = new AbortController();
   const socket = req.socket;
   const cleanup = () => {
     req.off("aborted", abort);
     socket.off("close", abort);
+    res?.off("finish", cleanup);
     requestSignalCleanup.delete(req);
   };
   const abort = () => {
@@ -808,12 +809,19 @@ function nodeRequestSignal(req: IncomingMessage): AbortSignal {
   requestSignalCleanup.set(req, cleanup);
   req.once("aborted", abort);
   socket.once("close", abort);
+  res?.once("finish", cleanup);
   if (req.aborted || socket.destroyed) abort();
+  else if (res?.writableFinished) cleanup();
   return controller.signal;
 }
 
-/** Convert a Node.js IncomingMessage to a Web Standard Request. */
-export function nodeToWebRequest(req: IncomingMessage, url: URL): Request {
+/**
+ * Convert a Node.js IncomingMessage to a Web Standard Request.
+ * Pass its ServerResponse when the handler may write directly to Node. This
+ * releases the request's abort listeners when the response finishes. When every
+ * response uses writeWebResponse, that function also handles cleanup.
+ */
+export function nodeToWebRequest(req: IncomingMessage, url: URL, res?: ServerResponse): Request {
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
     if (typeof value === "string") {
@@ -831,7 +839,7 @@ export function nodeToWebRequest(req: IncomingMessage, url: URL): Request {
     headers,
     body: hasBody ? iterableBody(req) : undefined,
     duplex: hasBody ? "half" : undefined,
-    signal: nodeRequestSignal(req),
+    signal: nodeRequestSignal(req, res),
   });
   return setRemoteAddress(request, req.socket?.remoteAddress);
 }

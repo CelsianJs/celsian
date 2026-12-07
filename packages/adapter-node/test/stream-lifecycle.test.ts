@@ -148,14 +148,14 @@ describe.each([
     }
   });
 
-  it("aborts the request and cancels an idle upstream stream when the client disconnects", async () => {
+  it.each([false, true])("aborts an idle upstream stream on disconnect with response binding %s", async (bound) => {
     let signal: AbortSignal | undefined;
     let cancelled = 0;
     let finished = false;
     let body: ReadableStream<Uint8Array> | undefined;
     let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
     const server = createServer(async (req, res) => {
-      signal = bridge.nodeToWebRequest(req, new URL("http://localhost/")).signal;
+      signal = bridge.nodeToWebRequest(req, new URL("http://localhost/"), bound ? res : undefined).signal;
       body = new ReadableStream({
         start(value) {
           controller = value;
@@ -191,32 +191,45 @@ describe.each([
     }
   });
 
-  it("does not abort a fully received POST body or retain socket listeners after the response", async () => {
-    let signal: AbortSignal | undefined;
-    let incoming: IncomingMessage | undefined;
-    let addedListeners: ReturnType<IncomingMessage["socket"]["listeners"]> = [];
-    const server = createServer(async (req, res) => {
-      incoming = req;
-      const listenersBefore = new Set(req.socket.listeners("close"));
-      const web = bridge.nodeToWebRequest(req, new URL("http://localhost/"));
-      addedListeners = req.socket.listeners("close").filter((listener) => !listenersBefore.has(listener));
-      signal = web.signal;
-      const text = await web.text();
-      await delay(10);
-      await bridge.writeWebResponse(res, Response.json({ text, aborted: signal.aborted }));
-    });
-    try {
-      const url = await listen(server);
-      const response = await fetch(url, { method: "POST", body: "complete" });
-      expect(await response.json()).toEqual({ text: "complete", aborted: false });
-      await delay(10);
-      expect(incoming?.socket.listeners("close").filter((listener) => addedListeners.includes(listener))).toEqual([]);
+  it.each(["bridge", "native"])(
+    "keeps a complete POST live and releases listeners after a %s response",
+    async (writer) => {
+      let signal: AbortSignal | undefined;
+      let incoming: IncomingMessage | undefined;
+      let addedCloseListeners: ReturnType<IncomingMessage["socket"]["listeners"]> = [];
+      let addedAbortListeners: ReturnType<IncomingMessage["listeners"]> = [];
+      const server = createServer(async (req, res) => {
+        incoming = req;
+        const closeBefore = new Set(req.socket.listeners("close"));
+        const abortBefore = new Set(req.listeners("aborted"));
+        const web = bridge.nodeToWebRequest(req, new URL("http://localhost/"), writer === "native" ? res : undefined);
+        addedCloseListeners = req.socket.listeners("close").filter((listener) => !closeBefore.has(listener));
+        addedAbortListeners = req.listeners("aborted").filter((listener) => !abortBefore.has(listener));
+        signal = web.signal;
+        const text = await web.text();
+        await delay(10);
+        const payload = { text, aborted: signal.aborted };
+        if (writer === "native") res.end(JSON.stringify(payload));
+        else await bridge.writeWebResponse(res, Response.json(payload));
+      });
+      try {
+        const url = await listen(server);
+        const response = await fetch(url, { method: "POST", body: "complete" });
+        expect(await response.json()).toEqual({ text: "complete", aborted: false });
+        await delay(10);
+        expect(addedCloseListeners).toHaveLength(1);
+        expect(addedAbortListeners).toHaveLength(1);
+        expect(
+          incoming?.socket.listeners("close").filter((listener) => addedCloseListeners.includes(listener)),
+        ).toEqual([]);
+        expect(incoming?.listeners("aborted").filter((listener) => addedAbortListeners.includes(listener))).toEqual([]);
+        expect(signal?.aborted).toBe(false);
+      } finally {
+        await close(server);
+      }
       expect(signal?.aborted).toBe(false);
-    } finally {
-      await close(server);
-    }
-    expect(signal?.aborted).toBe(false);
-  });
+    },
+  );
 });
 
 it.each([0, 30_000])(
