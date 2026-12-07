@@ -1,7 +1,7 @@
 // @celsian/rate-limit, Fixed-window rate limiter with pluggable store
 
 import type { CelsianReply, CelsianRequest, HookHandler, PluginFunction } from "@celsian/core";
-import { CelsianError } from "@celsian/core";
+import { CelsianError, getRemoteAddress } from "@celsian/core";
 import { sha256Hex } from "./hash.js";
 import { type Cidr, canonicalizeIp, isTrustedProxy, parseCidr } from "./ip.js";
 
@@ -27,12 +27,13 @@ export interface RateLimitOptions {
   /**
    * Declare the reverse proxies in front of this app, as IPs or CIDR blocks
    * (e.g. `['10.0.0.0/8', '2001:db8::/32']`). The walk starts at the
-   * connecting peer (`req.ip`). A peer that is not one of these is the client,
-   * and its `X-Forwarded-For` is ignored. A peer that is one of these is
+   * transport peer independently of the app's `clientIp` setting. For peers
+   * outside the list, the limiter keys on the peer address. A trusted peer is
    * followed by the rightmost `X-Forwarded-For` entry that is NOT one of them,
    * the standard untrusted-hop algorithm. Every value to the left of your own
    * proxies is client-supplied and spoofable; this is the only option that
-   * verifies which entries your infrastructure appended.
+   * verifies which entries your infrastructure appended. Requests without a
+   * usable peer address share one bucket.
    */
   trustedProxies?: string[];
   /**
@@ -113,20 +114,7 @@ export interface MemoryRateLimitStoreOptions {
 
 const DEFAULT_MAX_KEYS = 100_000;
 const DEFAULT_MAX_KEY_LENGTH = 256;
-/**
- * Prefix for the digest of an over-long key. Over-long keys used to be
- * collapsed into ONE shared bucket, which bounded memory but merged unrelated
- * clients: a `keyGenerator` legitimately returning long keys (a composite
- * tenant+user key, a long token subject) made user B inherit user A's count and
- * get a 429 on their very first request.
- *
- * Hashing bounds the stored key just as hard while keeping distinct clients
- * distinct. The digest is cryptographic ({@link sha256Hex}) precisely because
- * the earlier objection to hashing was collision-onto-a-victim: with SHA-256
- * that requires a second preimage, not a birthday search. The prefix keeps the
- * digest out of the namespace a `keyGenerator` could plausibly produce
- * verbatim, so a hashed key cannot land on an unhashed one.
- */
+/** Namespace for SHA-256 digests of overlong keys. */
 const HASHED_KEY_PREFIX = "__hashed__:";
 const EVICTION_SCAN_LIMIT = 16;
 
@@ -249,22 +237,8 @@ function splitForwardedFor(value: string): string[] {
     .filter(Boolean);
 }
 
-/**
- * The client address, walking from the connecting peer towards the client.
- *
- * The peer (`req.ip`) is the first hop. If it is not one of our proxies, it is
- * the client, and nothing it wrote in a header is trusted: a client that reaches
- * the app directly could otherwise name any address it likes. Only when the
- * peer is a trusted proxy is X-Forwarded-For read, right to left, for as long
- * as each entry is a trusted proxy too; the first entry that is not is the
- * client. When the runtime reports no peer (`app.handle()` called directly, an
- * AWS ALB event), there is nothing to check and the walk starts at the header.
- */
+/** Walk the forwarded chain from a verified proxy towards the client. */
 function clientIpFromTrustedProxies(req: CelsianRequest, trusted: Cidr[]): string | null {
-  if (typeof req.ip === "string" && !isTrustedProxy(req.ip, trusted)) {
-    const peer = canonicalizeIp(req.ip);
-    if (peer) return peer;
-  }
   const xff = req.headers.get("x-forwarded-for");
   if (!xff) return null;
   const entries = splitForwardedFor(xff);
@@ -287,17 +261,14 @@ function clientIpFromHopCount(req: CelsianRequest, hops: number): string | null 
   // client IP sits `hops` entries from the right. Keying on the LEFTMOST value
   // lets an attacker rotate a fake IP per request and fully bypass the limiter.
   //
-  // FAIL CLOSED when the chain is SHORTER than the declared hop count. This
-  // used to clamp the index to 0, which is the worst possible fallback: with
-  // fewer real hops than configured, index 0 is a fully client-supplied entry,
-  // handing the attacker their own bucket key. That was both an unlimited-quota
-  // bypass (rotate the value, get a fresh bucket every request) and a targeted
-  // lockout primitive (set it to a victim's IP and burn the victim's bucket
-  // before they ever send a request). A chain this short means the request did
-  // NOT traverse the declared proxies, so there is nothing here to trust: drop
-  // to the shared unidentified bucket instead.
+  // A shorter chain provides no address at the configured hop.
   if (entries.length < hops) return null;
   return canonicalizeIp(entries[entries.length - hops]!);
+}
+
+function realIpKey(req: CelsianRequest): string | null {
+  const address = req.headers.get("x-real-ip");
+  return address === null ? null : canonicalizeIp(address);
 }
 
 function createDefaultKeyGenerator(options: {
@@ -320,35 +291,21 @@ function createDefaultKeyGenerator(options: {
   }
 
   return (req: CelsianRequest): string => {
-    const fromXff = trustedProxies
-      ? clientIpFromTrustedProxies(req, trustedProxies)
-      : clientIpFromHopCount(req, trustedProxyHops);
-    if (fromXff) return fromXff;
+    if (trustedProxies) {
+      const address = getRemoteAddress(req);
+      const peer = address === undefined ? null : canonicalizeIp(address);
+      if (peer === null) return ANONYMOUS_KEY;
+      if (!isTrustedProxy(peer, trustedProxies)) return peer;
 
-    // X-Real-IP is a single unhopped value. Consulting it silently handed the
-    // client control of its own bucket key (and of a victim's). Only when the
-    // deployment explicitly declares a proxy overwrites it.
-    if (trustXRealIp) {
-      const realIp = req.headers.get("x-real-ip");
-      // Canonicalized like the XFF path: one host is one bucket regardless of
-      // spelling, and unparseable text falls through to the shared bucket
-      // instead of becoming a rotatable key.
-      const canonical = realIp ? canonicalizeIp(realIp) : null;
-      if (canonical) return canonical;
+      return clientIpFromTrustedProxies(req, trustedProxies) ?? (trustXRealIp ? realIpKey(req) : null) ?? peer;
     }
 
-    // No forwarding header yielded a client address. `req.ip` is the address
-    // that opened the connection, which the client cannot choose, or what the
-    // app's own `clientIp` setting read. Either is a sound key, and better than
-    // putting every such request in the one shared bucket below.
-    const peer = typeof req.ip === "string" ? canonicalizeIp(req.ip) : null;
-    if (peer) return peer;
-
-    // Fail closed: when we cannot identify the client, bucket all such requests
-    // under one shared key so they share a single limit. A per-request unique
-    // value would give every unidentified request its own counter, silently
-    // disabling the limiter for anonymous traffic.
-    return ANONYMOUS_KEY;
+    return (
+      clientIpFromHopCount(req, trustedProxyHops) ??
+      (trustXRealIp ? realIpKey(req) : null) ??
+      (typeof req.ip === "string" ? canonicalizeIp(req.ip) : null) ??
+      ANONYMOUS_KEY
+    );
   };
 }
 

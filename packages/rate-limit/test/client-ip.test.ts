@@ -74,6 +74,28 @@ describe("rate limit falls back to the connection's address", () => {
     expect((await from("203.0.113.1")).status).toBe(429);
   });
 
+  it("uses the transport peer in trustedProxies mode when the app configures clientIp", async () => {
+    const app = createApp({ clientIp: { header: "x-client-ip" } });
+    await app.register(rateLimit({ max: 1, window: 60_000, trustedProxies: ["10.0.0.0/8"] }));
+    app.get("/api", (req) => ({ client: req.ip }));
+
+    const peer = "192.0.2.20";
+    const first = await app.inject({ url: "/api", remoteAddress: peer });
+    const second = await app.inject({ url: "/api", remoteAddress: peer, headers: { "x-client-ip": "203.0.113.7" } });
+    expect([first.status, second.status]).toEqual([200, 429]);
+  });
+
+  it("shares the unidentified bucket when a runtime supplies only request headers", async () => {
+    const app = await buildApp({ max: 1, window: 60_000, trustedProxies: ["10.0.0.0/8"], trustXRealIp: true });
+
+    const first = await app.inject({ url: "/api" });
+    const second = await app.inject({
+      url: "/api",
+      headers: { "x-forwarded-for": "203.0.113.7", "x-real-ip": "203.0.113.7" },
+    });
+    expect([first.status, second.status]).toEqual([200, 429]);
+  });
+
   it("still shares one bucket when no address is known at all", async () => {
     const app = await buildApp({ max: 1, window: 60_000, trustedProxies: ["10.0.0.0/8"] });
 

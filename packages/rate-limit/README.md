@@ -40,7 +40,7 @@ await app.register(rateLimit({
 }));
 ```
 
-The walk starts at the address that opened the connection, `request.ip`:
+The walk starts at the transport peer address:
 
 1. If that peer is **not** one of your proxies, it is the client. Its
    `X-Forwarded-For` is ignored, so a client that reaches the app directly cannot
@@ -52,14 +52,12 @@ The walk starts at the address that opened the connection, `request.ip`:
 
 IPv4 and IPv6 CIDR blocks are both supported, as are bare addresses.
 
-If the peer is a proxy and no untrusted entry exists (or the header is absent),
-the key is the peer address. When the runtime reports no peer at all, as with
-`app.handle()` called directly or an AWS ALB event, the walk starts at the header;
-with no header either, such requests share one bucket. An entry that is not an
-address at all is client-chosen text, so it is never used as a key.
-
-If the app sets `clientIp`, `request.ip` is already the address that header
-names, and the walk starts there.
+If the peer is a proxy and the chain provides no client address, the limiter
+keys on the peer. `trustedProxies` always uses the transport peer even when the
+app configures `clientIp`. If the runtime supplies no peer, requests share one
+bucket. In an environment such as AWS Lambda behind an ALB, use an
+application-specific `keyGenerator` or key on `request.ip` with `clientIp`
+configured for the trusted infrastructure.
 
 To key on `request.ip` directly, without declaring proxies to the limiter, pass
 it as the key. Behind a proxy, set `clientIp` on the app so it is the client's

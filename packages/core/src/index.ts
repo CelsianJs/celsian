@@ -56,7 +56,7 @@ export type {
 export { DEFAULT_VISIBILITY_TIMEOUT, generateQueueId, MemoryQueue } from "./queue.js";
 export type { ConfinedRead, SendFileOptions } from "./reply.js";
 export { createReply, readConfinedFile } from "./reply.js";
-export { buildRequest, resolveClientIp, setRemoteAddress } from "./request.js";
+export { buildRequest, getRemoteAddress, resolveClientIp, setRemoteAddress } from "./request.js";
 export { isStatusKeyedResponseMap, resolveResponseSchema } from "./response-schema.js";
 export type { RouterOptions } from "./router.js";
 export { Router } from "./router.js";

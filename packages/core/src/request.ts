@@ -293,6 +293,13 @@ export function setRemoteAddress(request: Request, address: string | null | unde
   return request;
 }
 
+/** Read the adapter's peer address independently of the app's `clientIp` setting. */
+export function getRemoteAddress(request: Request): string | undefined {
+  const wrapper: Request & WrapperSlots & { [SIGNAL_SOURCE]?: Request } = request;
+  const source: Request & TransportSlots = wrapper[SRC] ?? wrapper[SIGNAL_SOURCE] ?? request;
+  return source[REMOTE_ADDRESS];
+}
+
 /**
  * The peer address a runtime passes a fetch handler as its second argument:
  * Bun's `server.requestIP(request)` or Deno's `info.remoteAddr.hostname`.
