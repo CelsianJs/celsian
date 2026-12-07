@@ -1,7 +1,17 @@
 // @celsian/cli: celsian generate command
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, sep } from "node:path";
 import { UsageError } from "../utils/args.js";
 import { CliError } from "../utils/cli-error.js";
 import { logger } from "../utils/logger.js";
@@ -24,6 +34,92 @@ export function generatorIdentifier(name: string): string {
   return name.replace(/[-_]+([A-Za-z0-9])/g, (_m, c: string) => c.toUpperCase()).replace(/[-_]+$/, "");
 }
 
+type CorePackage = "celsian" | "@celsian/core";
+
+interface PackageManifest {
+  name?: string;
+  version?: string;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+}
+
+function readManifest(path: string): PackageManifest | undefined {
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolve without loading the dependency or falling back to the CLI's copy. */
+function resolveFrom(parent: string, specifier: string): string | undefined {
+  try {
+    const require = createRequire(parent);
+    const entry = require.resolve(specifier);
+    // Plug'n'Play resolves through its own dependency map.
+    if (process.versions.pnp) return entry;
+    // require.resolve also searches NODE_PATH and other global directories,
+    // which the generated ESM import cannot use.
+    const realEntry = realpathSync(entry);
+    for (let dir = dirname(parent); ; dir = dirname(dir)) {
+      const pkg = join(dir, "node_modules", specifier);
+      if (existsSync(pkg) && realEntry.startsWith(realpathSync(pkg) + sep)) return entry;
+      if (dirname(dir) === dir) return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+function installedCoreVersion(from: string, corePackage: CorePackage): string | undefined {
+  const entry = resolveFrom(from, corePackage);
+  if (!entry) return undefined;
+  const core = corePackage === "celsian" ? resolveFrom(entry, "@celsian/core") : entry;
+  if (!core) return undefined;
+
+  // The package exports its entry point, but not package.json.
+  for (let dir = dirname(core); ; dir = dirname(dir)) {
+    const pkg = readManifest(join(dir, "package.json"));
+    if (pkg?.name === "@celsian/core") {
+      // Only suggest registry version specs, even for linked or packed installs.
+      const version = pkg.version;
+      return typeof version === "string" && /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(version)
+        ? version
+        : undefined;
+    }
+    if (dirname(dir) === dir) return undefined;
+  }
+}
+
+function requireRpc(filePath: string, corePackage: CorePackage): void {
+  if (resolveFrom(filePath, "@celsian/rpc")) return;
+
+  const manifest = readManifest(join(process.cwd(), "package.json"));
+  const deps = {
+    ...manifest?.dependencies,
+    ...manifest?.devDependencies,
+    ...manifest?.optionalDependencies,
+    ...manifest?.peerDependencies,
+  };
+  const retry = "then rerun the generator.";
+  let setup: string;
+  if ("@celsian/rpc" in deps) {
+    setup = `It is already declared in package.json. Run your project's package manager install command, ${retry}`;
+  } else {
+    const version = installedCoreVersion(filePath, corePackage);
+    if (version) {
+      const spec =
+        corePackage === "celsian" ? `@celsian/rpc@${version} and @celsian/core@${version}` : `@celsian/rpc@${version}`;
+      setup = `Add ${spec} as runtime dependencies with your project's package manager, ${retry}`;
+    } else {
+      setup = `Install your project's Celsian dependencies, add @celsian/rpc from the same release as @celsian/core, ${retry}`;
+    }
+  }
+  throw new CliError("RPC_DEPENDENCY_MISSING", `Cannot resolve @celsian/rpc from this project. ${setup}`);
+}
+
 /**
  * The package a generated file imports Celsian's types from: `celsian` when
  * the project in the cwd depends on the umbrella package and not on
@@ -31,26 +127,39 @@ export function generatorIdentifier(name: string): string {
  * `@celsian/core`. A generated file that imported `@celsian/core` in a
  * project without it did not type-check.
  */
-export function coreImportSpecifier(cwd: string = process.cwd()): "celsian" | "@celsian/core" {
-  let manifest: { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
-  try {
-    manifest = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"));
-  } catch {
-    return "@celsian/core";
-  }
+export function coreImportSpecifier(cwd: string = process.cwd()): CorePackage {
+  const manifest = readManifest(join(cwd, "package.json"));
   const deps = { ...manifest?.devDependencies, ...manifest?.dependencies };
   return "celsian" in deps && !("@celsian/core" in deps) ? "celsian" : "@celsian/core";
 }
 
 /** Create `src/routes/<name>.ts`, refusing to overwrite. Returns the path relative to the cwd. */
-function writeGenerated(name: string, content: string): string {
+function writeGenerated(name: string, content: string, preflight?: (filePath: string) => void): string {
   const relPath = `src/routes/${name}.ts`;
   const filePath = join(process.cwd(), relPath);
-  if (existsSync(filePath)) {
-    throw new CliError("FILE_EXISTS", `File already exists: ${relPath}`, ["Pick another name or delete the file."]);
-  }
+  const fileExistsError = () =>
+    new CliError("FILE_EXISTS", `File already exists: ${relPath}`, ["Pick another name or delete the file."]);
+  if (existsSync(filePath)) throw fileExistsError();
+  preflight?.(filePath);
+
   mkdirSync(dirname(filePath), { recursive: true });
-  writeFileSync(filePath, content);
+  let fd: number;
+  try {
+    fd = openSync(filePath, "wx");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw fileExistsError();
+    throw error;
+  }
+  try {
+    try {
+      writeFileSync(fd, content);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    unlinkSync(filePath);
+    throw error;
+  }
   return relPath;
 }
 
@@ -92,9 +201,10 @@ export function generateRpc(name: string, options: { quiet?: boolean } = {}): st
   // RPC procedures live alongside routes in `src/routes/` to match the
   // convention shipped by the create-celsian scaffold (e.g. src/routes/rpc.ts).
   const id = generatorIdentifier(name);
+  const corePackage = coreImportSpecifier();
   const relPath = writeGenerated(
     name,
-    `import type { PluginFunction } from '${coreImportSpecifier()}';
+    `import type { PluginFunction } from '${corePackage}';
 import { procedure, RPCHandler, router } from '@celsian/rpc';
 
 // RPC procedures for the "${id}" namespace. Add \`.input(schema)\` (Zod,
@@ -131,6 +241,7 @@ const ${id}Rpc: PluginFunction = async (app) => {
 
 export default ${id}Rpc;
 `,
+    (filePath) => requireRpc(filePath, corePackage),
   );
 
   if (!options.quiet) {

@@ -1,6 +1,7 @@
 // @celsian/cli -- argv parsing, per-command help, exit codes and JSON output
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -216,18 +217,26 @@ describe("runCli: help and dispatch", () => {
 });
 
 describe("runCli: generate", () => {
+  let dir: string;
+
+  function linkRpc(): void {
+    const scope = join(dir, "node_modules", "@celsian");
+    mkdirSync(scope, { recursive: true });
+    symlinkSync(join(import.meta.dirname, "../../rpc"), join(scope, "rpc"), "junction");
+  }
+
   beforeEach(() => {
-    rmSync(TMP_DIR, { recursive: true, force: true });
-    mkdirSync(TMP_DIR, { recursive: true });
+    dir = mkdtempSync(join(tmpdir(), "celsian-generate-test-"));
   });
-  afterEach(() => rmSync(TMP_DIR, { recursive: true, force: true }));
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   it.each(["route", "rpc"])("turns a kebab-case %s name into a valid identifier", async (type) => {
     // Regression: `generate route user-profile` wrote `const user-profileRoutes`,
     // a file that did not parse.
-    const { code } = await cli(["generate", type, "user-profile"], TMP_DIR);
+    if (type === "rpc") linkRpc();
+    const { code } = await cli(["generate", type, "user-profile"], dir);
     expect(code).toBe(0);
-    const source = readFileSync(join(TMP_DIR, "src/routes/user-profile.ts"), "utf8");
+    const source = readFileSync(join(dir, "src/routes/user-profile.ts"), "utf8");
     expect(source).toContain("userProfile");
     expect(source).not.toMatch(/user-profile(Routes|Rpc|Router)/);
     const { diagnostics } = ts.transpileModule(source, { reportDiagnostics: true, fileName: "x.ts" });
@@ -236,23 +245,71 @@ describe("runCli: generate", () => {
 
   it("refuses a name that is not a safe file and identifier, writing nothing", async () => {
     for (const name of ["../escape", "2fa", "a b", "a.b"]) {
-      const { code, stderr } = await cli(["generate", "route", name], TMP_DIR);
+      const { code, stderr } = await cli(["generate", "route", name], dir);
       expect(code, name).toBe(1);
       expect(stderr, name).toContain("Invalid name");
     }
-    expect(existsSync(join(TMP_DIR, "src"))).toBe(false);
+    expect(existsSync(join(dir, "src"))).toBe(false);
     expect(existsSync(join(import.meta.dirname, "escape.ts"))).toBe(false);
   });
 
   it("exits 1 when the file exists (it used to report the error and exit 0)", async () => {
-    expect((await cli(["g", "route", "items"], TMP_DIR)).code).toBe(0);
-    const again = await cli(["g", "route", "items", "--json"], TMP_DIR);
+    expect((await cli(["g", "route", "items"], dir)).code).toBe(0);
+    const again = await cli(["g", "route", "items", "--json"], dir);
     expect(again.code).toBe(1);
     expect(JSON.parse(again.stdout).error.code).toBe("FILE_EXISTS");
   });
 
+  it("reports the actual installed release and its core peer for a REST project without RPC", async () => {
+    const manifest = '{"dependencies":{"celsian":"file:../celsian.tgz"}}\n';
+    const lockfile = '{"lockfileVersion":3}\n';
+    writeFileSync(join(dir, "package.json"), manifest);
+    writeFileSync(join(dir, "package-lock.json"), lockfile);
+    // Model a strict layout: core is available from celsian, not the project.
+    const core = join(dir, "node_modules/celsian/node_modules/@celsian/core");
+    mkdirSync(core, { recursive: true });
+    writeFileSync(join(core, "package.json"), '{"name":"@celsian/core","version":"0.6.7","main":"index.js"}');
+    writeFileSync(join(core, "index.js"), "");
+    writeFileSync(join(dir, "node_modules/celsian/index.js"), "");
+
+    const result = await cli(["g", "rpc", "billing", "--json"], dir);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toEqual({
+      ok: false,
+      error: {
+        code: "RPC_DEPENDENCY_MISSING",
+        message: expect.stringContaining("Add @celsian/rpc@0.6.7 and @celsian/core@0.6.7"),
+      },
+    });
+    expect(existsSync(join(dir, "src"))).toBe(false);
+    expect(readFileSync(join(dir, "package.json"), "utf8")).toBe(manifest);
+    expect(readFileSync(join(dir, "package-lock.json"), "utf8")).toBe(lockfile);
+  });
+
+  it("points declared but uninstalled RPC dependencies to the normal install step", async () => {
+    writeFileSync(join(dir, "package.json"), '{"dependencies":{"@celsian/rpc":"workspace:*"}}');
+    const result = await cli(["g", "rpc", "billing"], dir);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("already declared in package.json");
+    expect(result.stderr).toContain("package manager install");
+    expect(result.stderr).not.toContain("@celsian/rpc@");
+    expect(existsSync(join(dir, "src"))).toBe(false);
+  });
+
+  it("preserves the file-exists error even when RPC is missing", async () => {
+    expect((await cli(["g", "route", "billing"], dir)).code).toBe(0);
+    const file = join(dir, "src/routes/billing.ts");
+    const before = readFileSync(file, "utf8");
+    const result = await cli(["g", "rpc", "billing", "--json"], dir);
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.stdout).error.code).toBe("FILE_EXISTS");
+    expect(readFileSync(file, "utf8")).toBe(before);
+  });
+
   it("reports the written file under --json", async () => {
-    const { code, stdout } = await cli(["generate", "rpc", "billing", "--json"], TMP_DIR);
+    linkRpc();
+    const { code, stdout } = await cli(["generate", "rpc", "billing", "--json"], dir);
     expect(code).toBe(0);
     expect(JSON.parse(stdout)).toEqual({ ok: true, type: "rpc", file: "src/routes/billing.ts" });
   });

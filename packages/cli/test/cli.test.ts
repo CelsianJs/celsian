@@ -1,6 +1,6 @@
 // @celsian/cli -- CLI command tests
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { devCommand } from "../src/commands/dev.js";
@@ -9,6 +9,12 @@ import { getVersion } from "../src/utils/banner.js";
 import { logger } from "../src/utils/logger.js";
 
 const TMP_DIR = join(import.meta.dirname, ".tmp-cli-test");
+
+function linkRpc(): void {
+  const scope = join(TMP_DIR, "node_modules/@celsian");
+  mkdirSync(scope, { recursive: true });
+  symlinkSync(join(import.meta.dirname, "../../rpc"), join(scope, "rpc"), "junction");
+}
 
 describe("generateRoute", () => {
   beforeEach(() => {
@@ -112,6 +118,7 @@ describe("generateRoute", () => {
     ["both", { celsian: "^0.7.0", "@celsian/core": "^0.7.0" }, "@celsian/core"],
   ])("imports from the Celsian package the project depends on (%s)", (_label, dependencies, expected) => {
     writeFileSync(join(TMP_DIR, "package.json"), JSON.stringify({ dependencies }));
+    linkRpc();
     const originalCwd = process.cwd();
     process.chdir(TMP_DIR);
     try {
@@ -146,6 +153,7 @@ describe("generateRpc", () => {
   beforeEach(() => {
     rmSync(TMP_DIR, { recursive: true, force: true });
     mkdirSync(TMP_DIR, { recursive: true });
+    linkRpc();
   });
 
   afterEach(() => {

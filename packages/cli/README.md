@@ -33,7 +33,7 @@ Global flags: `--version` / `-v`, `--help`. Every command also takes `--help` (`
 
 - Exit code `0` on success and `1` on any failure: an unknown command or flag, a missing entry file, an app that fails to load, an existing file `generate` will not overwrite, or a request `validate` rejects.
 - Unknown flags are errors, so a typo such as `--minfy` fails instead of being ignored.
-- `routes`, `openapi`, `validate`, `build`, `generate`, `create` and `deploy` take `--json`. stdout then carries exactly one JSON document. Command failures print `{ "ok": false, "error": { "code": "ENTRY_NOT_FOUND", "message": "..." } }` there too. A matched request that fails a `validate` schema check instead returns the validation result described below. Error codes include `USAGE`, `ENTRY_NOT_FOUND`, `NO_APP_EXPORT`, `LOAD_FAILED`, `BAD_OUTPUT`, `NO_ROUTE`, `FILE_EXISTS`, `INVALID_NAME`, `UNKNOWN_TEMPLATE`, `DIRECTORY_NOT_EMPTY`, `NO_PLATFORM`, `UNKNOWN_TARGET`, `PLATFORM_CLI_NOT_FOUND`, `DEPLOY_FAILED`, `ENV_FILE_NOT_FOUND`, `WRITE_FAILED`, `ESBUILD_NOT_INSTALLED`, `BUILD_FAILED`.
+- `routes`, `openapi`, `validate`, `build`, `generate`, `create` and `deploy` take `--json`. stdout then carries exactly one JSON document. Command failures print `{ "ok": false, "error": { "code": "ENTRY_NOT_FOUND", "message": "..." } }` there too. A matched request that fails a `validate` schema check instead returns the validation result described below. Error codes include `USAGE`, `ENTRY_NOT_FOUND`, `NO_APP_EXPORT`, `LOAD_FAILED`, `BAD_OUTPUT`, `NO_ROUTE`, `FILE_EXISTS`, `RPC_DEPENDENCY_MISSING`, `INVALID_NAME`, `UNKNOWN_TEMPLATE`, `DIRECTORY_NOT_EMPTY`, `NO_PLATFORM`, `UNKNOWN_TARGET`, `PLATFORM_CLI_NOT_FOUND`, `DEPLOY_FAILED`, `ENV_FILE_NOT_FOUND`, `WRITE_FAILED`, `ESBUILD_NOT_INSTALLED`, `BUILD_FAILED`.
 - Colors are used only when the output is a terminal. `NO_COLOR=1` turns them off and `FORCE_COLOR=1` turns them on.
 
 ---
@@ -174,8 +174,48 @@ Aliased as `celsian g`. Writes a starter file into `src/routes/` (RPC procedure 
 
 ```bash
 npx celsian generate route products   # -> src/routes/products.ts
+```
+
+RPC generation requires an installed `@celsian/rpc` in the app. Starters such as
+`rest-api` omit it until you need RPC. If the package is missing, the generator
+exits with code 1 (`RPC_DEPENDENCY_MISSING` under `--json`) before creating the
+route. Generation leaves dependencies and lockfiles untouched.
+
+For a fresh REST starter, install the starter dependencies first:
+
+```bash
+npx create-celsian billing-api --template rest-api
+cd billing-api
+npm install
+npx celsian g rpc billing
+```
+
+Use the version shown by the generator in place of `X.Y.Z` below. An app that
+depends on the `celsian` umbrella package should add `@celsian/core` explicitly
+to satisfy RPC's runtime peer dependency across package managers. If your app
+already declares and installs `@celsian/core`, add only the matching RPC
+package. With pnpm, Bun or Yarn, use `pnpm add`, `bun add` or `yarn add` in
+the app. If RPC is already declared, run your package manager's install
+command. If it is already installed, go straight to generation.
+
+```bash
+npm install @celsian/rpc@X.Y.Z @celsian/core@X.Y.Z
 npx celsian g rpc billing             # -> src/routes/billing.ts
 ```
+
+Add the generated plugin to `src/index.ts` before the server starts:
+
+```ts
+import billingRpc from './routes/billing.js';
+await app.register(billingRpc);
+```
+
+Run `npm run lint` to type-check the REST starter, then `npm run dev`. The
+generated list procedure responds to `GET /_rpc/billing.list`.
+
+If the app already has an RPC handler at `/_rpc`, choose a separate base path
+in the generated file, for example `new RPCHandler(billingRouter).mount(app, '/_billing')`.
+The generated list procedure is then at `/_billing/billing.list`.
 
 ### `celsian deploy`
 

@@ -128,7 +128,10 @@ export const COMMANDS: Command[] = [
         { name: "name", required: true, description: "Letters, digits, - and _ (e.g. products, user-profile)" },
       ],
       flags: [JSON_FLAG],
-      notes: ["Existing files are never overwritten."],
+      notes: [
+        "Existing files are never overwritten.",
+        "RPC generation requires @celsian/rpc installed in the project.",
+      ],
     },
     async run(args) {
       const [type, name] = args.positionals as [string, string];
