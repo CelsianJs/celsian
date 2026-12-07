@@ -10,7 +10,7 @@ import { defersResponseBody, fastResponse, getFastPayload, peekHeaders } from ".
 import { isThenable, runHooks, runHooksFireAndForget, runHooksSyncFirst, runOnSendHooksSyncFirst } from "./hooks.js";
 import { createInject, type InjectOptions } from "./inject.js";
 import { createLogger, generateRequestId, type Logger } from "./logger.js";
-import { isJsonMediaType, mediaTypeEssence } from "./media-type.js";
+import { contentTypeParserKey, isJsonMediaType, mediaTypeEssence } from "./media-type.js";
 import { MemoryQueue, type QueueBackend } from "./queue.js";
 import { createReply, replyCookies, replyDefersBody, replySentResponse } from "./reply.js";
 import {
@@ -588,11 +588,11 @@ export class CelsianApp {
   // ─── Content-Type Parsers ───
 
   /**
-   * Register a custom body parser for a media type. It runs for requests whose
-   * media-type essence (`type/subtype`, lowercased, parameters dropped) equals
-   * or starts with `contentType`'s, so `"application/xml"` also takes
-   * `Application/XML; charset=utf-8`, and `"application/vnd.acme"` takes
-   * `application/vnd.acme.v2+json`.
+   * Register a custom body parser for a media type. Matching ignores case in
+   * the type/subtype and preserves the spelling and case of parameter text.
+   * Qualified registrations win over unqualified ones. An exact qualified
+   * match wins first, then a qualified prefix ending at a parameter boundary.
+   * Unqualified registrations match by type/subtype prefix in registration order.
    *
    * The app's `bodyLimit` is enforced for custom parsers: the body is pre-read
    * through a capped reader (the request is rejected with a 413 HttpError when
@@ -601,7 +601,7 @@ export class CelsianApp {
    * bytes. Set `bodyLimit: 0` on the app to disable the cap.
    */
   addContentTypeParser(contentType: string, parser: (request: Request) => Promise<unknown>): void {
-    this.contentTypeParsers.set(mediaTypeEssence(contentType), parser);
+    this.contentTypeParsers.set(contentTypeParserKey(contentType), parser);
   }
 
   // ─── Task System ───

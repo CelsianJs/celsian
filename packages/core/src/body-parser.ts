@@ -1,7 +1,7 @@
 // @celsian/core -- Body parsing with content-type detection and streaming size limits
 
 import { HttpError } from "./errors.js";
-import { isFormMediaType, isJsonMediaType, mediaTypeEssence } from "./media-type.js";
+import { contentTypeParserKey, isFormMediaType, isJsonMediaType, mediaTypeEssence } from "./media-type.js";
 import { keepBody, takeBodyChunks } from "./request.js";
 import type { CelsianRequest } from "./types.js";
 
@@ -121,7 +121,7 @@ export async function parseBody(
     return;
   }
 
-  // Check custom content-type parsers (exact match then prefix match).
+  // Check custom content-type parsers before the built-in parsers.
   // bodyLimit is enforced for custom parsers too: the body is pre-read through
   // the capped reader (413 on overflow) and the parser receives a Request
   // carrying the already-bounded bytes, so its body methods are all capped.
@@ -129,13 +129,27 @@ export async function parseBody(
   // the body; the framework then keeps nothing.
   const essence = mediaTypeEssence(contentType);
   if (contentTypeParsers.size > 0) {
-    for (const [registeredType, parser] of contentTypeParsers) {
-      if (essence.startsWith(registeredType)) {
-        const source =
-          bodyLimit <= 0 ? request : requestOver(request, request.headers, await readAndKeepBody(request, bodyLimit));
-        request.parsedBody = await parser(source);
-        return;
+    const key = contentTypeParserKey(contentType, essence);
+    let parser = key === essence ? undefined : contentTypeParsers.get(key);
+    let fallback: typeof parser;
+    if (!parser) {
+      for (const [registeredType, registeredParser] of contentTypeParsers) {
+        if (registeredType.includes(";")) {
+          if (key.startsWith(`${registeredType};`)) {
+            parser = registeredParser;
+            break;
+          }
+        } else if (!fallback && essence.startsWith(registeredType)) {
+          fallback = registeredParser;
+        }
       }
+      parser ??= fallback;
+    }
+    if (parser) {
+      const source =
+        bodyLimit <= 0 ? request : requestOver(request, request.headers, await readAndKeepBody(request, bodyLimit));
+      request.parsedBody = await parser(source);
+      return;
     }
   }
 

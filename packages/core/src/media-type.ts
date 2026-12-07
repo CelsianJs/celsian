@@ -1,4 +1,4 @@
-// @celsian/core -- media-type essence parsing shared by every Content-Type check
+// @celsian/core -- Content-Type classification and custom parser keys
 
 /** `type/subtype` already in canonical form: lowercase, no parameters, no whitespace. */
 const CANONICAL_ESSENCE = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/;
@@ -18,6 +18,12 @@ export function mediaTypeEssence(contentType: string | null | undefined): string
   if (CANONICAL_ESSENCE.test(contentType)) return contentType;
   const semicolon = contentType.indexOf(";");
   return (semicolon === -1 ? contentType : contentType.slice(0, semicolon)).trim().toLowerCase();
+}
+
+/** Normalize the type/subtype for custom parser matching and retain parameter text. */
+export function contentTypeParserKey(contentType: string, essence = mediaTypeEssence(contentType)): string {
+  const separator = contentType.indexOf(";");
+  return separator === -1 ? essence : `${essence};${contentType.slice(separator + 1).trim()}`;
 }
 
 /** True for `application/json` and every structured-syntax `+json` type, such as `application/merge-patch+json`. */

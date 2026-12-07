@@ -3,6 +3,41 @@ import { createApp } from "../src/app.js";
 import { json } from "./helpers/json.js";
 
 describe("addContentTypeParser", () => {
+  it.each([
+    ["application/example; profile=v1", "v1"],
+    ["application/example; profile=V2", "V2"],
+    ["Application/Example; profile=v1", "v1"],
+    ["application/example; profile=v1; charset=utf-8", "v1"],
+    ["application/example; profile=v10", "default"],
+    ["application/example; profile=v2", "default"],
+    ["application/example", "default"],
+  ])("selects the custom parser for %s", async (contentType, selected) => {
+    const app = createApp();
+    app.addContentTypeParser("application/example", async (request) => ({
+      profile: "default",
+      text: await request.text(),
+    }));
+    app.addContentTypeParser("application/example; profile=v1", async (request) => ({
+      profile: "v1",
+      text: await request.text(),
+    }));
+    app.addContentTypeParser("Application/Example; profile=V2", async (request) => ({
+      profile: "V2",
+      text: await request.text(),
+    }));
+    app.post("/data", (req, reply) => reply.json(req.parsedBody));
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/data",
+      headers: { "content-type": contentType },
+      payload: "sample",
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ profile: selected, text: "sample" });
+  });
+
   it("should use custom parser for exact content-type match", async () => {
     const app = createApp();
 
