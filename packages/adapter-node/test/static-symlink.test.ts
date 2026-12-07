@@ -127,7 +127,7 @@ describe("adapter-node serve({ staticDir }) symlink confinement", () => {
 
     const nested = await fetch(`${base}/assets/app.js`);
     expect(nested.status).toBe(200);
-    expect(nested.headers.get("content-type")).toBe("application/javascript");
+    expect(nested.headers.get("content-type")).toBe("application/javascript; charset=utf-8");
     expect(await nested.text()).toBe("console.log('app');");
 
     const alias = await fetch(`${base}/alias.txt`);
