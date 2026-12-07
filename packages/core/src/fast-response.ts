@@ -55,28 +55,97 @@ const NULL_BODY_STATUS = new Set([101, 103, 204, 205, 304]);
 /** Symbol key for the fast payload. `Symbol.for` so it survives multiple module copies. */
 const FAST = Symbol.for("celsian.fastResponse");
 
-/** The platform's own `Response.prototype.headers` getter. */
-const readHeaders = Object.getOwnPropertyDescriptor(Response.prototype, "headers")?.get as
-  | ((this: Response) => Headers)
-  | undefined;
+/** Where a fast response keeps its payload (see {@link getFastPayload}). */
+interface FastSlot {
+  [FAST]?: FastPayload;
+}
 
 /**
- * A `Response` that knows when its headers have been handed out.
+ * undici behaviour relied on: `headers`, `body` and `bodyUsed` are accessors
+ * on `Response.prototype`, so a subclass can define its own and still reach the
+ * platform's with `.call(this)`. Pinned by test/undici-contract.test.ts. On a
+ * runtime where one is missing, FastResponse keeps the platform member.
+ */
+function nativeGetter<T>(name: "headers" | "body" | "bodyUsed"): ((this: Response) => T) | undefined {
+  return Object.getOwnPropertyDescriptor(Response.prototype, name)?.get;
+}
+const readHeaders = nativeGetter<Headers>("headers");
+const readBody = nativeGetter<ReadableStream<Uint8Array> | null>("body");
+const readBodyUsed = nativeGetter<boolean>("bodyUsed");
+
+/**
+ * The `Response` methods that read or copy the body. FastResponse answers each
+ * from the materialized Response when the body was deferred. `textStream`
+ * exists from Node 26; a member the platform lacks is not defined.
+ * test/undici-contract.test.ts fails when `Response.prototype` gains a body
+ * member missing here.
+ */
+export const FAST_BODY_READERS = ["arrayBuffer", "blob", "bytes", "formData", "json", "text", "textStream"] as const;
+
+/**
+ * A `Response` that knows when its headers have been handed out, and that
+ * builds a deferred body on first use.
  *
- * A subclass rather than a per-instance property: the getter lives on the
+ * A subclass rather than a per-instance property: the members live on the
  * prototype, so building a fast response costs nothing extra.
  */
 class FastResponse extends Response {}
 
+function defineGetter(name: string, get: (this: Response) => unknown): void {
+  Object.defineProperty(FastResponse.prototype, name, { configurable: true, enumerable: true, get });
+}
+
+function defineMethod(name: string, value: (this: Response, ...args: unknown[]) => unknown): void {
+  Object.defineProperty(FastResponse.prototype, name, { configurable: true, enumerable: true, writable: true, value });
+}
+
+// Headers: record that code outside core has seen them (see headersExposed).
 if (readHeaders) {
-  Object.defineProperty(FastResponse.prototype, "headers", {
-    configurable: true,
-    enumerable: true,
-    get(this: Response): Headers {
-      const payload = (this as unknown as Record<symbol, FastPayload | undefined>)[FAST];
-      if (payload !== undefined) payload.headersExposed = true;
-      return readHeaders.call(this);
-    },
+  defineGetter("headers", function (this: Response): Headers {
+    const payload = getFastPayload(this);
+    if (payload !== undefined) payload.headersExposed = true;
+    return readHeaders.call(this);
+  });
+}
+
+// A deferred body is invisible to code that reads it through the Response's
+// own members: each body member builds the real body on first use. A
+// Response whose body was built eagerly uses the platform's members.
+if (readBody && readBodyUsed) {
+  defineGetter("body", function (this: Response) {
+    const real = materialized(this);
+    return real === undefined ? readBody.call(this) : real.body;
+  });
+  defineGetter("bodyUsed", function (this: Response) {
+    const payload = getFastPayload(this);
+    if (payload === undefined || !payload.deferred) return readBodyUsed.call(this);
+    return payload.materialized === undefined ? false : payload.materialized.bodyUsed;
+  });
+}
+
+for (const name of FAST_BODY_READERS) {
+  const native: unknown = Reflect.get(Response.prototype, name);
+  if (typeof native !== "function") continue;
+  // formData() and blob() parse by the Response's own content-type, which
+  // must follow a change made through `response.headers`.
+  const parsesByType = name === "blob" || name === "formData";
+  defineMethod(name, function (this: Response, ...args: unknown[]) {
+    const real = materialized(this);
+    if (real === undefined) return Reflect.apply(native, this, args);
+    if (parsesByType) syncContentType(peekHeaders(this), real.headers);
+    return Reflect.apply(Reflect.get(real, name), real, args);
+  });
+}
+
+// A clone carries the headers as they are now.
+{
+  const nativeClone = Response.prototype.clone;
+  defineMethod("clone", function (this: Response) {
+    const real = materialized(this);
+    if (real === undefined) return nativeClone.call(this);
+    const copy = real.clone();
+    replaceHeaders(peekHeaders(this), copy.headers);
+    return copy;
   });
 }
 
@@ -85,7 +154,7 @@ if (readHeaders) {
  * undefined when `response` built its body eagerly.
  */
 function materialized(response: Response): Response | undefined {
-  const payload = (response as unknown as Record<symbol, FastPayload | undefined>)[FAST];
+  const payload = getFastPayload(response);
   if (payload === undefined || !payload.deferred) return undefined;
   let real = payload.materialized;
   if (real === undefined) {
@@ -111,56 +180,6 @@ export function syncContentType(from: Headers, to: Headers): void {
   if (to.get("content-type") !== wanted) {
     if (wanted === null) to.delete("content-type");
     else to.set("content-type", wanted);
-  }
-}
-
-// A deferred body is invisible to code that reads it through the Response's
-// own members: each body member builds the real body on first use. A
-// Response whose body was built eagerly uses the platform's members.
-{
-  const proto = Response.prototype as unknown as Record<string, unknown>;
-  const nativeBody = Object.getOwnPropertyDescriptor(Response.prototype, "body")?.get;
-  const nativeBodyUsed = Object.getOwnPropertyDescriptor(Response.prototype, "bodyUsed")?.get;
-  if (nativeBody && nativeBodyUsed) {
-    Object.defineProperty(FastResponse.prototype, "body", {
-      configurable: true,
-      enumerable: true,
-      get(this: Response) {
-        const real = materialized(this);
-        return real === undefined ? nativeBody.call(this) : real.body;
-      },
-    });
-    Object.defineProperty(FastResponse.prototype, "bodyUsed", {
-      configurable: true,
-      enumerable: true,
-      get(this: Response) {
-        const payload = (this as unknown as Record<symbol, FastPayload | undefined>)[FAST];
-        if (payload === undefined || !payload.deferred) return nativeBodyUsed.call(this);
-        return payload.materialized === undefined ? false : payload.materialized.bodyUsed;
-      },
-    });
-  }
-  for (const name of ["text", "json", "arrayBuffer", "bytes", "blob", "formData", "clone"]) {
-    const native = proto[name];
-    if (typeof native !== "function") continue;
-    const parsesByType = name === "blob" || name === "formData";
-    Object.defineProperty(FastResponse.prototype, name, {
-      configurable: true,
-      enumerable: true,
-      writable: true,
-      value(this: Response, ...args: unknown[]) {
-        const real = materialized(this);
-        if (real === undefined) return (native as (...a: unknown[]) => unknown).apply(this, args);
-        if (name === "clone") {
-          // A clone carries the headers as they are now.
-          const copy = real.clone();
-          replaceHeaders(peekHeaders(this), copy.headers);
-          return copy;
-        }
-        if (parsesByType) syncContentType(peekHeaders(this), real.headers);
-        return (real as unknown as Record<string, (...a: unknown[]) => unknown>)[name](...args);
-      },
-    });
   }
 }
 
@@ -245,5 +264,5 @@ export function withFastHeaders(response: Response, headers: Headers): Response 
 
 /** Retrieve the fast-write payload from a Response, or undefined if it has none. */
 export function getFastPayload(res: Response): FastPayload | undefined {
-  return (res as unknown as Record<symbol, FastPayload | undefined>)[FAST];
+  return (res as Response & FastSlot)[FAST];
 }

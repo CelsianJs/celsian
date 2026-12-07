@@ -35,9 +35,12 @@ const FORBIDDEN_METHODS = new Set(["CONNECT", "TRACE", "TRACK"]);
  * `new Request()` registers the request in a FinalizationRegistry, which
  * promotes per-request objects to the old generation.
  *
- * The prototype chains to `Request.prototype`, so `instanceof Request` holds,
- * and every `Request` member that is not defined here delegates to the real
- * `Request`.
+ * The prototype chains to `Request.prototype`, so `instanceof Request` holds.
+ * Each `Request` member is either defined here or named in
+ * {@link DELEGATED_GETTERS} / {@link DELEGATED_METHODS}, which forward to the
+ * real `Request`. test/undici-contract.test.ts fails when undici's
+ * `Request.prototype` gains a member that is in neither place, so a Node
+ * upgrade breaks a test instead of leaving the member reading `undefined`.
  */
 export class NodeRequest {
   declare [INCOMING]: IncomingMessage;
@@ -196,11 +199,7 @@ function materialize(request: NodeRequest): Request {
     real = new Request(request[URL_STRING], {
       method,
       headers: request[HEADERS],
-      body: !withBody
-        ? undefined
-        : taken === undefined
-          ? (request[INCOMING] as unknown as ReadableStream)
-          : continuedBody(taken),
+      body: !withBody ? undefined : taken === undefined ? iterableBody(request[INCOMING]) : continuedBody(taken),
       duplex: withBody ? "half" : undefined,
     } as RequestInit);
     if (taken !== undefined) {
@@ -235,32 +234,60 @@ function continuedBody(chunks: AsyncIterator<Uint8Array>): ReadableStream<Uint8A
   );
 }
 
-// Every other Request member (cache, credentials, mode, text(), json(),
-// arrayBuffer(), bytes(), ...) delegates to the real Request.
-const OWN = new Set<PropertyKey>(Object.getOwnPropertyNames(NodeRequest.prototype));
-for (const key of Reflect.ownKeys(Request.prototype)) {
-  if (OWN.has(key) || key === Symbol.toStringTag) continue;
-  const descriptor = Object.getOwnPropertyDescriptor(Request.prototype, key);
-  if (descriptor === undefined) continue;
-  if (typeof descriptor.get === "function") {
-    Object.defineProperty(NodeRequest.prototype, key, {
-      get(this: NodeRequest) {
-        return (materialize(this) as unknown as Record<PropertyKey, unknown>)[key];
-      },
-      configurable: true,
-      enumerable: descriptor.enumerable,
-    });
-  } else if (typeof descriptor.value === "function") {
-    Object.defineProperty(NodeRequest.prototype, key, {
-      value(this: NodeRequest, ...args: unknown[]) {
-        const real = materialize(this) as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>;
-        return real[key as string](...args);
-      },
-      configurable: true,
-      writable: true,
-      enumerable: descriptor.enumerable,
-    });
-  }
+/**
+ * undici behaviour relied on: `new Request(url, { body, duplex: "half" })`
+ * accepts any async iterable of byte chunks as the body (an IncomingMessage is
+ * one) and pulls from it only when the body is read. The `RequestInit` body type
+ * does not list async iterables, so this is the one place that says so.
+ * Pinned by test/undici-contract.test.ts.
+ */
+export function iterableBody(source: AsyncIterable<Uint8Array>): NonNullable<RequestInit["body"]> {
+  return source as unknown as NonNullable<RequestInit["body"]>;
+}
+
+/** `Request` getters that NodeRequest answers from the real Request. */
+export const DELEGATED_GETTERS = [
+  "cache",
+  "credentials",
+  "destination",
+  "duplex",
+  "integrity",
+  "isHistoryNavigation",
+  "isReloadNavigation",
+  "keepalive",
+  "mode",
+  "redirect",
+  "referrer",
+  "referrerPolicy",
+] as const;
+
+/**
+ * `Request` methods that NodeRequest answers from the real Request.
+ * `textStream` exists from Node 26; a member the platform lacks is not defined.
+ */
+export const DELEGATED_METHODS = ["arrayBuffer", "bytes", "json", "text", "textStream"] as const;
+
+for (const name of DELEGATED_GETTERS) {
+  if (!(name in Request.prototype)) continue;
+  Object.defineProperty(NodeRequest.prototype, name, {
+    get(this: NodeRequest): unknown {
+      return Reflect.get(materialize(this), name);
+    },
+    configurable: true,
+    enumerable: true,
+  });
+}
+for (const name of DELEGATED_METHODS) {
+  if (!(name in Request.prototype)) continue;
+  Object.defineProperty(NodeRequest.prototype, name, {
+    value(this: NodeRequest, ...args: unknown[]): unknown {
+      const real = materialize(this);
+      return Reflect.apply(Reflect.get(real, name), real, args);
+    },
+    configurable: true,
+    writable: true,
+    enumerable: true,
+  });
 }
 Object.setPrototypeOf(NodeRequest.prototype, Request.prototype);
 // serve() writes fast responses from their payload, so replies to these
@@ -337,7 +364,7 @@ export function nodeTargetUrl(url: string, pathStart: number): string {
  * Throws where `new Request()` would: a method undici refuses, or a header
  * value it rejects.
  */
-export function createNodeRequest(req: IncomingMessage, url: string | URL): NodeRequest {
+export function createNodeRequest(req: IncomingMessage, url: string | URL): NodeRequest & Request {
   const method = req.method ?? "GET";
   if (FORBIDDEN_METHODS.has(method)) throw new HttpError(400, "Bad Request");
   const raw = req.headers;
@@ -353,7 +380,9 @@ export function createNodeRequest(req: IncomingMessage, url: string | URL): Node
     headers.set("host", url.host);
     href = url.href;
   }
-  const request = new NodeRequest(req, href, method, headers);
-  setRemoteAddress(request as unknown as Request, req.socket?.remoteAddress);
+  // A NodeRequest is a Request: its prototype chains to Request.prototype and
+  // it answers every member (see the delegated lists above).
+  const request = new NodeRequest(req, href, method, headers) as NodeRequest & Request;
+  setRemoteAddress(request, req.socket?.remoteAddress);
   return request;
 }

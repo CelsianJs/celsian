@@ -8,8 +8,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
-import { DeferredSignal, TimeoutQueue } from "../src/request.js";
+import { DeferredSignal } from "../src/request.js";
 import { type ServeResult, serve } from "../src/serve.js";
+import { TimeoutQueue } from "../src/timeout-queue.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -26,13 +27,13 @@ function settle(promise: Promise<Response>): Promise<string> {
   );
 }
 
-function pendingTimer(queue: TimeoutQueue): unknown {
+function pendingTimer(queue: TimeoutQueue<DeferredSignal>): unknown {
   return (queue as unknown as { timer: unknown }).timer;
 }
 
 describe("TimeoutQueue", () => {
   it("settles with the work when it finishes first, and releases its timer", async () => {
-    const queue = new TimeoutQueue();
+    const queue = new TimeoutQueue<DeferredSignal>();
     const result = settle(
       queue.run(
         entry(200),
@@ -45,7 +46,7 @@ describe("TimeoutQueue", () => {
   });
 
   it("rejects with a 504 and aborts the signal at the deadline, then ignores the work", async () => {
-    const queue = new TimeoutQueue();
+    const queue = new TimeoutQueue<DeferredSignal>();
     const timed = entry(20);
     let finish: (response: Response) => void = () => {};
     const work = new Promise<Response>((resolve) => {
@@ -62,7 +63,7 @@ describe("TimeoutQueue", () => {
   });
 
   it("fires each request on its own deadline, also when a shorter one arrives later", async () => {
-    const queue = new TimeoutQueue();
+    const queue = new TimeoutQueue<DeferredSignal>();
     const never = new Promise<Response>(() => {});
     const started = performance.now();
     const at: Record<string, number> = {};
@@ -97,7 +98,7 @@ describe("TimeoutQueue with a timeout longer than setTimeout allows", () => {
 
   it("neither fires early nor spins its timer", async () => {
     const timers = vi.spyOn(globalThis, "setTimeout");
-    const queue = new TimeoutQueue();
+    const queue = new TimeoutQueue<DeferredSignal>();
     const result = settle(
       queue.run(
         entry(Number.POSITIVE_INFINITY),

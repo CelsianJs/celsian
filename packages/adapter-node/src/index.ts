@@ -86,7 +86,7 @@ export function serve(app: CelsianApp, options: NodeAdapterOptions = {}): void {
   };
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
-    let webRequest: NodeRequest | undefined;
+    let webRequest: (NodeRequest & Request) | undefined;
     try {
       const target = req.url ?? "/";
       let requestTarget: string | URL;
@@ -141,7 +141,7 @@ export function serve(app: CelsianApp, options: NodeAdapterOptions = {}): void {
       } catch {
         throw new HttpError(400, "Bad Request");
       }
-      const response = await app.handle(webRequest as unknown as Request);
+      const response = await app.handle(webRequest);
       await writeWebResponse(res, response);
     } catch (error) {
       if (!res.destroyed) {

@@ -9,6 +9,7 @@ import { decodedRangeError, hasDecodedFetchBody, removeEncodedMetadata } from ".
 import {
   createNodeRequest,
   finishNodeRequest,
+  iterableBody,
   type NodeRequest,
   nodeTargetUrl,
   normalizedOrigin,
@@ -330,7 +331,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
     }
 
     inFlight++;
-    let webRequest: NodeRequest | undefined;
+    let webRequest: (NodeRequest & Request) | undefined;
 
     try {
       const requestUrl = nodeRequestUrl(req.url ?? "/", baseUrl);
@@ -385,7 +386,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
         throw new HttpError(400, "Bad Request");
       }
 
-      const response = await app.handle(webRequest as unknown as Request);
+      const response = await app.handle(webRequest);
       await writeWebResponse(res, response);
     } catch (error) {
       if (!res.destroyed) {
@@ -859,7 +860,7 @@ export function nodeToWebRequest(req: IncomingMessage, url: URL): Request {
   const request = new Request(url.toString(), {
     method,
     headers,
-    body: hasBody ? (req as unknown as ReadableStream) : undefined,
+    body: hasBody ? iterableBody(req) : undefined,
     duplex: hasBody ? "half" : undefined,
     signal: nodeRequestSignal(req),
   });

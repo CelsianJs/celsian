@@ -16,18 +16,19 @@ import {
   applyForwardedAuthority,
   buildRequest,
   buildRequestFast,
+  type DeferredSignal,
   deferTimeoutSignal,
   type ForwardedTrustOptions,
   LAZY_COOKIES,
   remoteAddressFromServeContext,
   resolveClientIp,
   setRemoteAddress,
-  TimeoutQueue,
 } from "./request.js";
 import { mergeReplyIntoResponse } from "./response-merge.js";
 import { resolveResponseSchema } from "./response-schema.js";
 import { Router } from "./router.js";
 import { createEnqueue, type TaskDefinition, TaskRegistry, TaskWorker, type TaskWorkerOptions } from "./task.js";
+import { TimeoutQueue } from "./timeout-queue.js";
 import {
   type CelsianAppOptions,
   type CelsianReply,
@@ -151,7 +152,7 @@ export class CelsianApp {
   private readonly hasLogger: boolean;
   private readonly cachedBodyLimit: number;
   private readonly cachedRequestTimeout: number;
-  private readonly timeouts = new TimeoutQueue();
+  private readonly timeouts = new TimeoutQueue<DeferredSignal>();
   private readonly responseValidationEnabled: boolean;
 
   // True when the user supplied no logger and we fell back to the silent no-op.
