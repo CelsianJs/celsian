@@ -3,6 +3,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CelsianApp } from "@celsian/core";
 import { nodeToWebRequest, writeWebResponse } from "@celsian/core";
+import { runCronJobs, selectCronJobs, timingSafeEqualDigest } from "@celsian/core/internal/platform";
 
 /**
  * Create a Vercel Serverless Function handler (Node.js runtime).
@@ -49,31 +50,6 @@ export function createVercelEdgeHandler(app: CelsianApp) {
       );
     }
   };
-}
-
-/**
- * Timing-safe string comparison using Web Crypto (works on Node, Edge, Workers).
- * Hashes both inputs to fixed-length digests, then compares in constant time.
- * No `node:crypto` import -- keeps the module bundleable for edge runtimes.
- */
-async function timingSafeEqualWeb(a: string, b: string): Promise<boolean> {
-  const encoder = new TextEncoder();
-  const [digestA, digestB] = await Promise.all([
-    globalThis.crypto.subtle.digest("SHA-256", encoder.encode(a)),
-    globalThis.crypto.subtle.digest("SHA-256", encoder.encode(b)),
-  ]);
-  const bytesA = new Uint8Array(digestA);
-  const bytesB = new Uint8Array(digestB);
-  let diff = 0;
-  for (let i = 0; i < bytesA.length; i++) {
-    diff |= (bytesA[i] as number) ^ (bytesB[i] as number);
-  }
-  return diff === 0;
-}
-
-/** Normalize a cron expression for comparison (collapse whitespace). */
-function normalizeCron(expr: string): string {
-  return expr.trim().replace(/\s+/g, " ");
 }
 
 /** Options for {@link createVercelCronHandler}. */
@@ -138,7 +114,7 @@ export function createVercelCronHandler(app: CelsianApp, cronSecret?: string, op
     const authHeader = request.headers.get("authorization") ?? "";
     const expected = `Bearer ${secret}`;
     // Timing-safe comparison: hash both to normalize length, then compare digests
-    if (!(await timingSafeEqualWeb(authHeader, expected))) {
+    if (!(await timingSafeEqualDigest(authHeader, expected))) {
       return new Response(JSON.stringify({ error: "Unauthorized", statusCode: 401, code: "UNAUTHORIZED" }), {
         status: 401,
         headers: { "content-type": "application/json; charset=utf-8" },
@@ -173,25 +149,9 @@ export function createVercelCronHandler(app: CelsianApp, cronSecret?: string, op
       // Unparseable URL, fall back to the configured schedule (or all jobs).
     }
 
-    const trigger = schedule ? normalizeCron(schedule) : "";
-    const matching = trigger ? jobs.filter((job) => normalizeCron(job.schedule) === trigger) : [];
-    // No exact match (or no schedule given): run every registered job.
-    const toRun = matching.length > 0 ? matching : jobs;
+    const toRun = selectCronJobs(jobs, schedule, true);
 
-    // async wrapper so synchronously-throwing handlers are captured too
-    const results = await Promise.allSettled(toRun.map(async (job) => job.handler()));
-
-    const ran: string[] = [];
-    const failed: string[] = [];
-    results.forEach((result, i) => {
-      const jobName = toRun[i]?.name ?? "unknown";
-      if (result.status === "rejected") {
-        failed.push(jobName);
-        console.error(`[celsian] Cron job "${jobName}" failed:`, result.reason);
-      } else {
-        ran.push(jobName);
-      }
-    });
+    const { ran, failed } = await runCronJobs(toRun);
 
     if (failed.length > 0) {
       return jsonResponse(

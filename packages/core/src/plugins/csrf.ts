@@ -3,6 +3,7 @@
 import { parseCookies, serializeCookie } from "../cookie.js";
 import { isProduction } from "../env.js";
 import { CelsianError } from "../errors.js";
+import { timingSafeEqualString } from "../platform.js";
 import type { CelsianReply, CelsianRequest, HookHandler, PluginFunction } from "../types.js";
 
 export interface CSRFOptions {
@@ -134,21 +135,6 @@ function isPathExcluded(pathname: string, excludePaths: string[]): boolean {
   return false;
 }
 
-/**
- * Constant-time string comparison to prevent timing attacks.
- */
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  const encoder = new TextEncoder();
-  const bufA = encoder.encode(a);
-  const bufB = encoder.encode(b);
-  let result = 0;
-  for (let i = 0; i < bufA.length; i++) {
-    result |= bufA[i]! ^ bufB[i]!;
-  }
-  return result === 0;
-}
-
 export function csrf(options: CSRFOptions = {}): PluginFunction {
   const cookieName = options.cookieName ?? "_csrf";
   const headerName = options.headerName ?? "x-csrf-token";
@@ -197,7 +183,7 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
     const nonce = token.slice(0, dot);
     const signature = token.slice(dot + 1);
     const expected = await signNonce(await hmacKey(), nonce, sessionId);
-    return timingSafeEqual(signature, expected);
+    return timingSafeEqualString(signature, expected);
   }
 
   return function csrfPlugin(app) {
@@ -299,7 +285,7 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
       const cookieToken = cookies[cookieName];
       const headerToken = request.headers.get(headerName);
 
-      if (!cookieToken || !headerToken || !timingSafeEqual(cookieToken, headerToken)) {
+      if (!cookieToken || !headerToken || !timingSafeEqualString(cookieToken, headerToken)) {
         return reply.status(403).json({
           error: "CSRF token mismatch",
           statusCode: 403,

@@ -2,6 +2,7 @@
 
 import type { CelsianApp } from "@celsian/core";
 import { CelsianError, setRemoteAddress } from "@celsian/core";
+import { runCronJobs, selectCronJobs } from "@celsian/core/internal/platform";
 
 /**
  * Cloudflare Workers environment bindings (KV, D1, R2, etc.)
@@ -37,11 +38,6 @@ export interface ScheduledController {
 export interface CloudflareWorkerExport {
   fetch: (request: Request, env: CloudflareEnv, ctx: ExecutionContext) => Promise<Response>;
   scheduled: (controller: ScheduledController, env: CloudflareEnv, ctx: ExecutionContext) => Promise<void>;
-}
-
-/** Normalize a cron expression for comparison (collapse whitespace). */
-function normalizeCron(expr: string): string {
-  return expr.trim().replace(/\s+/g, " ");
 }
 
 /**
@@ -93,22 +89,10 @@ export function createCloudflareHandler(app: CelsianApp): CloudflareWorkerExport
         return;
       }
 
-      const trigger = controller?.cron ? normalizeCron(controller.cron) : "";
-      const matching = trigger ? jobs.filter((job) => normalizeCron(job.schedule) === trigger) : [];
-      // No exact match (or no trigger expression): run all registered jobs
-      const toRun = matching.length > 0 ? matching : jobs;
+      const trigger = controller?.cron || undefined;
+      const toRun = selectCronJobs(jobs, trigger, true);
 
-      // async wrapper so synchronously-throwing handlers are captured too
-      const results = await Promise.allSettled(toRun.map(async (job) => job.handler()));
-
-      const failures: string[] = [];
-      results.forEach((result, i) => {
-        if (result.status === "rejected") {
-          const jobName = toRun[i]?.name ?? "unknown";
-          failures.push(jobName);
-          console.error(`[celsian] Cron job "${jobName}" failed:`, result.reason);
-        }
-      });
+      const { failed: failures } = await runCronJobs(toRun);
 
       // Surface failures so Cloudflare marks the invocation as failed
       if (failures.length > 0) {

@@ -61,6 +61,11 @@
       "import": "./dist/node-http.js",
       "default": "./dist/node-http.js"
     },
+    "./internal/platform": {
+      "types": "./dist/platform.d.ts",
+      "import": "./dist/platform.js",
+      "default": "./dist/platform.js"
+    },
     "./internal/node-request": {
       "types": "./dist/node-request.d.ts",
       "import": "./dist/node-request.js",
