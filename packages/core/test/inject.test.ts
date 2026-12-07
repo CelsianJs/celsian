@@ -70,6 +70,20 @@ describe("app.inject()", () => {
     expect(body).toEqual({ q: "hello", page: "2" });
   });
 
+  it("appends query options to an existing query and preserves repeated values in order", async () => {
+    const app = createApp();
+    app.get("/search", (req) => ({ query: req.query }));
+
+    const response = await app.inject({
+      url: "/search?q=red+apple&tag=first&tag=second",
+      query: { tag: "third", page: "2" },
+    });
+
+    expect(await response.json()).toEqual({
+      query: { q: "red apple", tag: ["first", "second", "third"], page: "2" },
+    });
+  });
+
   it("should return 404 for non-existent routes", async () => {
     const app = createApp();
     const response = await app.inject({ url: "/nope" });
