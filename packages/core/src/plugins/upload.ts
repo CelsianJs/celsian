@@ -99,7 +99,12 @@ function sanitizeFileName(name: string): string {
 }
 
 export interface UploadOptions {
-  /** Maximum file size in bytes (default: 10MB) */
+  /**
+   * Maximum file size in bytes (default: 10MB). The app's `bodyLimit` (1 MB by
+   * default) caps the whole request first, so a file above `bodyLimit` gets the
+   * body-limit 413 whatever this says. Raise `createApp({ bodyLimit })` to accept
+   * larger files.
+   */
   maxFileSize?: number;
   /** Maximum number of files (default: 10) */
   maxFiles?: number;

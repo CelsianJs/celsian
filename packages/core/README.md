@@ -119,6 +119,8 @@ await app.register(productRoutes());
 | `database(options)` | Pool decoration, `withTransaction`, `transactionLifecycle` |
 | `dbAnalytics` / `slowQueryLogger` / `dbTimingHeader` / `trackedPool` | Query instrumentation |
 
+`upload()`'s `maxFileSize` (10 MB by default) applies inside the app's `bodyLimit` (1 MB by default), which caps the whole request first. To accept files over 1 MB, raise both: `createApp({ bodyLimit: 20 * 1024 * 1024 })` and `upload({ maxFileSize: 10 * 1024 * 1024 })`.
+
 `excludePaths` on `csrf()` matches exactly **or** as a path-segment prefix: `'/_rpc'` covers `/_rpc/anything` but not `/_rpcx`.
 
 `trustedOrigins` on `csrf()` admits a separate front-end origin, such as a dashboard at `https://app.example.com` calling `https://api.example.com`. Browsers label those requests `Sec-Fetch-Site: same-site` or `cross-site`, and they are accepted only when their `Origin` is listed. They still need a valid token.
