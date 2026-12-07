@@ -157,7 +157,7 @@ describe("@celsian/mcp over stdio", () => {
       expect(unknown.isError).toBe(true);
       expect(parse(unknown).error).toEqual({
         code: "NO_ROUTE",
-        message: "No PATCH route for /users/1 (it accepts GET, HEAD)",
+        message: "No PATCH route for /users/1 (it accepts GET, HEAD, PUT, DELETE)",
       });
     },
     TIMEOUT,

@@ -81,10 +81,12 @@ app.get('/health', () => ({ status: 'ok' }));
 // Note: TypeBox string formats (e.g. { format: 'email' }) require registering
 // the format in TypeBox's FormatRegistry first: a plain pattern keeps this
 // template self-contained and working out of the box.
-const CreateUserSchema = Type.Object({
+const UserBodySchema = Type.Object({
   name: Type.String(),
   email: Type.String({ pattern: '^[^@\\\\s]+@[^@\\\\s]+\\\\.[^@\\\\s]+$' }),
 });
+
+const UserIdSchema = Type.Object({ id: Type.Integer({ minimum: 1 }) });
 
 const users: Array<{ id: number; name: string; email: string }> = [];
 let nextId = 1;
@@ -94,7 +96,7 @@ app.get('/users', (req, reply) => {
 });
 
 app.post('/users', {
-  schema: { body: CreateUserSchema },
+  schema: { body: UserBodySchema },
 }, (req, reply) => {
   // Typed from the schema: { name: string; email: string }
   const { name, email } = req.parsedBody;
@@ -107,6 +109,24 @@ app.get('/users/:id', (req, reply) => {
   const user = users.find(u => u.id === Number(req.params.id));
   if (!user) return reply.status(404).json({ error: 'User not found' });
   return reply.json(user);
+});
+
+app.put('/users/:id', {
+  schema: { params: UserIdSchema, body: UserBodySchema },
+}, (req, reply) => {
+  const user = users.find(u => u.id === req.params.id);
+  if (!user) return reply.status(404).json({ error: 'User not found' });
+  const { name, email } = req.parsedBody;
+  user.name = name;
+  user.email = email;
+  return reply.json(user);
+});
+
+app.delete('/users/:id', { schema: { params: UserIdSchema } }, (req, reply) => {
+  const index = users.findIndex(u => u.id === req.params.id);
+  if (index === -1) return reply.status(404).json({ error: 'User not found' });
+  users.splice(index, 1);
+  return new Response(null, { status: 204 });
 });
 
 // Start a listening server only when this file IS the process entry point.
@@ -136,6 +156,35 @@ describe('users', () => {
     expect(list.status).toBe(200);
     const users = await list.json();
     expect(users.some((u: { id: number }) => u.id === user.id)).toBe(true);
+  });
+
+  it('updates and deletes a user by ID', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/users',
+      payload: { name: 'Ada', email: 'ada@example.com' },
+    });
+    expect(created.status).toBe(201);
+    const { id } = await created.json();
+    const url = '/users/' + id;
+
+    const invalid = await app.inject({
+      method: 'PUT',
+      url,
+      payload: { name: 'Grace', email: 'not-an-email' },
+    });
+    expect(invalid.status).toBe(400);
+
+    const update = { name: 'Grace', email: 'grace@example.com' };
+    const updated = await app.inject({ method: 'PUT', url, payload: update });
+    expect(updated.status).toBe(200);
+    expect(await updated.json()).toEqual({ id, ...update });
+    expect(await (await app.inject({ url })).json()).toEqual({ id, ...update });
+
+    const deleted = await app.inject({ method: 'DELETE', url });
+    expect(deleted.status).toBe(204);
+    expect(await deleted.text()).toBe('');
+    expect((await app.inject({ url })).status).toBe(404);
   });
 
   it('POST /users rejects an invalid email', async () => {
@@ -186,6 +235,9 @@ The server starts at http://localhost:3000.
 | GET | \`/users\` | List all users |
 | POST | \`/users\` | Create a user (\`{ "name": "...", "email": "..." }\`) |
 | GET | \`/users/:id\` | Get a user by ID |
+| PUT | \`/users/:id\` | Replace a user's name and email |
+| DELETE | \`/users/:id\` | Delete a user by ID |
+| GET | \`/health\` | Check that the app is running |
 
 \`\`\`bash
 curl -X POST http://localhost:3000/users \\
