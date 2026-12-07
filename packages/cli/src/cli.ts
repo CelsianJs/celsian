@@ -256,13 +256,14 @@ export const COMMANDS: Command[] = [
           description: "vercel, lambda, cloudflare, fly, railway or docker (auto-detected from config files)",
         },
         { name: "target", short: "t", value: "target", description: "Alias of --platform" },
-        { name: "deploy", description: "Also build and run the platform CLI" },
+        { name: "deploy", description: "Also build and run the platform CLI (not with --json)" },
+        JSON_FLAG,
       ],
       notes: ["Existing files are never overwritten."],
     },
     async run(args) {
       const target = stringFlag(args, "platform") ?? stringFlag(args, "target") ?? args.positionals[0] ?? null;
-      await deployCommand(target, { deploy: booleanFlag(args, "deploy") });
+      await deployCommand(target, { deploy: booleanFlag(args, "deploy"), json: booleanFlag(args, "json") });
     },
   },
 ];
@@ -284,7 +285,7 @@ export function topLevelHelp(): string {
     "    --help         Show this help",
     "",
     '  Run "celsian <command> --help" for a command\'s options.',
-    "  routes, openapi, validate, build, generate and create accept --json for machine-readable output.",
+    "  routes, openapi, validate, build, generate, create and deploy accept --json for machine-readable output.",
     "",
   );
   return lines.join("\n");

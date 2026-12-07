@@ -276,6 +276,56 @@ describe("runCli: create --json", () => {
   });
 });
 
+describe("runCli: deploy --json and next steps", () => {
+  const dir = join(TMP_DIR, "Shop API");
+  beforeEach(() => {
+    rmSync(TMP_DIR, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+  });
+  afterEach(() => rmSync(TMP_DIR, { recursive: true, force: true }));
+
+  it("prints one document describing what it wrote", async () => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@acme/Shop_API" }));
+    const { code, stdout } = await cli(["deploy", "docker", "--json"], dir);
+    expect(code).toBe(0);
+    const result = JSON.parse(stdout);
+    expect(result).toEqual({
+      ok: true,
+      target: "docker",
+      generated: ["Dockerfile", ".dockerignore"],
+      skipped: [],
+      adapterPackage: null,
+      nextStep: "Run `docker build -t acme-shop_api .` then `docker run -p 3000:3000 acme-shop_api`.",
+      warnings: [],
+    });
+    expect(existsSync(join(dir, "Dockerfile"))).toBe(true);
+
+    const again = JSON.parse((await cli(["deploy", "docker", "--json"], dir)).stdout);
+    expect(again).toMatchObject({ ok: true, generated: [], skipped: ["Dockerfile", ".dockerignore"] });
+  });
+
+  it("names the docker image after the project, not a placeholder", async () => {
+    const { code, stdout } = await cli(["deploy", "docker"], dir);
+    expect(code).toBe(0);
+    // No package.json: the directory name, folded to a valid image name.
+    expect(stdout).toContain("docker build -t shop-api .");
+    expect(stdout).not.toContain("my-api");
+  });
+
+  it("reports failures with their own codes", async () => {
+    const cases: Array<[string[], string]> = [
+      [["deploy", "heroku", "--json"], "UNKNOWN_TARGET"],
+      [["deploy", "--json"], "NO_PLATFORM"],
+      [["deploy", "docker", "--deploy", "--json"], "USAGE"],
+    ];
+    for (const [argv, expected] of cases) {
+      const { code, stdout } = await cli(argv, dir);
+      expect(code, expected).toBe(1);
+      expect(JSON.parse(stdout), expected).toMatchObject({ ok: false, error: { code: expected } });
+    }
+  });
+});
+
 describe("runCli: routes, openapi, validate (integration)", () => {
   it("routes exits 1 with ENTRY_NOT_FOUND for a missing entry (it used to exit 0)", async () => {
     const human = await cli(["routes", "src/nope.ts"], FIXTURES);

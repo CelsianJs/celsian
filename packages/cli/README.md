@@ -33,7 +33,7 @@ Global flags: `--version` / `-v`, `--help`. Every command also takes `--help` (`
 
 - Exit code `0` on success and `1` on any failure: an unknown command or flag, a missing entry file, an app that fails to load, an existing file `generate` will not overwrite, or a request `validate` rejects.
 - Unknown flags are errors, so a typo such as `--minfy` fails instead of being ignored.
-- `routes`, `openapi`, `validate`, `build`, `generate` and `create` take `--json`. stdout then carries exactly one JSON document, and failures print `{ "ok": false, "error": { "code": "ENTRY_NOT_FOUND", "message": "..." } }` there too. Error codes: `USAGE`, `ENTRY_NOT_FOUND`, `NO_APP_EXPORT`, `LOAD_FAILED`, `BAD_OUTPUT`, `NO_ROUTE`, `FILE_EXISTS`, `INVALID_NAME`, `UNKNOWN_TEMPLATE`, `DIRECTORY_NOT_EMPTY`, `ENV_FILE_NOT_FOUND`, `WRITE_FAILED`, `ESBUILD_NOT_INSTALLED`, `BUILD_FAILED`.
+- `routes`, `openapi`, `validate`, `build`, `generate`, `create` and `deploy` take `--json`. stdout then carries exactly one JSON document, and failures print `{ "ok": false, "error": { "code": "ENTRY_NOT_FOUND", "message": "..." } }` there too. Error codes: `USAGE`, `ENTRY_NOT_FOUND`, `NO_APP_EXPORT`, `LOAD_FAILED`, `BAD_OUTPUT`, `NO_ROUTE`, `FILE_EXISTS`, `INVALID_NAME`, `UNKNOWN_TEMPLATE`, `DIRECTORY_NOT_EMPTY`, `NO_PLATFORM`, `UNKNOWN_TARGET`, `PLATFORM_CLI_NOT_FOUND`, `DEPLOY_FAILED`, `ENV_FILE_NOT_FOUND`, `WRITE_FAILED`, `ESBUILD_NOT_INSTALLED`, `BUILD_FAILED`.
 - Colors are used only when the output is a terminal. `NO_COLOR=1` turns them off and `FORCE_COLOR=1` turns them on.
 
 ---
@@ -181,6 +181,7 @@ Generates the config files and the platform entrypoint for a target. The entrypo
 |------|-------------|
 | `--platform`, `-p <target>` | `vercel`, `lambda`, `cloudflare`, `fly`, `railway`, `docker` |
 | `--deploy` | Also run the platform CLI (`vercel deploy`, `wrangler deploy`, ...) |
+| `--json` | Print `{ ok, target, generated, skipped, adapterPackage, nextStep, warnings }`. Not with `--deploy` |
 
 With no `--platform`, the target is inferred from an existing `wrangler.toml`, `fly.toml`, `vercel.json`, `railway.json`, or `template.yaml`. Existing files are never overwritten.
 
