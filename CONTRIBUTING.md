@@ -28,21 +28,25 @@ packages/
   core/           # Router, hooks, context, errors, logger, plugins
   schema/         # Schema validation adapters (Zod, TypeBox, Valibot)
   rpc/            # Type-safe RPC layer
-  cli/            # CLI tooling (dev, build, create)
+  cli/            # CLI: dev, build, create, generate, routes, openapi, validate, deploy
+  mcp/            # MCP server (stdio, celsian-mcp)
+  celsian/        # Umbrella package re-exporting core and the common plugins
+  create-celsian/ # Project scaffolding
   jwt/            # JWT authentication plugin
   cache/          # Response and session caching
   compress/       # Compression middleware
   rate-limit/     # Rate limiting plugin
-  adapter-node/   # Node.js HTTP adapter
+  queue-redis/    # Redis-backed task queue
+  ws-redis/       # Redis fan-out for WebSocket broadcasts across nodes
+  adapter-node/        # Node.js HTTP adapter
+  adapter-bun/         # Bun adapter
+  adapter-deno/        # Deno adapter
   adapter-cloudflare/  # Cloudflare Workers adapter
   adapter-lambda/      # AWS Lambda adapter
   adapter-vercel/      # Vercel adapter
   adapter-fly/         # Fly.io adapter
   adapter-railway/     # Railway adapter
-  platform/       # Deployment providers
-  queue-redis/    # Redis-backed task queue
-  edge-router/    # Edge routing layer
-  create-celsian/ # Project scaffolding
+  edge-router/    # Edge routing layer (private, not published)
 ```
 
 ## Coding Standards

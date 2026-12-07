@@ -13,15 +13,15 @@ packages/
   rpc/         -- Type-safe RPC with client generation and OpenAPI output
   cli/         -- `celsian` CLI: dev, build, create, generate, routes, openapi, validate, deploy
   mcp/         -- MCP server (stdio, `celsian-mcp`): routes, OpenAPI, request validation, docs search
+  celsian/     -- Umbrella package re-exporting core and the common plugins
   jwt/         -- JWT auth plugin (jose)
   cache/       -- Response cache, session store
   compress/    -- Gzip/Deflate compression middleware
   rate-limit/  -- Fixed-window rate limiter
-  ws-redis/    -- Redis fan-out for WebSocket broadcasts across nodes
-  adapter-*/   -- Platform-specific HTTP adapters
-  platform/    -- Deployment providers (stub implementations)
   queue-redis/ -- Redis-backed task queue
-  edge-router/ -- CF Workers edge routing
+  ws-redis/    -- Redis fan-out for WebSocket broadcasts across nodes
+  adapter-*/   -- Runtime and platform adapters: node, bun, deno, cloudflare, lambda, vercel, fly, railway
+  edge-router/ -- CF Workers edge routing (private, not published)
   create-celsian/ -- Project scaffolding templates
 ```
 
@@ -44,7 +44,7 @@ pnpm test             # Run all tests (vitest)
 pnpm test:watch       # Watch mode
 pnpm lint             # Biome linter
 pnpm lint:fix         # Biome auto-fix
-pnpm typecheck        # TypeScript type checking (tsc --noEmit)
+pnpm typecheck        # tsc over src AND tests (tsconfig.typecheck.json), plus edge-router and benchmarks
 pnpm bench            # Run benchmarks
 ```
 

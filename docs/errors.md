@@ -30,7 +30,7 @@ throw new HttpError(403, 'Admin access required');
 throw new HttpError(409, 'Email already registered', { code: 'EMAIL_TAKEN' });
 ```
 
-`@celsian/rpc` answers procedure calls with its own codes (`PARSE_ERROR`, `NOT_FOUND`, ...), listed in its README.
+`@celsian/rpc` answers procedure calls with its own codes (`PARSE_ERROR`, `NOT_FOUND`, ...), listed in its README. Its client rejects with `HTTP_ERROR` when a response is not RPC at all (a 404 from a wrong `baseUrl`, a proxy's 502) and `INVALID_RESPONSE` for a 2xx without a result; the `RPCError` carries the HTTP `status`.
 
 ## Codes the framework emits
 
@@ -47,7 +47,7 @@ These codes come from CelsianJS itself (request parsing, routing, and validation
 | `PAYLOAD_TOO_LARGE` | 413 | A body Celsian parses (JSON, form, multipart, text, or a custom content-type parser) exceeded the app's `bodyLimit` (default 1 MB). A body your handler reads itself, for a content type Celsian does not parse, is not capped. | Reduce the payload, or raise it with `createApp({ bodyLimit })` (`0` disables the check). |
 | `GATEWAY_TIMEOUT` | 504 | The route's hooks, body parsing and handler did not produce a response within the app's `requestTimeout` (default 30 s). `req.signal` aborts at the same moment. | Make the work faster, stop it when `req.signal` aborts, or raise it with `createApp({ requestTimeout })`. `0` or `Infinity` disables the timeout, and values above 2^31-1 ms (about 24.8 days) are honoured as given. |
 | `INVALID_PATH_PARAM` | 400 | An app created with `createApp({ router: { strictParams: true } })` (or a `new Router({ strictParams: true })`) matched a parameter that decodes to a value containing `/`, `\` or a NUL byte (for example `%2F`), which would let one segment carry a path. Off by default. | Encode the value without separators, or leave `strictParams` off if the route really accepts them. |
-| `INVALID_REDIRECT` | 400 | `reply.redirect()` was given a URL that is protocol-relative (`//host`), contains control characters, or does not start with `/`, `http://` or `https://`. Often the URL came from user input such as `?next=`. | Redirect to a path or an absolute `http(s)` URL you have checked. |
+| `INVALID_REDIRECT` | 400 | `reply.redirect()` was given a URL that is protocol-relative (`//host`), contains control characters, does not start with `/`, `http://` or `https://`, or is an absolute URL to a host not listed in its `allowedHosts` option. Absolute URLs to other hosts are refused by default so a `?next=` value cannot become an open redirect. | Redirect to a path, or pass the target host: `reply.redirect(url, 302, { allowedHosts: ['checkout.example.com'] })`. |
 | `RESPONSE_VALIDATION_FAILED` | 500 | A route that declares `schema.response` returned a body that does not match it. The response body is generic; the issues go to the app's logger (or stderr without one). | Fix the handler or the schema. Turn the check off with `createApp({ validateResponses: false })` if you only want the schema for OpenAPI. |
 | `TOO_MANY_FILES` | 413 | A multipart upload handled by the `upload()` plugin had more files than its `maxFiles`. | Send fewer files, or raise `maxFiles`. |
 | `FILE_TOO_LARGE` | 413 | A file in a multipart upload handled by `upload()` was larger than its `maxFileSize`. | Send a smaller file, or raise `maxFileSize` (and `bodyLimit`, which caps the whole body first). |
