@@ -805,6 +805,46 @@ describeRedis("RedisQueue (real Redis)", () => {
     });
   });
 
+  it("looks up the exact token across pages from a different client", async () => {
+    const popper = makeQueue();
+    const client = new Redis(REDIS_URL);
+    const queue = new RedisQueue({ client, prefix });
+    try {
+      await popper.push(message("duplicate", { input: { items: [] } }));
+      const first = await popper.pop();
+      await popper.push(message("duplicate", { input: { items: ["second"] } }));
+      const second = await popper.pop();
+      expect(first?.leaseToken).toBeDefined();
+      expect(second?.leaseToken).toBeDefined();
+      expect(first?.leaseToken).not.toBe(second?.leaseToken);
+      for (let i = 0; i < 31; i++) {
+        await popper.push(message(`filler-${i}`));
+        await popper.pop();
+      }
+
+      await client.ping();
+      const send = vi.spyOn(client, "sendCommand");
+      await queue.nack("duplicate", 0, first?.leaseToken);
+      expect(send.mock.calls.map(([command]) => command.name)).toEqual(["eval", "eval"]);
+      expect(send.mock.calls[1]?.[0].args.at(-1)).toBe("32");
+      send.mockClear();
+      await queue.nack("duplicate", 0, first?.leaseToken);
+      expect(send.mock.calls.map(([command]) => command.name)).toEqual(["eval"]);
+
+      expect(await popper.inFlightSize()).toBe(32);
+      expect(await popper.extend("duplicate", second?.leaseToken as string)).toBe(true);
+      expect(await popper.pop()).toMatchObject({
+        id: "duplicate",
+        input: { items: [] },
+        attempt: 1,
+        deliveries: 2,
+      });
+      expect(await popper.pop()).toBeNull();
+    } finally {
+      client.disconnect();
+    }
+  });
+
   it("verifies the lease again when its list position changes before nack", async () => {
     const competitor = makeQueue();
     const client = new Redis(REDIS_URL);
@@ -813,13 +853,14 @@ describeRedis("RedisQueue (real Redis)", () => {
       await queue.push(message("retry"));
       const delivery = await queue.pop();
       await competitor.push(message("other"));
-      const lrange = client.lrange.bind(client);
-      vi.spyOn(client, "lrange").mockImplementationOnce(async () => {
-        const entries = await lrange(`${prefix}:processing`, 0, -1);
+      const evaluate = client.eval.bind(client);
+      const evalSpy = vi.spyOn(client, "eval").mockImplementationOnce(async (...args) => {
+        const match = await Reflect.apply(evaluate, client, args);
         expect(await competitor.pop()).toMatchObject({ id: "other" });
-        return entries;
+        return match;
       });
       await queue.nack("retry", 0, delivery?.leaseToken);
+      expect(evalSpy.mock.calls[1]?.at(-1)).toBe("0");
       expect(await queue.inFlightSize()).toBe(1);
       expect(await queue.pop()).toMatchObject({ id: "retry", attempt: 1 });
       expect(await queue.pop()).toBeNull();
@@ -836,10 +877,12 @@ describeRedis("RedisQueue (real Redis)", () => {
       await queue.push(message("retry"));
       const job = await queue.pop();
       const evaluate = client.eval.bind(client);
-      vi.spyOn(client, "eval").mockImplementationOnce(async (...args) => {
-        await Reflect.apply(evaluate, client, args);
-        throw new Error("simulated lost reply");
-      });
+      vi.spyOn(client, "eval")
+        .mockImplementationOnce(evaluate)
+        .mockImplementationOnce(async (...args) => {
+          await Reflect.apply(evaluate, client, args);
+          throw new Error("simulated lost reply");
+        });
 
       await expect(queue.nack("retry", 0, job?.leaseToken)).rejects.toThrow("simulated lost reply");
       await queue.nack("retry", 0, job?.leaseToken);

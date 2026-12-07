@@ -376,6 +376,23 @@ return 1
 `;
 
 /**
+ * Find a lease by its token prefix without sending the full list to the client.
+ * KEYS[1] = processing list, ARGV[1] = lease prefix (`token|`)
+ * Returns the exact entry and its zero-based position, or an empty array.
+ */
+const FIND_BY_LEASE_SCRIPT = `local offset = 0
+while true do
+  local entries = redis.call('LRANGE', KEYS[1], offset, offset + 31)
+  for i = 1, #entries do
+    if string.sub(entries[i], 1, #ARGV[1]) == ARGV[1] then
+      return {entries[i], offset + i - 1}
+    end
+  end
+  if #entries < 32 then return {} end
+  offset = offset + 32
+end`;
+
+/**
  * Release one exact in-flight entry and re-queue its rewritten message, in one
  * atomic step.
  *
@@ -572,10 +589,19 @@ export class RedisQueue implements QueueBackend {
     // Read the entry first and rewrite the message here (Redis' cjson cannot
     // round-trip arbitrary payloads), then release and re-queue it in one
     // script, so no failure between two commands can drop the job.
-    const entries = await this.redis.lrange(this.processingKey, 0, -1);
-    const prefix = leaseToken ? `${leaseToken}${LEASE_SEP}` : "";
-    const index = prefix ? entries.findIndex((entry) => entry.startsWith(prefix)) : -1;
-    const entry = prefix ? entries[index] : this.findProcessingEntry(entries, id);
+    let entry: string | null | undefined;
+    let index: number | undefined;
+    if (leaseToken) {
+      [entry, index] = (await this.redis.eval(
+        FIND_BY_LEASE_SCRIPT,
+        1,
+        this.processingKey,
+        `${leaseToken}${LEASE_SEP}`,
+      )) as [] | [string, number];
+    } else {
+      const entries = await this.redis.lrange(this.processingKey, 0, -1);
+      entry = this.findProcessingEntry(entries, id);
+    }
     if (!entry) return;
 
     const message: QueueMessage = JSON.parse(splitEntry(entry).raw);
@@ -597,7 +623,7 @@ export class RedisQueue implements QueueBackend {
       entry,
       JSON.stringify(message),
       delayed ? message.availableAt.toString() : "",
-      prefix ? index.toString() : "",
+      index?.toString() ?? "",
     );
   }
 
