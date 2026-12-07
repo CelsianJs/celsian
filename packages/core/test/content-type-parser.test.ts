@@ -8,6 +8,8 @@ describe("addContentTypeParser", () => {
     ["application/example; profile=V2", "V2"],
     ["Application/Example; profile=v1", "v1"],
     ["application/example; profile=v1; charset=utf-8", "v1"],
+    ["application/example; profile=V2 ; lang=en", "V2"],
+    ["application/example; profile=V2\t; lang=en", "V2"],
     ["application/example; profile=v10", "default"],
     ["application/example; profile=v2", "default"],
     ["application/example", "default"],

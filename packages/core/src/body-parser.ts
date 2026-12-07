@@ -135,7 +135,10 @@ export async function parseBody(
     if (!parser) {
       for (const [registeredType, registeredParser] of contentTypeParsers) {
         if (registeredType.includes(";")) {
-          if (key.startsWith(`${registeredType};`)) {
+          if (!key.startsWith(registeredType)) continue;
+          let boundary = registeredType.length;
+          while (key[boundary] === " " || key[boundary] === "\t") boundary++;
+          if (key[boundary] === ";") {
             parser = registeredParser;
             break;
           }
