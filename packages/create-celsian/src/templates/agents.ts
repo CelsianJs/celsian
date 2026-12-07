@@ -181,6 +181,6 @@ ${isBun ? BUN_TEST_EXAMPLE : TEST_EXAMPLE}
 
 - \`app.inject({ method, url, headers, payload, query, cookies })\` runs the whole lifecycle in-process and returns a standard \`Response\`. No server, no port.
 - Read the body with \`await res.json()\` or \`await res.text()\`. Both are async.
-- Passing \`body:\` instead of \`payload:\` sends no body at all, which looks like a framework bug and is not one.
+- The body option is \`payload:\`. \`body:\` is accepted as another name for it; passing both is an error.
 `;
 }

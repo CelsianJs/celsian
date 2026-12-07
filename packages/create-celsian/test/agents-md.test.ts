@@ -161,8 +161,8 @@ describe("AGENTS.md examples against the real packages", () => {
     expect(invalid.status).toBe(400);
     expect(((await invalid.json()) as { issues?: unknown }).issues).toBeDefined();
 
-    // `body:` is not an inject option: no body is sent, so validation fails.
-    const wrongKey = await app.inject({ method: "POST", url: "/items", body: { name: "Ada" } } as never);
-    expect(wrongKey.status).toBe(400);
+    // `body:` is another name for `payload:`, as the AGENTS.md says.
+    const aliased = await app.inject({ method: "POST", url: "/items", body: { name: "Bo" } });
+    expect(aliased.status).toBe(201);
   });
 });

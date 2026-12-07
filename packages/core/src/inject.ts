@@ -1,6 +1,7 @@
 // @celsian/core -- Test injection utility (no server needed)
 
 import type { CelsianApp } from "./app.js";
+import { CelsianError } from "./errors.js";
 import { setRemoteAddress } from "./request.js";
 import type { RouteMethod } from "./types.js";
 
@@ -8,7 +9,14 @@ export interface InjectOptions {
   method?: RouteMethod;
   url: string;
   headers?: Record<string, string>;
+  /** The request body. An object is sent as JSON, a string as text/plain. */
   payload?: unknown;
+  /**
+   * Another name for `payload`, the one Fastify's inject also accepts. It used
+   * to be ignored, so a test that passed it sent an empty body. Passing both is
+   * an error.
+   */
+  body?: unknown;
   query?: Record<string, string>;
   /**
    * Cookies to send, serialized into a single `Cookie` header.
@@ -50,15 +58,20 @@ export function createInject(app: CelsianApp) {
       if (pairs.length > 0) headers.set("cookie", pairs.join("; "));
     }
 
+    if (options.payload !== undefined && options.body !== undefined) {
+      throw new CelsianError("inject(): pass the request body as `payload` or as `body`, not both.");
+    }
+    const payload = options.payload !== undefined ? options.payload : options.body;
+
     let body: string | undefined;
-    if (options.payload !== undefined) {
-      if (typeof options.payload === "string") {
-        body = options.payload;
+    if (payload !== undefined) {
+      if (typeof payload === "string") {
+        body = payload;
         if (!headers.has("content-type")) {
           headers.set("content-type", "text/plain");
         }
       } else {
-        body = JSON.stringify(options.payload);
+        body = JSON.stringify(payload);
         if (!headers.has("content-type")) {
           headers.set("content-type", "application/json");
         }
