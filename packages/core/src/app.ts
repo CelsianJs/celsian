@@ -439,10 +439,9 @@ export class CelsianApp {
    * - `app.register(plugin)` -- transparent, applies app-wide, already folded
    *   into the root scope;
    * - `app.register(plugin, { prefix: '/api' })` -- encapsulated, so its hooks
-   *   live in a child scope the root scope cannot see. Returning only the root
-   *   scope (as this used to) meant an identical auth plugin gated
-   *   `ws://host/chat` but let `ws://host/api/chat` through with 101 Switching
-   *   Protocols, an authentication bypass that differed only by prefix.
+   *   live in a child scope the root scope cannot see, so they are collected
+   *   by path. Without that, an auth plugin under `/api` would not gate
+   *   `ws://host/api/chat`.
    *
    * Omitting `pathname` keeps the old root-only behaviour, for callers that
    * cannot say where the upgrade is aimed.

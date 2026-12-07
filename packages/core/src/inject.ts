@@ -11,20 +11,13 @@ export interface InjectOptions {
   headers?: Record<string, string>;
   /** The request body. An object is sent as JSON, a string as text/plain. */
   payload?: unknown;
-  /**
-   * Another name for `payload`, the one Fastify's inject also accepts. It used
-   * to be ignored, so a test that passed it sent an empty body. Passing both is
-   * an error.
-   */
+  /** Another name for `payload`, as in Fastify's inject. Passing both is an error. */
   body?: unknown;
   query?: Record<string, string>;
   /**
-   * Cookies to send, serialized into a single `Cookie` header.
-   *
-   * `packages/core/README.md` documented this key long before it existed, so
-   * every test that used it silently sent no cookies and asserted against a
-   * request that had none. An explicit `headers.cookie` still wins, so a test
-   * can hand-craft a malformed header when that is the point.
+   * Cookies to send, serialized into a single `Cookie` header. An explicit
+   * `headers.cookie` wins, so a test can hand-craft a malformed header when
+   * that is the point.
    */
   cookies?: Record<string, string>;
   /**

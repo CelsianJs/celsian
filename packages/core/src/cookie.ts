@@ -43,14 +43,10 @@ export interface CookieSecurityContext {
  * and that is exactly the case where a `Secure` cookie is set, silently
  * dropped by the browser, and never sent back.
  *
- * The wildcard bind addresses `0.0.0.0` and `::` are deliberately NOT here.
- * They are not names a browser can ever address, they are what a server passes
- * to `listen()` to accept on every interface, and `serve()` picks exactly those
- * under `NODE_ENV=production`. Counting them as development is how every
- * production Node deployment briefly lost the `Secure` flag on its session
- * cookies: the request URL carried `http://0.0.0.0:3000`, which looked local.
- * A wildcard bind is evidence of a container, so it falls through to the
- * secure-by-default branch.
+ * The wildcard bind addresses `0.0.0.0` and `::` are not here. No browser
+ * addresses them; they are what a server passes to `listen()`, and `serve()`
+ * binds them in production. A request URL carrying one comes from a container,
+ * so it gets the secure default.
  */
 function isNonRoutableHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");

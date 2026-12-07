@@ -80,11 +80,8 @@ export interface VercelCronOptions {
  *
  * Vercel Cron Jobs call an HTTP endpoint on a schedule, they do not invoke a
  * platform-level scheduled hook the way Cloudflare Cron Triggers do. This
- * handler authenticates the caller and then RUNS the matching `app.cron()`
- * jobs, which is what the README always claimed it did. Previously it validated
- * the secret and then called `app.handle(request)`, so no cron job ever ran and
- * the caller got a 404 from the router: scheduled work silently never executed
- * on Vercel.
+ * handler authenticates the caller and then runs the matching `app.cron()`
+ * jobs itself; the router never sees the request unless no job is registered.
  *
  * Job selection mirrors the Cloudflare `scheduled` handler: run the jobs whose
  * schedule matches this invocation. With no schedule known, run every job, since

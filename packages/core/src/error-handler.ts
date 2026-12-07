@@ -38,10 +38,9 @@ function describeRequest(request: CelsianRequest): string {
 /**
  * Make sure a server fault is recorded somewhere.
  *
- * `createApp()` with no `logger` option has a silent no-op logger, and in
- * production the 500 response is sanitized as well, so a thrown error left no
- * trace at all: not in the response, not on stderr. Three of the four
- * create-celsian templates start from a bare `createApp()`.
+ * `createApp()` with no `logger` option has a silent no-op logger, and a
+ * production 500 is sanitized, so without this a thrown error would leave no
+ * trace in the response or on stderr.
  *
  * With a logger, the app's request logger already records every failed request
  * ("request error"), so this stays quiet and nothing is logged twice. Only
