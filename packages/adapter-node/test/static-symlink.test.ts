@@ -28,8 +28,7 @@ async function freePort(): Promise<number> {
 
 /** Locate the listening http.Server bound to a given port via active handles. */
 function findServerOnPort(port: number): Server | null {
-  // The adapter's serve() returns nothing, so there is no handle to close.
-  // process._getActiveHandles is undocumented but stable enough for teardown.
+  // Kept for the polling helper below; teardown closes the handle serve() returns.
   const handles = (process as unknown as { _getActiveHandles?: () => unknown[] })._getActiveHandles?.() ?? [];
   for (const h of handles) {
     const maybe = h as { address?: () => unknown };

@@ -37,7 +37,18 @@ Files under `staticDir` are served before the app sees the request. A path that 
 
 The app gets the same request object as with `serve()` from `@celsian/core`: a Web `Request` whose body stream and abort signal are built only if the app uses them. `req.signal` aborts when the client disconnects before the response is written. For an absolute-form target (`GET http://example.com/path`), the target's authority replaces the received `Host`. Responses are written by the same code as core's `serve()`, so fast responses go out in one write and SSE frames go straight to the socket.
 
-This `serve()` has no graceful shutdown, task worker or cron, WebSocket upgrades, or socket timeouts of its own (Node's defaults apply). For those, use `serve()` from `@celsian/core`.
+This `serve()` is the minimal Node runner. It has no signal handling or graceful drain, no task worker or cron, no WebSocket upgrades, and no socket timeouts of its own (Node's defaults apply). For a production process, use `serve()` from `@celsian/core`, which has all of those.
+
+It returns the listening `http.Server`, so you can shut it down yourself:
+
+```ts
+const server = serve(app, { port: 3000 });
+
+process.on('SIGTERM', () => {
+  server.close(() => process.exit(0)); // stop accepting, finish in-flight requests
+  server.closeIdleConnections();       // drop idle keep-alive sockets now
+});
+```
 
 ### Conversion Helpers
 
@@ -59,7 +70,7 @@ await writeWebResponse(res, webResponse);
 | Export | Description |
 |---|---|
 | `default` | Alias of `serve` |
-| `serve(app, options?)` | Start a `node:http` server from a `CelsianApp` |
+| `serve(app, options?)` | Start a `node:http` server from a `CelsianApp`; returns the `http.Server` |
 | `nodeToWebRequest(req, url)` | Convert `IncomingMessage` to Web Standard `Request` |
 | `writeWebResponse(res, response)` | Write a Web Standard `Response` to `ServerResponse` |
 | `NodeAdapterOptions` | Options for `serve()`: `{ port?, host?, staticDir? }` |

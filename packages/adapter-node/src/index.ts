@@ -1,6 +1,6 @@
 // @celsian/adapter-node, Standalone Node.js server adapter
 
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { type CelsianApp, HttpError, writeWebResponse } from "@celsian/core";
 import { nodeRequestUrl, serveStaticFile, writeFallbackError } from "@celsian/core/internal/node-http";
 import {
@@ -13,15 +13,6 @@ import {
 
 // Keep stream ownership and HTTP conversion identical to the built-in Node server.
 export { nodeToWebRequest, writeWebResponse } from "@celsian/core";
-
-// ─── Removed: build adapter ───
-//
-// This package used to also export a build adapter (`default` export with a
-// `buildEnd()` hook and an `entryTemplate`) for a `@celsian/build` pipeline that
-// does not exist. `buildEnd()` could only throw, and `defineConfig({ build: ... })`
-// has no `build` key on CelsianConfig. The whole surface has been removed rather
-// than shipped as a documented API that cannot work. The supported way to run a
-// CelsianApp on Node.js is the runtime `serve(app, options)` export below.
 
 export interface NodeAdapterOptions {
   /** Port to listen on (default: 3000 or PORT env) */
@@ -40,7 +31,20 @@ function requestUrl(target: string, origin: string): string | URL {
   return typeof url === "string" ? nodeTargetUrl(url, origin.length) : url;
 }
 
-export function serve(app: CelsianApp, options: NodeAdapterOptions = {}): void {
+/**
+ * Start a plain `node:http` server for `app`: the minimal Node runner.
+ *
+ * It handles requests exactly as `serve()` from `@celsian/core` does, plus
+ * static files, and nothing else: no signal handling or graceful drain, no task
+ * worker or cron, no WebSocket upgrades, no socket timeouts beyond Node's
+ * defaults. Use core's `serve()` for a production process. Use this one when
+ * you own the process lifecycle yourself and want only the HTTP listener.
+ *
+ * Returns the listening `http.Server`. Shut it down with
+ * `server.close()` (and `server.closeAllConnections()` to drop keep-alive
+ * sockets), then stop anything else the app started.
+ */
+export function serve(app: CelsianApp, options: NodeAdapterOptions = {}): Server {
   const port = options.port ?? parseInt(process.env.PORT ?? "3000", 10);
   const host = options.host ?? "0.0.0.0";
   const staticDir = options.staticDir;
@@ -96,6 +100,7 @@ export function serve(app: CelsianApp, options: NodeAdapterOptions = {}): void {
     origin = normalizedOrigin(baseUrl);
     console.log(`[celsian] Server running at ${baseUrl}`);
   });
+  return server;
 }
 
 export default serve;
