@@ -182,6 +182,9 @@ Globals:
     Runtime: nodejs20.x
     MemorySize: 256
     Timeout: 30
+    Environment:
+      Variables:
+        NODE_ENV: production
 
 Resources:
   ApiFunction:
@@ -209,6 +212,10 @@ const WRANGLER_TOML = `name = "my-celsian-api"
 main = "worker.ts"
 compatibility_date = "2026-01-01"
 compatibility_flags = ["nodejs_compat"]
+
+# Celsian reads NODE_ENV to sanitize error responses and apply production checks.
+[vars]
+NODE_ENV = "production"
 
 # Uncomment to add KV namespaces, D1 databases, etc.
 # [[kv_namespaces]]
@@ -249,6 +256,10 @@ RUN npm run build
 
 FROM node:20-alpine
 WORKDIR /app
+# serve() binds 127.0.0.1 unless NODE_ENV=production or HOST is set, and a
+# container must listen on all interfaces to be reachable.
+ENV NODE_ENV=production
+ENV HOST=0.0.0.0
 RUN addgroup -g 1001 -S celsian && adduser -S celsian -u 1001
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/package.json ./
@@ -268,7 +279,8 @@ dist
 const RAILWAY_JSON = `{
   "$schema": "https://railway.com/railway.schema.json",
   "build": {
-    "builder": "NIXPACKS"
+    "builder": "DOCKERFILE",
+    "dockerfilePath": "Dockerfile"
   },
   "deploy": {
     "startCommand": "node dist/index.js",
@@ -279,7 +291,7 @@ const RAILWAY_JSON = `{
 }
 `;
 
-const PROCFILE = `web: node dist/index.js
+const PROCFILE = `web: NODE_ENV=production HOST=0.0.0.0 node dist/index.js
 `;
 
 // -- Target -> files mapping ----------------------------------------------------
