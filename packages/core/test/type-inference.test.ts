@@ -1,4 +1,5 @@
 import type { InferOutput, StandardSchema } from "@celsian/schema";
+import { Type } from "@sinclair/typebox";
 import * as v from "valibot";
 import { describe, expectTypeOf, it } from "vitest";
 import { z } from "zod";
@@ -713,5 +714,36 @@ describe("RouteHandler return types", () => {
     app.get("/void", () => {});
     app.get("/async-object", async () => ({ message: "world" }));
     expectTypeOf(app.get).toBeFunction();
+  });
+});
+
+// ─── The documented forms infer parsedBody without a cast ───
+// README.md and docs/quickstart.md (zod through app.route) and the rest-api
+// template (TypeBox through app.post's options) used to cast
+// `req.parsedBody as {...}`. These are the same calls, without the cast.
+
+describe("documented examples infer parsedBody", () => {
+  it("app.route with a zod body schema (README, quickstart)", () => {
+    const app = createApp();
+    app.route({
+      method: "POST",
+      url: "/users",
+      schema: { body: z.object({ name: z.string().min(1), email: z.string().email() }) },
+      handler(req, reply) {
+        expectTypeOf(req.parsedBody).toEqualTypeOf<{ name: string; email: string }>();
+        const { name, email } = req.parsedBody;
+        return reply.status(201).json({ id: "1", name, email });
+      },
+    });
+  });
+
+  it("app.post options with a TypeBox body schema (rest-api template)", () => {
+    const app = createApp();
+    const CreateUserSchema = Type.Object({ name: Type.String(), email: Type.String() });
+    app.post("/users", { schema: { body: CreateUserSchema } }, (req, reply) => {
+      expectTypeOf(req.parsedBody).toEqualTypeOf<{ name: string; email: string }>();
+      const { name, email } = req.parsedBody;
+      return reply.status(201).json({ name, email });
+    });
   });
 });

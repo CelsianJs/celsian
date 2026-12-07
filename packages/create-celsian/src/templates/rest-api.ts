@@ -96,7 +96,8 @@ app.get('/users', (req, reply) => {
 app.post('/users', {
   schema: { body: CreateUserSchema },
 }, (req, reply) => {
-  const { name, email } = req.parsedBody as { name: string; email: string };
+  // Typed from the schema: { name: string; email: string }
+  const { name, email } = req.parsedBody;
   const user = { id: nextId++, name, email };
   users.push(user);
   return reply.status(201).json(user);

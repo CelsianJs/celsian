@@ -100,7 +100,8 @@ app.route({
     }),
   },
   handler(req, reply) {
-    const { name, email } = req.parsedBody as { name: string; email: string };
+    // req.parsedBody is typed from the schema: { name: string; email: string }
+    const { name, email } = req.parsedBody;
     return reply.status(201).json({ id: '1', name, email });
   },
 });
