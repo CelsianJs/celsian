@@ -43,9 +43,9 @@ jobs:
       matrix:
         node-version: [20, 22, 24, 26]
 
-    # Redis for @celsian/queue-redis. Its 9 integration tests self-skip when
-    # REDIS_URL is unset, so without this service they were permanently skipped
-    # and the package had no real coverage at all.
+    # Redis for the @celsian/queue-redis and @celsian/ws-redis integration
+    # tests. They skip locally when no server answers and fail in CI, so this
+    # service is what makes them run.
     services:
       redis:
         image: redis:7-alpine
