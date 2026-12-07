@@ -51,7 +51,7 @@ const res = await app.inject({ url: '/ping' });
 console.log(res.status, await res.json());  // 200 { pong: true }
 ```
 
-`inject()` accepts `{ method, url, payload, headers, cookies, remoteAddress }`. `remoteAddress` is what the handler sees as `req.ip`; without it `req.ip` is `undefined`, since no socket exists.
+`inject()` accepts `{ method, url, payload, headers, cookies, remoteAddress }`. `remoteAddress` is what the handler sees as `req.ip`; without it `req.ip` is `undefined`, since no socket exists. `payload` is sent the way `fetch()` would send it: a string as `text/plain`, `FormData` as `multipart/form-data` (so `upload()` sees the files), `URLSearchParams` as a urlencoded form, a `Blob` with its own type, bytes (`ArrayBuffer`, typed arrays) as `application/octet-stream`, and any other value as JSON. A `content-type` in `headers` wins.
 
 Because it returns a standard `Response`, the status property is **`res.status`**, not Fastify's `res.statusCode`. `res.statusCode` is `undefined`, so `expect(res.statusCode).toBe(200)` fails rather than silently passing. Body access is async: `await res.json()` / `await res.text()`.
 

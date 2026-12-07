@@ -4,6 +4,7 @@ import * as v from "valibot";
 import { describe, expectTypeOf, it } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/app.js";
+import type { UploadedFile } from "../src/plugins/upload.js";
 import type { CelsianRequest, ExtractRouteParams, InferQuery, TypedCelsianRequest } from "../src/types.js";
 
 // ─── ExtractRouteParams utility type tests ───
@@ -745,5 +746,14 @@ describe("documented examples infer parsedBody", () => {
       const { name, email } = req.parsedBody;
       return reply.status(201).json({ name, email });
     });
+  });
+});
+
+// ─── upload() fields on the request ───
+
+describe("upload() request fields", () => {
+  it("types req.files and req.fields without a cast", () => {
+    expectTypeOf<CelsianRequest["files"]>().toEqualTypeOf<UploadedFile[] | undefined>();
+    expectTypeOf<CelsianRequest["fields"]>().toEqualTypeOf<Record<string, string> | undefined>();
   });
 });

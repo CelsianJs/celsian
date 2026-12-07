@@ -87,6 +87,7 @@ versions ignored `body:` silently and sent the request empty.
 
 ```ts
 // Correct: an object is JSON-stringified and content-type is set for you.
+// FormData, URLSearchParams, Blob and bytes are sent as they are, as fetch() sends them.
 const res = await app.inject({ method: 'POST', url: '/users', payload: { name: 'Ada' } });
 
 // The same request: `body` is another name for `payload`.

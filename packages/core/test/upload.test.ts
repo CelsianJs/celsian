@@ -40,7 +40,7 @@ describe("Upload Plugin", () => {
     const app = createApp();
     await app.register(upload(), { encapsulate: false });
     app.post("/upload", (req, reply) => {
-      const files = (req as Record<string, unknown>).files as UploadedFile[];
+      const files = req.files ?? [];
       return reply.json({
         count: files.length,
         name: files[0]?.fileName,
@@ -66,7 +66,7 @@ describe("Upload Plugin", () => {
     const app = createApp();
     await app.register(upload(), { encapsulate: false });
     app.post("/upload", (req, reply) => {
-      const files = (req as Record<string, unknown>).files as UploadedFile[];
+      const files = req.files ?? [];
       return reply.json({
         count: files.length,
         names: files.map((f) => f.fileName),
@@ -154,8 +154,8 @@ describe("Upload Plugin", () => {
     const app = createApp();
     await app.register(upload(), { encapsulate: false });
     app.post("/upload", (req, reply) => {
-      const files = (req as Record<string, unknown>).files as UploadedFile[];
-      const fields = (req as Record<string, unknown>).fields as Record<string, string>;
+      const files = req.files ?? [];
+      const fields = req.fields ?? {};
       return reply.json({
         fileCount: files.length,
         fileName: files[0]?.fileName,
@@ -182,8 +182,8 @@ describe("Upload Plugin", () => {
     const app = createApp();
     await app.register(upload(), { encapsulate: false });
     app.post("/upload", (req, reply) => {
-      const files = (req as Record<string, unknown>).files as UploadedFile[];
-      const fields = (req as Record<string, unknown>).fields as Record<string, string>;
+      const files = req.files ?? [];
+      const fields = req.fields ?? {};
       return reply.json({
         fileCount: files.length,
         fieldCount: Object.keys(fields).length,
@@ -204,8 +204,8 @@ describe("Upload Plugin", () => {
     const app = createApp();
     await app.register(upload(), { encapsulate: false });
     app.post("/data", (req, reply) => {
-      const files = (req as Record<string, unknown>).files as UploadedFile[];
-      const fields = (req as Record<string, unknown>).fields as Record<string, string>;
+      const files = req.files ?? [];
+      const fields = req.fields ?? {};
       return reply.json({
         fileCount: files.length,
         fieldCount: Object.keys(fields).length,
@@ -232,7 +232,7 @@ describe("Upload Plugin", () => {
     const app = createApp();
     await app.register(upload(), { encapsulate: false });
     app.post("/upload", (req, reply) => {
-      const files = (req as Record<string, unknown>).files as UploadedFile[];
+      const files = req.files ?? [];
       const ab = files[0]?.arrayBuffer();
       return reply.json({
         size: files[0]?.size,

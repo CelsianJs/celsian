@@ -294,8 +294,8 @@ describe("upload plugin hardening", () => {
     const app = createApp();
     await app.register(upload(options), { encapsulate: false });
     app.post("/upload", (req, reply) => {
-      const files = (req as Record<string, unknown>).files as UploadedFile[];
-      const fields = (req as Record<string, unknown>).fields as Record<string, string>;
+      const files = req.files ?? [];
+      const fields = req.fields ?? {};
       return reply.json({
         names: files.map((f) => f.fileName),
         raw: files.map((f) => f.rawFileName),

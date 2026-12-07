@@ -113,6 +113,15 @@ export interface UploadOptions {
   allowedMimeTypes?: string[];
 }
 
+declare module "../types.js" {
+  interface CelsianRequest {
+    /** Files from a multipart body. Set by `upload()`, and `undefined` on routes outside its scope. */
+    files?: UploadedFile[];
+    /** The non-file fields of a multipart body. Set by `upload()`, like `files`. */
+    fields?: Record<string, string>;
+  }
+}
+
 export interface UploadedFile {
   fieldName: string;
   /**
@@ -139,14 +148,14 @@ export interface UploadedFile {
  * File upload plugin that parses multipart/form-data requests.
  *
  * Populates `request.files` (array of UploadedFile) and `request.fields`
- * (record of string values) on requests with multipart content type.
+ * (record of string values) on requests with multipart content type, and
+ * sets both empty on every other request the plugin's scope sees.
  *
  * @example
  * ```ts
  * app.register(upload({ maxFileSize: 5 * 1024 * 1024 }));
  * app.post('/upload', (req) => {
- *   const files = req.files as UploadedFile[];
- *   return { uploaded: files.length };
+ *   return { uploaded: req.files?.length ?? 0 };
  * });
  * ```
  */
@@ -159,8 +168,8 @@ export function upload(options: UploadOptions = {}): PluginFunction {
     app.addHook("preHandler", async (request: CelsianRequest, _reply: CelsianReply) => {
       if (mediaTypeEssence(request.headers.get("content-type")) !== "multipart/form-data") {
         // Not a multipart request, initialize empty arrays/objects so consumers can safely check
-        (request as Record<string, unknown>).files = [];
-        (request as Record<string, unknown>).fields = Object.create(null);
+        request.files = [];
+        request.fields = Object.create(null);
         return;
       }
 
@@ -181,8 +190,8 @@ export function upload(options: UploadOptions = {}): PluginFunction {
           formData = await request.formData();
         } catch {
           // Could not parse, treat as empty
-          (request as Record<string, unknown>).files = files;
-          (request as Record<string, unknown>).fields = fields;
+          request.files = files;
+          request.fields = fields;
           return;
         }
       }
@@ -277,8 +286,8 @@ export function upload(options: UploadOptions = {}): PluginFunction {
         });
       }
 
-      (request as Record<string, unknown>).files = files;
-      (request as Record<string, unknown>).fields = fields;
+      request.files = files;
+      request.fields = fields;
     });
   };
 }

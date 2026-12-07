@@ -114,7 +114,7 @@ describe("body parsing goes by the essence", () => {
   it("upload() takes a multipart body whose type is spelled in capitals", async () => {
     const app = createApp({ logger: false });
     await app.register(upload(), { encapsulate: false });
-    app.post("/u", (req) => ({ files: (req.files as unknown[]).length }));
+    app.post("/u", (req) => ({ files: req.files?.length }));
     const form = new FormData();
     form.append("f", new Blob(["hello"]), "a.txt");
     const probe = new Request("http://x/", { method: "POST", body: form });

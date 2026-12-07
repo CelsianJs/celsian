@@ -9,7 +9,15 @@ export interface InjectOptions {
   method?: RouteMethod;
   url: string;
   headers?: Record<string, string>;
-  /** The request body. An object is sent as JSON, a string as text/plain. */
+  /**
+   * The request body. A string is sent as `text/plain`. `FormData`,
+   * `URLSearchParams`, `Blob`, `ArrayBuffer`, typed arrays and `ReadableStream`
+   * are sent as they are, as `fetch()` would send them: FormData as
+   * `multipart/form-data` with its boundary, URLSearchParams as
+   * `application/x-www-form-urlencoded`, a Blob with its own type, and bytes as
+   * `application/octet-stream`. Any other value is sent as JSON. A
+   * `content-type` in `headers` always wins.
+   */
   payload?: unknown;
   /** Another name for `payload`, as in Fastify's inject. Passing both is an error. */
   body?: unknown;
@@ -56,26 +64,30 @@ export function createInject(app: CelsianApp) {
     }
     const payload = options.payload !== undefined ? options.payload : options.body;
 
-    let body: string | undefined;
+    let body: RequestInit["body"];
     if (payload !== undefined) {
       if (typeof payload === "string") {
         body = payload;
-        if (!headers.has("content-type")) {
-          headers.set("content-type", "text/plain");
-        }
+        if (!headers.has("content-type")) headers.set("content-type", "text/plain");
+      } else if (payload instanceof FormData || payload instanceof URLSearchParams || payload instanceof Blob) {
+        // The Request sets the content type: multipart with its boundary,
+        // urlencoded, or the Blob's own type.
+        body = payload;
+      } else if (payload instanceof ArrayBuffer || ArrayBuffer.isView(payload)) {
+        body = payload as ArrayBuffer;
+        if (!headers.has("content-type")) headers.set("content-type", "application/octet-stream");
+      } else if (payload instanceof ReadableStream) {
+        body = payload;
       } else {
         body = JSON.stringify(payload);
-        if (!headers.has("content-type")) {
-          headers.set("content-type", "application/json");
-        }
+        if (!headers.has("content-type")) headers.set("content-type", "application/json");
       }
     }
 
-    const request = new Request(url, {
-      method,
-      headers,
-      body,
-    });
+    const init: RequestInit & { duplex?: "half" } = { method, headers, body };
+    // A streamed body needs half duplex in Node's fetch implementation.
+    if (body instanceof ReadableStream) init.duplex = "half";
+    const request = new Request(url, init);
 
     return app.handle(setRemoteAddress(request, options.remoteAddress));
   };
