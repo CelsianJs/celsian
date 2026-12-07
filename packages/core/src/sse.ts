@@ -22,7 +22,8 @@ export interface SSEStreamOptions {
   /**
    * Queued size, in bytes, past which the client counts as too slow: the
    * channel is closed, its queued frames are dropped, and `onClose` runs
-   * (default: 8 MiB). `Infinity` turns the bound off.
+   * (default: 8 MiB). The cap is independent of `highWaterMark` and includes
+   * keepalive pings. `Infinity` turns the bound off.
    */
   maxBufferedBytes?: number;
   /** Custom headers to include */
@@ -33,6 +34,27 @@ export interface SSEStreamOptions {
 
 // Module-level singleton, avoids per-channel allocation
 const encoder = new TextEncoder();
+const NON_ASCII = /[\u0080-\uffff]/;
+
+/** Count bytes before encoding, including U+FFFD for an unpaired surrogate. */
+function utf8ByteLength(frame: string): number {
+  if (!NON_ASCII.test(frame)) return frame.length;
+  let bytes = frame.length;
+  for (let i = 0; i < frame.length; i++) {
+    const unit = frame.charCodeAt(i);
+    if (unit < 0x80) continue;
+    if (unit < 0x800) {
+      bytes++;
+      continue;
+    }
+    bytes += 2;
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = frame.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+    }
+  }
+  return bytes;
+}
 
 /**
  * Strip line terminators from a single-line SSE field.
@@ -101,7 +123,8 @@ export interface SSEChannel {
   /**
    * Send an SSE event to the client. Returns `false` once the frames waiting
    * for a slow client reach `highWaterMark` (and when the channel is closed);
-   * await `drain()` before sending more. The frame is queued either way.
+   * await `drain()` before sending more. Past the cap, the frame and the
+   * rest of the queue are dropped.
    */
   send(event: SSEEvent): boolean;
   /** Send raw data (shorthand for `send({ data })`) */
@@ -112,8 +135,8 @@ export interface SSEChannel {
    */
   drain(): Promise<void>;
   /**
-   * Bytes sent but not yet taken by the client's connection (frames not yet
-   * encoded count one byte per UTF-16 code unit).
+   * UTF-8 bytes queued in pending or Web streams. On Node, the response's
+   * write buffer reports the queued wire bytes, including HTTP framing.
    */
   readonly bufferedAmount: number;
   /** Close the SSE stream */
@@ -184,12 +207,15 @@ export function createSSEStream(request: Request, options?: SSEStreamOptions): S
   let target: SSENodeTarget | undefined;
   let drainWaiters: Array<() => void> = [];
 
-  function emit(frame: string): void {
+  function emit(frame: string): number {
     if (mode === PENDING) {
       pending.push(frame);
-      pendingSize += frame.length;
+      pendingSize += utf8ByteLength(frame);
     } else if (mode === WEB) controller.enqueue(encoder.encode(frame));
     else (target as SSENodeTarget).write(frame);
+    const queued = buffered();
+    if (queued > maxBufferedBytes) overflow();
+    return queued;
   }
 
   /** Bytes the client's connection has not taken yet. */
@@ -237,6 +263,8 @@ export function createSSEStream(request: Request, options?: SSEStreamOptions): S
       },
       cancel() {
         cancelled = true;
+        pending = [];
+        pendingSize = 0;
         close();
       },
     },
@@ -320,14 +348,8 @@ export function createSSEStream(request: Request, options?: SSEStreamOptions): S
     send(event: SSEEvent) {
       if (!isOpen) return false;
       lastActivity = Date.now();
-      emit(formatSSEEvent(event));
-      const queued = buffered();
-      if (queued < highWaterMark) return true;
-      if (queued > maxBufferedBytes) {
-        overflow();
-        return false;
-      }
-      return !full(queued);
+      const queued = emit(formatSSEEvent(event));
+      return isOpen && !full(queued);
     },
     sendData(data: unknown) {
       return this.send({ data });

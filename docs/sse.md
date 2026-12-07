@@ -97,7 +97,7 @@ cleanup timer.
 | `send(event)` | Queues one `SSEEvent`. Returns `false` once the client is not keeping up (see below), or after the channel closed. |
 | `sendData(data)` | Shorthand for `send({ data })`. |
 | `drain()` | Resolves when the queued frames fall below `highWaterMark`, or the channel closes. |
-| `bufferedAmount` | Bytes sent but not yet taken by the client's connection. |
+| `bufferedAmount` | Queued UTF-8 frame bytes before attachment or on Web streams. On Node, bytes queued in the HTTP response buffer, including framing. |
 | `close()` | Ends the stream. |
 | `response` | The `Response` to return from the handler. |
 | `open` | `false` once the client disconnects or `close()` was called. |
@@ -118,7 +118,7 @@ cleanup timer.
 | --- | --- | --- |
 | `pingInterval` | `30000` | Comment-frame keepalive. Stops proxies idling the connection out. |
 | `highWaterMark` | `16384` | Queued bytes at which `send()` returns `false` and `drain()` waits. |
-| `maxBufferedBytes` | `8388608` (8 MiB) | Queued bytes past which the client counts as too slow: the channel closes, its queued frames are dropped and `onClose` runs. `Infinity` turns the bound off. |
+| `maxBufferedBytes` | `8388608` (8 MiB) | Queued bytes past which the client counts as too slow: the channel closes, its queued frames are dropped and `onClose` runs. Applies before attachment and to keepalive pings, independently of `highWaterMark`. `Infinity` turns the bound off. |
 | `headers` | none | Extra response headers. |
 | `onClose` | none | Called once when the channel closes for any reason: `close()`, the client disconnecting, the hub's idle sweep, or `hub.closeAll()`. |
 
