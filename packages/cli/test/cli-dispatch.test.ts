@@ -1,6 +1,6 @@
 // @celsian/cli -- argv parsing, per-command help, exit codes and JSON output
 
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -150,6 +150,34 @@ describe("runCli: help and dispatch", () => {
     const { code, stderr } = await cli(["build", "--format", "umd"]);
     expect(code).toBe(1);
     expect(stderr).toContain("--format must be one of esm, cjs, iife");
+  });
+
+  it("build --json prints one document with the output files", async () => {
+    const dir = join(TMP_DIR, "build-json");
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src", "index.ts"), "export const answer: number = 42;\n");
+    const { code, stdout } = await cli(["build", "--json"], dir).finally(() =>
+      rmSync(TMP_DIR, { recursive: true, force: true }),
+    );
+    expect(code).toBe(0);
+    const doc = JSON.parse(stdout);
+    expect(doc).toMatchObject({ ok: true, entry: join("src", "index.ts"), outdir: "dist", format: "esm" });
+    expect(doc.outputs).toEqual([{ file: join("dist", "index.js"), bytes: expect.any(Number) }]);
+    expect(doc.outputs[0].bytes).toBeGreaterThan(0);
+  });
+
+  it("build --json reports a failed build as BUILD_FAILED with exit 1", async () => {
+    const dir = join(TMP_DIR, "build-json-fail");
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src", "index.ts"), "export const = ;\n");
+    const { code, stdout } = await cli(["build", "--json"], dir).finally(() =>
+      rmSync(TMP_DIR, { recursive: true, force: true }),
+    );
+    expect(code).toBe(1);
+    expect(JSON.parse(stdout)).toEqual({
+      ok: false,
+      error: { code: "BUILD_FAILED", message: expect.stringContaining("index.ts") },
+    });
   });
 
   it("prints usage errors as JSON under --json", async () => {

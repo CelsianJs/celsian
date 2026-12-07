@@ -210,11 +210,13 @@ export const COMMANDS: Command[] = [
         { name: "platform", value: "platform", description: "node (default), browser or neutral" },
         { name: "minify", description: "Minify output" },
         { name: "verbose", description: "List each elided side-effect-only import" },
+        JSON_FLAG,
       ],
       notes: ["Requires esbuild: npm install -D esbuild"],
     },
     async run(args) {
-      printBanner();
+      const json = booleanFlag(args, "json");
+      if (!json) printBanner();
       await buildCommand({
         entry: stringFlag(args, "entry") ?? "src/index.ts",
         outdir: stringFlag(args, "outdir") ?? "dist/",
@@ -223,6 +225,7 @@ export const COMMANDS: Command[] = [
         minify: booleanFlag(args, "minify"),
         platform: oneOf("platform", stringFlag(args, "platform") ?? "node", ["node", "browser", "neutral"]),
         verbose: booleanFlag(args, "verbose"),
+        json,
       });
     },
   },
@@ -267,7 +270,7 @@ export function topLevelHelp(): string {
     "    --help         Show this help",
     "",
     '  Run "celsian <command> --help" for a command\'s options.',
-    "  routes, openapi, validate, generate and create accept --json for machine-readable output.",
+    "  routes, openapi, validate, build, generate and create accept --json for machine-readable output.",
     "",
   );
   return lines.join("\n");
