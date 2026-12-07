@@ -288,12 +288,14 @@ import { rateLimit } from '@celsian/rate-limit';
 
 // Apply rate limiting only to auth routes
 async function authRoutes(app) {
-  // trustProxy: true reads the client IP from X-Forwarded-For (required behind a
-  // proxy, or pass a keyGenerator: without one of them rateLimit() throws).
+  // trustedProxies lists the CIDRs of the proxies you run, so X-Forwarded-For is
+  // read only when one of them sent the request. rateLimit() needs it, a
+  // keyGenerator or trustProxy, and throws without one. trustProxy: true trusts
+  // the header from anyone, so a client that reaches the app directly can
+  // rotate it and get a fresh bucket each time.
   // encapsulate: false states app-wide intent explicitly. It is NOT required for
-  // the limiter to run: since 0.6.0 an un-prefixed plugin is app-wide either way.
-  // Measured identical both ways: 200,200,200,200,200,429,429,429.
-  await app.register(rateLimit({ max: 5, window: 60_000, trustProxy: true }), { encapsulate: false });
+  // the limiter to run: an un-prefixed plugin is app-wide either way.
+  await app.register(rateLimit({ max: 5, window: 60_000, trustedProxies: ['10.0.0.0/8'] }), { encapsulate: false });
 
   app.post('/login', loginHandler);
   app.post('/register', registerHandler);

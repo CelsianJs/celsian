@@ -298,7 +298,7 @@ Serves an OpenAPI 3.1 JSON spec at `/docs/openapi.json` and a Swagger UI at `/do
 | Package | Global Registration | Scoped Registration (inside a feature plugin) |
 | ------- | ------------------- | ------------------- |
 | `@celsian/jwt` | `app.register(jwt({ secret }))` | N/A |
-| `@celsian/rate-limit` | `app.register(rateLimit({ max: 100, window: 60_000, trustProxy: true }), { encapsulate: false })` | `app.register(rateLimit({ max: 50, window: 60_000, trustProxy: true }), { encapsulate: false })` |
+| `@celsian/rate-limit` | `app.register(rateLimit({ max: 100, window: 60_000, trustedProxies: ['10.0.0.0/8'] }), { encapsulate: false })` | `app.register(rateLimit({ max: 50, window: 60_000, trustedProxies: ['10.0.0.0/8'] }), { encapsulate: false })` |
 | `@celsian/compress` | `app.register(compress({ threshold: 1024 }), { encapsulate: false })` | `app.register(compress(), { encapsulate: false })` |
 
 **How scope works:** rate-limit and compress install their logic as an `onRequest`
@@ -328,9 +328,10 @@ A common pattern is to group routes, hooks, and services into a feature plugin:
 ```typescript
 async function usersFeature(app) {
   // Scoped rate limit: use { encapsulate: false } so the onRequest hook
-  // applies to routes registered in this plugin context. trustProxy reads the
-  // client IP from X-Forwarded-For (or pass a keyGenerator); one is required.
-  await app.register(rateLimit({ max: 50, window: 60_000, trustProxy: true }), { encapsulate: false });
+  // applies to routes registered in this plugin context. trustedProxies (the
+  // CIDRs of your own proxies) says whose X-Forwarded-For to believe; a
+  // keyGenerator works too, and one of them is required.
+  await app.register(rateLimit({ max: 50, window: 60_000, trustedProxies: ['10.0.0.0/8'] }), { encapsulate: false });
 
   // Routes
   app.get('/users', listUsers);
@@ -342,7 +343,7 @@ async function usersFeature(app) {
 
 async function ordersFeature(app) {
   // Different rate limit for orders
-  await app.register(rateLimit({ max: 20, window: 60_000, trustProxy: true }), { encapsulate: false });
+  await app.register(rateLimit({ max: 20, window: 60_000, trustedProxies: ['10.0.0.0/8'] }), { encapsulate: false });
 
   app.get('/orders', listOrders);
   app.post('/orders', createOrder);
