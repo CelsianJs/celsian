@@ -35,7 +35,9 @@ Any MCP client that launches stdio servers works the same way: the command is `n
 | `search_docs` | `query`, `limit?` | The best-matching sections of the installed Celsian package READMEs and the project's `AGENTS.md` |
 | `read_doc` | `name` | One README in full (`@celsian/core`, or just `core`) or `AGENTS.md` |
 
-A request that fails validation is a normal result with `valid: false`. A missing entry, an app that fails to load, or a path no route matches comes back as an error result carrying the CLI's `{ code, message }`.
+`list_routes`, `get_openapi` and `validate_request` advertise an `outputSchema` and return their answers in `structuredContent`. The same JSON is still available as a text block in `content` for clients that read text. The documentation tools return text.
+
+A matched request that fails validation is a normal result with `ok: false` and `valid: false`. A missing entry, an app that fails to load, or a path no route matches comes back with `isError: true` and the CLI's `{ ok: false, error: { code, message } }` as text.
 
 ## How it works
 

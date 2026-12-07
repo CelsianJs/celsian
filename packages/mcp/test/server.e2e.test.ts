@@ -1,10 +1,11 @@
 // @celsian/mcp -- end to end: the official MCP SDK client, over stdio, against
 // the built server and a project scaffolded from the rest-api template.
 //
-// Requires a build first (CI runs `pnpm build` before `pnpm test`): the server
-// is started from dist exactly as `npx @celsian/mcp` would start it.
+// Requires a build first (CI runs `pnpm build` before `pnpm test`). To run
+// against tarballs, set CELSIAN_MCP_PACKED_CONSUMER to a directory with the
+// packed MCP, CLI, and fixture dependencies installed, including tsx.
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -14,10 +15,18 @@ import { scaffold } from "../../create-celsian/src/scaffold.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../../..");
-const SERVER = join(REPO_ROOT, "packages/mcp/dist/index.js");
+const packedConsumer = process.env.CELSIAN_MCP_PACKED_CONSUMER;
+const packedModules = packedConsumer && resolve(packedConsumer, "node_modules");
+const SERVER = packedModules
+  ? join(packedModules, "@celsian/mcp/dist/index.js")
+  : join(REPO_ROOT, "packages/mcp/dist/index.js");
 const TIMEOUT = 120_000;
 
-type ToolResult = { content: Array<{ type: string; text: string }>; isError?: boolean };
+type ToolResult = {
+  content: Array<{ type: string; text: string }>;
+  structuredContent?: Record<string, unknown>;
+  isError?: boolean;
+};
 
 let workRoot: string;
 let projectDir: string;
@@ -29,6 +38,13 @@ async function call(name: string, args: Record<string, unknown> = {}): Promise<T
 
 const parse = (result: ToolResult) => JSON.parse(result.content[0]?.text ?? "null");
 
+function structuredAnswer(result: ToolResult) {
+  expect(result.isError).toBeUndefined();
+  expect(result.structuredContent).toBeDefined();
+  expect(result.content).toEqual([{ type: "text", text: JSON.stringify(result.structuredContent, null, 2) }]);
+  return parse(result);
+}
+
 beforeAll(async () => {
   const originalCwd = process.cwd();
   workRoot = mkdtempSync(join(REPO_ROOT, ".tmp-mcp-e2e-"));
@@ -39,17 +55,26 @@ beforeAll(async () => {
     process.chdir(originalCwd);
   }
   projectDir = join(workRoot, "app");
-  // Resolve the workspace builds, as `npm install` would resolve released ones.
-  mkdirSync(join(projectDir, "node_modules/@celsian"), { recursive: true });
-  symlinkSync(join(REPO_ROOT, "packages/celsian"), join(projectDir, "node_modules/celsian"));
-  for (const name of ["core", "schema", "cli"]) {
-    symlinkSync(join(REPO_ROOT, "packages", name), join(projectDir, "node_modules/@celsian", name));
+  if (packedModules) {
+    symlinkSync(packedModules, join(projectDir, "node_modules"), "junction");
+  } else {
+    mkdirSync(join(projectDir, "node_modules/@celsian"), { recursive: true });
+    symlinkSync(join(REPO_ROOT, "packages/celsian"), join(projectDir, "node_modules/celsian"));
+    for (const name of ["core", "schema", "cli"]) {
+      symlinkSync(join(REPO_ROOT, "packages", name), join(projectDir, "node_modules/@celsian", name));
+    }
   }
   // A second entry, to check per-call entry selection.
   writeFileSync(
     join(projectDir, "src/admin.ts"),
     "import { createApp } from 'celsian';\nexport const app = createApp();\napp.delete('/cache', () => null);\n",
   );
+  for (const entry of ["custom", "invalid"]) {
+    copyFileSync(
+      join(REPO_ROOT, "packages/cli/test/fixtures/openapi-plugin/src", `${entry}.ts`),
+      join(projectDir, "src", `${entry}.ts`),
+    );
+  }
 
   client = new Client({ name: "celsian-mcp-e2e", version: "1.0.0" });
   await client.connect(
@@ -80,8 +105,50 @@ describe("@celsian/mcp over stdio", () => {
       if (!readsDocs) {
         expect(tool.annotations).toMatchObject({ destructiveHint: true, idempotentHint: false });
         expect(tool.description).toContain("trusted projects");
+      } else {
+        expect(tool.outputSchema).toBeUndefined();
       }
     }
+    const schemas = Object.fromEntries(tools.map((tool) => [tool.name, tool.outputSchema]));
+    expect(schemas.list_routes).toMatchObject({
+      type: "object",
+      properties: {
+        routes: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { schemas: { type: "array" }, description: { type: "string" } },
+            required: ["method", "url", "kind", "schemas"],
+          },
+        },
+      },
+      required: ["ok", "entry", "export", "routes"],
+    });
+    expect(schemas.get_openapi).toMatchObject({
+      type: "object",
+      properties: {
+        source: { enum: ["served", "generated"] },
+        url: { type: "string" },
+        note: { type: "string" },
+        document: { type: "object", required: ["openapi", "info", "paths"], additionalProperties: {} },
+      },
+      required: ["ok", "entry", "source", "document"],
+    });
+    expect(schemas.validate_request).toMatchObject({
+      type: "object",
+      properties: {
+        params: { type: "object", additionalProperties: { type: "string" } },
+        checked: {
+          properties: {
+            body: {
+              required: ["valid", "issues"],
+              properties: { issues: { items: { required: ["path", "message"] } } },
+            },
+          },
+        },
+      },
+      required: ["ok", "entry", "matched", "route", "params", "valid", "checked"],
+    });
     const validate = tools.find((t) => t.name === "validate_request");
     expect(validate?.inputSchema.required).toEqual(["method", "path"]);
   });
@@ -90,8 +157,7 @@ describe("@celsian/mcp over stdio", () => {
     "list_routes returns the scaffolded app's route table",
     async () => {
       const result = await call("list_routes");
-      expect(result.isError).toBeUndefined();
-      const { ok, entry, routes } = parse(result);
+      const { ok, entry, routes } = structuredAnswer(result);
       expect(ok).toBe(true);
       expect(entry).toBe("src/index.ts");
       expect(routes).toEqual(
@@ -108,7 +174,7 @@ describe("@celsian/mcp over stdio", () => {
   it(
     "list_routes honours a per-call entry",
     async () => {
-      const { routes } = parse(await call("list_routes", { entry: "src/admin.ts" }));
+      const { routes } = structuredAnswer(await call("list_routes", { entry: "src/admin.ts" }));
       expect(routes).toEqual([{ method: "DELETE", url: "/cache", kind: "serverless", schemas: [] }]);
     },
     TIMEOUT,
@@ -117,7 +183,7 @@ describe("@celsian/mcp over stdio", () => {
   it(
     "get_openapi returns the document with the body schema",
     async () => {
-      const { ok, source, document } = parse(await call("get_openapi"));
+      const { ok, source, document } = structuredAnswer(await call("get_openapi"));
       expect(ok).toBe(true);
       expect(source).toBe("generated");
       expect(document.openapi).toBe("3.1.0");
@@ -128,15 +194,33 @@ describe("@celsian/mcp over stdio", () => {
   );
 
   it(
-    "validate_request reports a valid body, an invalid one, and an unknown route",
+    "get_openapi preserves the served URL and generation fallback note",
+    async () => {
+      const served = structuredAnswer(await call("get_openapi", { entry: "src/custom.ts" }));
+      expect(served).toMatchObject({
+        source: "served",
+        url: "/v1/spec",
+        document: { info: { title: "Custom API" } },
+      });
+
+      const fallback = structuredAnswer(await call("get_openapi", { entry: "src/invalid.ts" }));
+      expect(fallback).toMatchObject({
+        source: "generated",
+        note: "GET /v1/docs/openapi.json did not return an OpenAPI document",
+      });
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "validate_request reports valid, invalid, and unchecked matches",
     async () => {
       const valid = await call("validate_request", {
         method: "POST",
         path: "/users",
         body: { name: "Ada", email: "ada@example.com" },
       });
-      expect(valid.isError).toBeUndefined();
-      expect(parse(valid)).toMatchObject({ ok: true, matched: true, valid: true, route: { url: "/users" } });
+      expect(structuredAnswer(valid)).toMatchObject({ ok: true, matched: true, valid: true, route: { url: "/users" } });
 
       // The same body sent as a JSON-encoded string, as many clients do.
       const encoded = await call("validate_request", {
@@ -144,21 +228,42 @@ describe("@celsian/mcp over stdio", () => {
         path: "/users",
         body: JSON.stringify({ name: "Ada", email: "ada@example.com" }),
       });
-      expect(parse(encoded)).toMatchObject({ ok: true, matched: true, valid: true });
+      expect(structuredAnswer(encoded)).toEqual(parse(valid));
 
       // Failing validation is an answer, not a tool error.
       const invalid = await call("validate_request", { method: "POST", path: "/users", body: { name: "Ada" } });
-      expect(invalid.isError).toBeUndefined();
-      const result = parse(invalid);
+      const result = structuredAnswer(invalid);
+      expect(result.ok).toBe(false);
       expect(result.valid).toBe(false);
       expect(result.checked.body.issues.map((i: { path: string }) => i.path)).toContain("email");
 
+      const noSchema = await call("validate_request", { method: "GET", path: "/users/1" });
+      expect(structuredAnswer(noSchema)).toMatchObject({ params: { id: "1" }, checked: {} });
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "CLI tool failures preserve their text JSON error and isError",
+    async () => {
       const unknown = await call("validate_request", { method: "PATCH", path: "/users/1" });
       expect(unknown.isError).toBe(true);
+      expect(unknown.structuredContent).toBeUndefined();
       expect(parse(unknown).error).toEqual({
         code: "NO_ROUTE",
         message: "No PATCH route for /users/1 (it accepts GET, HEAD, PUT, DELETE)",
       });
+
+      for (const name of ["list_routes", "get_openapi", "validate_request"]) {
+        const args = name === "validate_request" ? { method: "GET", path: "/" } : {};
+        const missing = await call(name, { ...args, entry: "src/missing.ts" });
+        expect(missing.isError).toBe(true);
+        expect(missing.structuredContent).toBeUndefined();
+        expect(parse(missing)).toEqual({
+          ok: false,
+          error: { code: "ENTRY_NOT_FOUND", message: "Entry file not found: src/missing.ts" },
+        });
+      }
     },
     TIMEOUT,
   );
@@ -167,6 +272,7 @@ describe("@celsian/mcp over stdio", () => {
     const result = await call("search_docs", { query: "inject payload" });
     const text = result.content[0]?.text ?? "";
     expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toBeUndefined();
     const [core, guide] = text.split("\n\n---\n\n");
     expect(core).toMatch(/^## @celsian\/core: Testing with `inject\(\)`\n\n`app\.inject\(\)` runs a request/);
     expect(core).toContain("payload");
@@ -176,6 +282,7 @@ describe("@celsian/mcp over stdio", () => {
 
   it("read_doc returns a README by short name and lists docs for an unknown name", async () => {
     const core = await call("read_doc", { name: "core" });
+    expect(core.structuredContent).toBeUndefined();
     expect(core.content[0]?.text).toContain("# @celsian/core");
     expect(core.content[0]?.text).toMatch(/<!-- @celsian\/core@\d+\.\d+\.\d+ -->/);
 

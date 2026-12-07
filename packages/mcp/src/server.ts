@@ -30,10 +30,6 @@ const projectExecution = {
 
 const loadsProject = "Use with trusted projects only. Executes the entry module and plugin registration.";
 
-function json(value: unknown, isError = false): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }], ...(isError ? { isError } : {}) };
-}
-
 function text(value: string, isError = false): CallToolResult {
   return { content: [{ type: "text", text: value }], ...(isError ? { isError } : {}) };
 }
@@ -44,7 +40,10 @@ async function cli(args: string[], cwd: string): Promise<CallToolResult> {
     const { exitCode, json: result } = await runCelsian(args, cwd);
     // validate exits 1 for a request that fails validation, which is an
     // answer, not a tool failure. Only `{ ok: false, error }` is an error.
-    return json(result, exitCode !== 0 && "error" in result);
+    const isError = exitCode !== 0 && "error" in result;
+    const legacy = text(JSON.stringify(result, null, 2), isError);
+    // The advertised schemas describe answers. CLI and transport failures keep their text error payload.
+    return isError ? legacy : { ...legacy, structuredContent: result };
   } catch (error) {
     return text((error as Error).message, true);
   }
@@ -54,6 +53,19 @@ const entryParam = z
   .string()
   .optional()
   .describe("Entry file that exports the app, relative to the project (default: src/index.ts, src/app.ts, ...)");
+
+const routeSummary = z.strictObject({
+  method: z.string(),
+  url: z.string(),
+  kind: z.string(),
+  schemas: z.array(z.enum(["params", "querystring", "body", "response"])),
+  description: z.string().optional(),
+});
+
+const requestPartCheck = z.strictObject({
+  valid: z.boolean(),
+  issues: z.array(z.strictObject({ path: z.string(), message: z.string() })),
+});
 
 /** Build the server. Connect it to a transport with `server.connect(transport)`. */
 export function createCelsianMcpServer(options: CelsianMcpOptions = {}): McpServer {
@@ -75,6 +87,12 @@ export function createCelsianMcpServer(options: CelsianMcpOptions = {}): McpServ
       title: "List routes",
       description: `List registered routes with methods, URL patterns, kinds and schemas. ${loadsProject}`,
       inputSchema: { entry: entryParam },
+      outputSchema: z.strictObject({
+        ok: z.literal(true),
+        entry: z.string(),
+        export: z.enum(["default", "app"]),
+        routes: z.array(routeSummary),
+      }),
       annotations: projectExecution,
     },
     async ({ entry }) => cli(["routes", ...entryArgs(entry)], cwd),
@@ -86,6 +104,19 @@ export function createCelsianMcpServer(options: CelsianMcpOptions = {}): McpServ
       title: "Get OpenAPI document",
       description: `Read the app's OpenAPI document or generate it from the route table. ${loadsProject} May run the document handler and request hooks.`,
       inputSchema: { entry: entryParam },
+      outputSchema: z.strictObject({
+        ok: z.literal(true),
+        entry: z.string(),
+        source: z.enum(["served", "generated"]),
+        url: z.string().optional(),
+        note: z.string().optional(),
+        // Match the CLI's document envelope and allow full OpenAPI objects and vendor extensions.
+        document: z.looseObject({
+          openapi: z.string().regex(/^3\.\d+\.\d+$/),
+          info: z.looseObject({ title: z.string(), version: z.string() }),
+          paths: z.record(z.string(), z.unknown()),
+        }),
+      }),
       annotations: projectExecution,
     },
     async ({ entry }) => cli(["openapi", ...entryArgs(entry)], cwd),
@@ -106,6 +137,19 @@ export function createCelsianMcpServer(options: CelsianMcpOptions = {}): McpServ
         query: z.string().optional().describe("Query string, e.g. page=2&limit=10"),
         entry: entryParam,
       },
+      outputSchema: z.strictObject({
+        ok: z.boolean(),
+        entry: z.string(),
+        matched: z.literal(true),
+        route: routeSummary,
+        params: z.record(z.string(), z.string()),
+        valid: z.boolean(),
+        checked: z.strictObject({
+          params: requestPartCheck.optional(),
+          querystring: requestPartCheck.optional(),
+          body: requestPartCheck.optional(),
+        }),
+      }),
       annotations: projectExecution,
     },
     async ({ method, path, body, query, entry }) => {
