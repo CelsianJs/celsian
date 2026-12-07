@@ -128,7 +128,7 @@ import { cors, csrf, security, openapi } from '@celsian/core';
 
 await app.register(cors({ origin: 'https://example.com', credentials: true }), { encapsulate: false });
 await app.register(security({ hsts: { maxAge: 31536000 } }), { encapsulate: false });
-await app.register(csrf({ excludePaths: ['/health', '/_rpc'] }), { encapsulate: false });
+await app.register(csrf({ secret: process.env.CSRF_SECRET, excludePaths: ['/health', '/_rpc'] }), { encapsulate: false });
 await app.register(openapi({ title: 'My API', version: '1.0.0' }));
 ```
 

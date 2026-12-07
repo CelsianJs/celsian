@@ -1,6 +1,8 @@
 // @celsian/core, CSRF protection plugin (double-submit cookie pattern)
 
 import { parseCookies, serializeCookie } from "../cookie.js";
+import { isProduction } from "../env.js";
+import { CelsianError } from "../errors.js";
 import type { CelsianReply, CelsianRequest, HookHandler, PluginFunction } from "../types.js";
 
 export interface CSRFOptions {
@@ -20,11 +22,19 @@ export interface CSRFOptions {
   /** Methods that require CSRF validation (default: POST, PUT, PATCH, DELETE) */
   protectedMethods?: string[];
   /**
-   * Secret used to sign tokens (HMAC-SHA256). Defaults to a random
-   * per-process secret, which is fine for a single instance but rotates on
-   * restart and is not shared across a fleet, so set it explicitly in production.
+   * Secret used to sign tokens (HMAC-SHA256). Set the same value on every
+   * instance. Without one, a random per-process secret is used: a token from
+   * one instance fails on another, and every restart or serverless cold start
+   * invalidates all tokens. In production (`NODE_ENV` or `CELSIAN_ENV` is
+   * `production`) a missing or empty secret throws unless
+   * `allowEphemeralSecret` is set.
    */
   secret?: string;
+  /**
+   * Accept the random per-process secret in production, for one long-running
+   * instance whose tokens may all be invalidated by a restart. Default `false`.
+   */
+  allowEphemeralSecret?: boolean;
   /**
    * Return the session identifier the CSRF token should be bound to.
    * Without this, a token is signed but bound to the empty session, which stops
@@ -150,9 +160,18 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
   const trustedOrigins = new Set(options.trustedOrigins ?? []);
   const checkOrigin = options.checkOrigin !== false;
 
+  if (!options.secret && isProduction() && options.allowEphemeralSecret !== true) {
+    throw new CelsianError(
+      "csrf() needs a `secret` in production. Without one each instance signs with its own random key, so a " +
+        "token issued by one instance is rejected by another and every restart invalidates all tokens. Set " +
+        "`secret` to the same value everywhere (e.g. process.env.CSRF_SECRET), or pass `allowEphemeralSecret: true` " +
+        "for a single long-running instance.",
+    );
+  }
   // A random per-process secret when none is configured: still unforgeable,
-  // just not stable across restarts or across instances.
-  const secret = options.secret ?? generateToken(32);
+  // just not stable across restarts or across instances. An empty string is
+  // no secret at all, so it gets one too.
+  const secret = options.secret || generateToken(32);
   let keyPromise: Promise<CryptoKey> | null = null;
   function hmacKey(): Promise<CryptoKey> {
     keyPromise ??= crypto.subtle.importKey(

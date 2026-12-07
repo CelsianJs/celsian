@@ -101,7 +101,7 @@ No hunting for middleware packages:
 // To scope a plugin instead, give it a prefix: `{ prefix: '/admin' }`.
 await app.register(security());                          // Helmet-style headers
 await app.register(cors({ origin: 'https://myapp.com' }));
-await app.register(csrf(), { encapsulate: false });      // CSRF token protection
+await app.register(csrf({ secret: process.env.CSRF_SECRET }), { encapsulate: false }); // CSRF tokens; secret required in production
 // The limiter needs a trustworthy way to identify a client, so it throws at
 // registration rather than run without one. In order of preference:
 //   1. keyGenerator on an authenticated user id (immune to header spoofing)

@@ -21,6 +21,9 @@ TRUSTED_PROXY_HOPS=1
 
 # Auth
 JWT_SECRET=change-me-to-a-real-secret-at-least-32-chars
+# Signs CSRF tokens. Required in production, the same on every instance.
+# Generate one: node -e "console.log(crypto.randomBytes(32).toString('hex'))"
+CSRF_SECRET=
 
 # Database (placeholder, swap for your real DB URL)
 DATABASE_URL=file:./data.db
@@ -294,6 +297,8 @@ export function securityPlugins(): PluginFunction[] {
     // covers every procedure under it ('/_rpc/math.multiply' and friends)
     // without listing them one by one. It does NOT match '/_rpcx'.
     csrf({
+      // Required in production (csrf() refuses to start without it there).
+      secret: process.env.CSRF_SECRET,
       cookieName: '_csrf',
       headerName: 'x-csrf-token',
       excludePaths: ['/health', '/ready', '/_rpc'],
