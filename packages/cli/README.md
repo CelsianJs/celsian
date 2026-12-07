@@ -179,7 +179,9 @@ npx celsian generate route products   # -> src/routes/products.ts
 RPC generation requires an installed `@celsian/rpc` in the app. Starters such as
 `rest-api` omit it until you need RPC. If the package is missing, the generator
 exits with code 1 (`RPC_DEPENDENCY_MISSING` under `--json`) before creating the
-route. Generation leaves dependencies and lockfiles untouched.
+route. The check uses ESM import resolution from the generated file’s directory.
+If that directory is a symlink, install RPC where the real directory can resolve
+it. Generation leaves dependencies and lockfiles untouched.
 
 For a fresh REST starter, install the starter dependencies first:
 

@@ -287,6 +287,37 @@ describe("runCli: generate", () => {
     expect(readFileSync(join(dir, "package-lock.json"), "utf8")).toBe(lockfile);
   });
 
+  it.each(["import", "require"])("checks the %s export condition before writing", async (condition) => {
+    const rpc = join(dir, "node_modules", "@celsian", "rpc");
+    mkdirSync(rpc, { recursive: true });
+    writeFileSync(join(rpc, "package.json"), JSON.stringify({ exports: { [condition]: "./only.js" } }));
+    writeFileSync(join(rpc, "only.js"), "throw new Error('preflight executed RPC');");
+    const result = await cli(["g", "rpc", "billing", "--json"], dir);
+    expect(result.code).toBe(condition === "import" ? 0 : 1);
+    expect(existsSync(join(dir, "src/routes/billing.ts"))).toBe(condition === "import");
+    if (condition === "require") expect(JSON.parse(result.stdout).error.code).toBe("RPC_DEPENDENCY_MISSING");
+  });
+
+  it("resolves RPC from the real output directory, including missing child directories", async () => {
+    linkRpc();
+    const sibling = mkdtempSync(join(tmpdir(), "celsian-routes-target-"));
+    try {
+      symlinkSync(sibling, join(dir, "src"), "junction");
+      const result = await cli(["g", "rpc", "billing", "--json"], dir);
+      expect(result.code).toBe(1);
+      expect(JSON.parse(result.stdout).error.code).toBe("RPC_DEPENDENCY_MISSING");
+      expect(existsSync(join(sibling, "routes"))).toBe(false);
+
+      const scope = join(sibling, "node_modules/@celsian");
+      mkdirSync(scope, { recursive: true });
+      symlinkSync(join(import.meta.dirname, "../../rpc"), join(scope, "rpc"), "junction");
+      expect((await cli(["g", "rpc", "billing", "--json"], dir)).code).toBe(0);
+      expect(existsSync(join(sibling, "routes/billing.ts"))).toBe(true);
+    } finally {
+      rmSync(sibling, { recursive: true, force: true });
+    }
+  });
+
   it("points declared but uninstalled RPC dependencies to the normal install step", async () => {
     writeFileSync(join(dir, "package.json"), '{"dependencies":{"@celsian/rpc":"workspace:*"}}');
     const result = await cli(["g", "rpc", "billing"], dir);

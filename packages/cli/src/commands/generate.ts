@@ -11,7 +11,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, sep } from "node:path";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { moduleResolve } from "import-meta-resolve";
 import { UsageError } from "../utils/args.js";
 import { CliError } from "../utils/cli-error.js";
 import { logger } from "../utils/logger.js";
@@ -53,21 +55,25 @@ function readManifest(path: string): PackageManifest | undefined {
   }
 }
 
-/** Resolve without loading the dependency or falling back to the CLI's copy. */
+/** The generated module may not exist yet. Node imports it from the real path of its directory. */
+function prospectiveModulePath(filePath: string): string {
+  let ancestor = dirname(filePath);
+  while (!existsSync(ancestor)) ancestor = dirname(ancestor);
+  return join(realpathSync(ancestor), relative(ancestor, filePath));
+}
+
+// Match the standard Node ESM export conditions on the running Node version.
+const importConditions = new Set(["node", "import", "node-addons"]);
+if (process.features.require_module) importConditions.add("module-sync");
+
+/** Use ESM package exports without executing the project dependency. */
 function resolveFrom(parent: string, specifier: string): string | undefined {
   try {
-    const require = createRequire(parent);
-    const entry = require.resolve(specifier);
-    // Plug'n'Play resolves through its own dependency map.
-    if (process.versions.pnp) return entry;
-    // require.resolve also searches NODE_PATH and other global directories,
-    // which the generated ESM import cannot use.
-    const realEntry = realpathSync(entry);
-    for (let dir = dirname(parent); ; dir = dirname(dir)) {
-      const pkg = join(dir, "node_modules", specifier);
-      if (existsSync(pkg) && realEntry.startsWith(realpathSync(pkg) + sep)) return entry;
-      if (dirname(dir) === dir) return undefined;
+    if (process.versions.pnp) {
+      const pnp = createRequire(parent)("pnpapi");
+      return pnp.resolveRequest(specifier, parent, { conditions: importConditions }) ?? undefined;
     }
+    return fileURLToPath(moduleResolve(specifier, pathToFileURL(parent), importConditions));
   } catch {
     return undefined;
   }
@@ -94,7 +100,8 @@ function installedCoreVersion(from: string, corePackage: CorePackage): string | 
 }
 
 function requireRpc(filePath: string, corePackage: CorePackage): void {
-  if (resolveFrom(filePath, "@celsian/rpc")) return;
+  const importer = prospectiveModulePath(filePath);
+  if (resolveFrom(importer, "@celsian/rpc")) return;
 
   const manifest = readManifest(join(process.cwd(), "package.json"));
   const deps = {
@@ -108,7 +115,7 @@ function requireRpc(filePath: string, corePackage: CorePackage): void {
   if ("@celsian/rpc" in deps) {
     setup = `It is already declared in package.json. Run your project's package manager install command, ${retry}`;
   } else {
-    const version = installedCoreVersion(filePath, corePackage);
+    const version = installedCoreVersion(importer, corePackage);
     if (version) {
       const spec =
         corePackage === "celsian" ? `@celsian/rpc@${version} and @celsian/core@${version}` : `@celsian/rpc@${version}`;
@@ -116,6 +123,9 @@ function requireRpc(filePath: string, corePackage: CorePackage): void {
     } else {
       setup = `Install your project's Celsian dependencies, add @celsian/rpc from the same release as @celsian/core, ${retry}`;
     }
+  }
+  if (importer !== filePath) {
+    setup += ` The linked output directory must be able to import @celsian/rpc from ${dirname(importer)}.`;
   }
   throw new CliError("RPC_DEPENDENCY_MISSING", `Cannot resolve @celsian/rpc from this project. ${setup}`);
 }
