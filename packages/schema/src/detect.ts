@@ -58,7 +58,7 @@ export function fromSchema<T>(schema: unknown, options?: { typebox?: TypeBoxAdap
   // Already a StandardSchema (our own adapter output / hand-rolled).
   // Checked before `~standard` so explicit adapters round-trip unchanged.
   if (hasMethod(schema, "validate") && hasMethod(schema, "toJsonSchema")) {
-    return schema as unknown as StandardSchema<T, T>;
+    return schema as typeof schema & StandardSchema<T, T>;
   }
 
   // TypeBox: identified precisely by the TypeBox Kind symbol stamped on every TypeBox schema.
@@ -69,7 +69,7 @@ export function fromSchema<T>(schema: unknown, options?: { typebox?: TypeBoxAdap
 
   // Zod: has safeParse + parse (covers both legacy and modern Zod 3.24+, which also adds `~standard`).
   if (hasMethod(schema, "safeParse") && hasMethod(schema, "parse")) {
-    return fromZod<T>(schema as unknown as Parameters<typeof fromZod<T>>[0]);
+    return fromZod<T>(schema as typeof schema & Parameters<typeof fromZod<T>>[0]);
   }
 
   // Valibot: modern StandardSchema spec (`~standard` / `~run`) or legacy (`_parse`).

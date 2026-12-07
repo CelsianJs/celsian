@@ -55,14 +55,14 @@ class ProcedureBuilder<TInput = unknown, TOutput = unknown> {
   input<TSchema>(schema: TSchema): ProcedureBuilder<InferOutput<TSchema>, TOutput> {
     const builder = this._carry(new ProcedureBuilder<InferOutput<TSchema>, TOutput>(this._middlewares));
     builder._inputSchema = fromSchema<InferOutput<TSchema>>(schema) as StandardSchema<InferOutput<TSchema>>;
-    builder._outputSchema = this._outputSchema as unknown as StandardSchema<TOutput> | undefined;
+    builder._outputSchema = this._outputSchema;
     return builder;
   }
 
   /** Set the output validation schema. Infers from the schema, see {@link input}. */
   output<TSchema>(schema: TSchema): ProcedureBuilder<TInput, InferOutput<TSchema>> {
     const builder = this._carry(new ProcedureBuilder<TInput, InferOutput<TSchema>>(this._middlewares));
-    builder._inputSchema = this._inputSchema as unknown as StandardSchema<TInput> | undefined;
+    builder._inputSchema = this._inputSchema;
     builder._outputSchema = fromSchema<InferOutput<TSchema>>(schema) as StandardSchema<InferOutput<TSchema>>;
     return builder;
   }

@@ -88,7 +88,7 @@ type EventShape = "v2" | "v1" | "alb";
 
 /** Detect which Lambda event source produced the event. */
 function detectEventShape(event: LambdaEvent): EventShape {
-  const e = event as unknown as Record<string, unknown>;
+  const e: { version?: unknown; requestContext?: unknown } = event;
   const requestContext = e.requestContext as Record<string, unknown> | undefined;
   if (e.version === "2.0" || (requestContext && typeof requestContext.http === "object" && requestContext.http)) {
     return "v2";

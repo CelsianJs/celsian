@@ -566,8 +566,7 @@ export function createJWTGuard(options?: JWTOptions): HookHandler {
   // deliberately no module-global fallback: an undecorated request must fail
   // closed rather than inherit another app's secret.
   return createGuardForConfig((request) => {
-    const bag = request as unknown as Record<PropertyKey, unknown>;
-    const registry = bag[REQUEST_REGISTRY_KEY] as RealmRegistry | undefined;
+    const registry = Reflect.get(request, REQUEST_REGISTRY_KEY) as RealmRegistry | undefined;
 
     if (!registry || registry.realms.length === 0) {
       throw new CelsianError(
@@ -576,7 +575,7 @@ export function createJWTGuard(options?: JWTOptions): HookHandler {
       );
     }
 
-    const inScope = registry.realms.filter((realm) => bag[realm.presenceKey] !== undefined);
+    const inScope = registry.realms.filter((realm) => Reflect.get(request, realm.presenceKey) !== undefined);
 
     if (inScope.length === 1) return inScope[0]!.config;
 

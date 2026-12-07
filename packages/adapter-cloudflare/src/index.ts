@@ -66,8 +66,9 @@ export function createCloudflareHandler(app: CelsianApp): CloudflareWorkerExport
     async fetch(request: Request, env: CloudflareEnv, ctx: ExecutionContext): Promise<Response> {
       try {
         // Attach Cloudflare env and ctx to request for handler access
-        (request as unknown as Record<string, unknown>).env = env;
-        (request as unknown as Record<string, unknown>).ctx = ctx;
+        const slots = request as Request & { env?: CloudflareEnv; ctx?: ExecutionContext };
+        slots.env = env;
+        slots.ctx = ctx;
         // A Worker never sees a socket. Cloudflare's edge sets CF-Connecting-IP
         // to the client address and overwrites any value the client sent, so it
         // is the peer address here, and only here.

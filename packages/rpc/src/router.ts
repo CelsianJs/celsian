@@ -146,7 +146,7 @@ function intentionalStatus(error: unknown): number | undefined {
 }
 
 function isCelsianHttpError(error: Error): boolean {
-  if ((error as unknown as Record<symbol, unknown>)[INTENTIONAL_ERROR] === true) return true;
+  if (Reflect.get(error, INTENTIONAL_ERROR) === true) return true;
   // `@celsian/core` before 0.6.8 sets no brand. Nothing ties this package's
   // version to core's, so recognise the older classes by their chain (an
   // `HttpError` or `ValidationError` that extends `CelsianError`) rather than
@@ -294,7 +294,7 @@ export class RPCHandler {
    */
   private async parseBody(request: Request, proc: ProcedureDefinition): Promise<Response | { input: unknown }> {
     // Prefer pre-parsed body from CelsianApp (body stream already consumed)
-    const preParsed = (request as unknown as Record<string, unknown>).parsedBody;
+    const preParsed: unknown = Reflect.get(request, "parsedBody");
     const contentType = request.headers.get("content-type") ?? "";
     const essence = mimeEssence(contentType);
     const isForm = FORM_CONTENT_TYPES.includes(essence);
