@@ -258,10 +258,21 @@ describe("runCli: create --json", () => {
     expect(existsSync(join(TMP_DIR, "my-api/src/index.ts"))).toBe(true);
   });
 
-  it("reports a scaffold failure with exit 1", async () => {
-    const { code, stdout } = await cli(["create", "My_API", "--json"], TMP_DIR);
+  it("reports each scaffold failure with its own code and exit 1", async () => {
+    const failures: Array<[string[], string]> = [
+      [["create", "My_API", "--json"], "INVALID_NAME"],
+      [["create", "my-api", "--template", "nope", "--json"], "UNKNOWN_TEMPLATE"],
+    ];
+    for (const [argv, expected] of failures) {
+      const { code, stdout } = await cli(argv, TMP_DIR);
+      expect(code, expected).toBe(1);
+      expect(JSON.parse(stdout).error.code, expected).toBe(expected);
+    }
+    mkdirSync(join(TMP_DIR, "taken"), { recursive: true });
+    writeFileSync(join(TMP_DIR, "taken", "README.md"), "mine\n");
+    const { code, stdout } = await cli(["create", "taken", "--json"], TMP_DIR);
     expect(code).toBe(1);
-    expect(JSON.parse(stdout).error.code).toBe("SCAFFOLD_FAILED");
+    expect(JSON.parse(stdout).error.code).toBe("DIRECTORY_NOT_EMPTY");
   });
 });
 

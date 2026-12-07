@@ -28,7 +28,7 @@ export async function createCommand(
       log: options.json ? () => {} : (msg) => console.log(msg),
     });
   } catch (error) {
-    if (error instanceof ScaffoldError) throw new CliError("SCAFFOLD_FAILED", error.message);
+    if (error instanceof ScaffoldError) throw new CliError(error.code, error.message);
     throw error;
   }
   if (options.json) {

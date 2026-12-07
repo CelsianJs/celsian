@@ -34,11 +34,16 @@ export const templateDescriptions: Record<string, string> = {
   "rpc-api": "RPC-first with typed client",
 };
 
+/** Machine-readable reason for a {@link ScaffoldError}; `celsian create --json` reports it as the error code. */
+export type ScaffoldErrorCode = "UNKNOWN_TEMPLATE" | "INVALID_NAME" | "DIRECTORY_NOT_EMPTY" | "SCAFFOLD_FAILED";
+
 /** Error thrown for user-facing scaffolding failures (bad name, bad template, non-empty dir). */
 export class ScaffoldError extends Error {
-  constructor(message: string) {
+  readonly code: ScaffoldErrorCode;
+  constructor(message: string, code: ScaffoldErrorCode = "SCAFFOLD_FAILED") {
     super(message);
     this.name = "ScaffoldError";
+    this.code = code;
   }
 }
 
@@ -98,14 +103,17 @@ export function scaffold(name: string, template: string, options: ScaffoldOption
   const log = options.log ?? ((msg: string) => console.log(msg));
 
   if (!Object.hasOwn(templates, template)) {
-    throw new ScaffoldError(`Unknown template: ${template}. Available: ${Object.keys(templates).join(", ")}`);
+    throw new ScaffoldError(
+      `Unknown template: ${template}. Available: ${Object.keys(templates).join(", ")}`,
+      "UNKNOWN_TEMPLATE",
+    );
   }
 
   const files = templates[template];
 
   // Sanitize: reject names containing path traversal
   if (name.includes("..")) {
-    throw new ScaffoldError("Invalid project name: must not contain '..'.");
+    throw new ScaffoldError("Invalid project name: must not contain '..'.", "INVALID_NAME");
   }
 
   const cwd = process.cwd();
@@ -114,7 +122,10 @@ export function scaffold(name: string, template: string, options: ScaffoldOption
   // Accept the current directory and its descendants on each platform.
   const target = relative(cwd, resolved);
   if (target === ".." || target.startsWith(`..${sep}`) || isAbsolute(target)) {
-    throw new ScaffoldError("Invalid project name: resolved path must be inside the current directory.");
+    throw new ScaffoldError(
+      "Invalid project name: resolved path must be inside the current directory.",
+      "INVALID_NAME",
+    );
   }
 
   const projectName = basename(resolved);
@@ -122,7 +133,7 @@ export function scaffold(name: string, template: string, options: ScaffoldOption
   // The directory basename becomes the npm package name: enforce npm rules.
   const nameError = validateProjectName(projectName);
   if (nameError) {
-    throw new ScaffoldError(nameError);
+    throw new ScaffoldError(nameError, "INVALID_NAME");
   }
 
   // Refuse to write into an existing non-empty directory unless --force is given.
@@ -130,6 +141,7 @@ export function scaffold(name: string, template: string, options: ScaffoldOption
     throw new ScaffoldError(
       `Target directory "${projectName}" already exists and is not empty. ` +
         "Choose another name, or pass --force to scaffold into it anyway.",
+      "DIRECTORY_NOT_EMPTY",
     );
   }
 
