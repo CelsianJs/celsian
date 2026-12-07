@@ -47,61 +47,56 @@ function describeRoute(route: ProbedRoute): RouteSummary {
   };
 }
 
-/** A route's URL split into segments, the same way core's router splits it. */
-function segmentsOf(path: string): string[] {
-  return path.split("/").filter(Boolean);
+/** The slice of core's Router the probe uses. Stable since 0.1. */
+interface ProbeRouter {
+  addRoute(method: string, url: string, handler: () => unknown): void;
+  match(method: string, pathname: string): { route: { handler: unknown }; params: Record<string, string> } | null;
+  allowedMethods(pathname: string): string[];
+}
+
+type RouterClass = new () => ProbeRouter;
+
+/**
+ * The project's own `@celsian/core` (or `celsian`'s), so `validate` routes with
+ * the router the app really runs with; the CLI's copy otherwise.
+ */
+function resolveProjectCore(): string | undefined {
+  const projectRequire = createRequire(join(process.cwd(), "package.json"));
+  try {
+    return projectRequire.resolve("@celsian/core");
+  } catch {
+    try {
+      return createRequire(projectRequire.resolve("celsian")).resolve("@celsian/core");
+    } catch {
+      return undefined;
+    }
+  }
 }
 
 /**
- * Match `path` against `pattern` and return the params, plus a priority key
- * (2 static, 1 param, 0 wildcard per segment) so the caller can pick the
- * route core's radix router would: static beats param beats wildcard, from the
- * first segment on.
+ * Core's Router, loaded with the routes the app registered. Matching through
+ * it (not a copy of its rules) means `validate` picks the route the app would,
+ * including path aliasing (`//users`) and priority, in any core version.
  */
-function matchPattern(
-  pattern: string,
-  path: string,
-): { params: Record<string, string>; rank: number[] } | { error: string } | null {
-  const want = segmentsOf(pattern);
-  const got = segmentsOf(path);
-  const params: Record<string, string> = {};
-  const rank: number[] = [];
-  for (let i = 0; i < want.length; i++) {
-    const seg = want[i] as string;
-    if (seg.startsWith("*")) {
-      if (i >= got.length) return null;
-      try {
-        params[seg.slice(1) || "*"] = decodeURIComponent(got.slice(i).join("/"));
-      } catch {
-        return { error: "Malformed percent-encoding in path" };
-      }
-      rank.push(0);
-      return { params, rank };
-    }
-    const actual = got[i];
-    if (actual === undefined) return null;
-    if (seg.startsWith(":")) {
-      try {
-        params[seg.slice(1)] = decodeURIComponent(actual);
-      } catch {
-        return { error: "Malformed percent-encoding in path" };
-      }
-      rank.push(1);
-    } else if (seg === actual) {
-      rank.push(2);
-    } else {
-      return null;
-    }
+async function loadRouter(
+  routes: ProbedRoute[],
+  fallbackUrl: string,
+): Promise<{ router: ProbeRouter; routeOf: Map<unknown, ProbedRoute> }> {
+  let RouterImpl: RouterClass | undefined;
+  const corePath = resolveProjectCore();
+  if (corePath !== undefined) {
+    const mod = (await import(pathToFileURL(corePath).href)) as { Router?: RouterClass };
+    RouterImpl = mod.Router;
   }
-  return got.length === want.length ? { params, rank } : null;
-}
-
-function compareRank(a: number[], b: number[]): number {
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const diff = (a[i] ?? -1) - (b[i] ?? -1);
-    if (diff !== 0) return diff;
+  RouterImpl ??= ((await import(fallbackUrl)) as { Router: RouterClass }).Router;
+  const router = new RouterImpl();
+  const routeOf = new Map<unknown, ProbedRoute>();
+  for (const route of routes) {
+    const handler = () => undefined;
+    routeOf.set(handler, route);
+    router.addRoute(route.method, route.url, handler);
   }
-  return 0;
+  return { router, routeOf };
 }
 
 /** Query string to the record core hands a querystring schema (repeats become arrays). */
@@ -127,16 +122,12 @@ type FromSchema = (schema: unknown) => {
  */
 async function loadFromSchema(fallbackUrl: string): Promise<FromSchema> {
   try {
-    const projectRequire = createRequire(join(process.cwd(), "package.json"));
-    let corePath: string;
-    try {
-      corePath = projectRequire.resolve("@celsian/core");
-    } catch {
-      corePath = createRequire(projectRequire.resolve("celsian")).resolve("@celsian/core");
+    const corePath = resolveProjectCore();
+    if (corePath !== undefined) {
+      const schemaPath = createRequire(corePath).resolve("@celsian/schema");
+      const mod = (await import(pathToFileURL(schemaPath).href)) as { fromSchema?: FromSchema };
+      if (typeof mod.fromSchema === "function") return mod.fromSchema;
     }
-    const schemaPath = createRequire(corePath).resolve("@celsian/schema");
-    const mod = (await import(pathToFileURL(schemaPath).href)) as { fromSchema?: FromSchema };
-    if (typeof mod.fromSchema === "function") return mod.fromSchema;
   } catch {
     // Not resolvable from the project (unusual layout): use the CLI's copy.
   }
@@ -181,30 +172,27 @@ async function answer(app: ProbedApp, request: ProbeRequest): Promise<unknown> {
 
   // validate
   const method = request.method.toUpperCase();
-  const queryIndex = request.path.indexOf("?");
-  const pathname = queryIndex === -1 ? request.path : request.path.slice(0, queryIndex);
-  const queryString = [queryIndex === -1 ? "" : request.path.slice(queryIndex + 1), request.query]
-    .filter(Boolean)
-    .join("&");
+  // Parse the path as every runtime parses a request URL before the app sees
+  // it: dot segments resolve (`/users/./me` is `/users/me`), while an aliased
+  // `//users/me` stays as it is for the router to refuse.
+  const url = new URL(request.path, "http://localhost");
+  const pathname = url.pathname;
+  const queryString = [url.search.slice(1), request.query].filter(Boolean).join("&");
 
-  const candidates = routes.filter((r) => r.method === method);
-  const fallback = method === "HEAD" ? routes.filter((r) => r.method === "GET") : [];
-  let best: { route: ProbedRoute; params: Record<string, string>; rank: number[] } | null = null;
-  for (const pool of [candidates, fallback]) {
-    for (const route of pool) {
-      const m = matchPattern(route.url, pathname);
-      if (m === null) continue;
-      if ("error" in m) return { matched: false, valid: false, error: m.error };
-      if (!best || compareRank(m.rank, best.rank) > 0) best = { route, params: m.params, rank: m.rank };
-    }
-    if (best) break;
+  const { router, routeOf } = await loadRouter(routes, request.coreUrl);
+  let match: ReturnType<ProbeRouter["match"]>;
+  try {
+    // HEAD falls back to GET, as the app does.
+    match = router.match(method, pathname) ?? (method === "HEAD" ? router.match("GET", pathname) : null);
+  } catch (error) {
+    // Core refuses some paths outright (a malformed percent-escape): 400.
+    return { matched: false, valid: false, error: error instanceof Error ? error.message : String(error) };
   }
-  if (!best) {
-    // Like core's Allow header: a wildcard catch-all (CORS `OPTIONS /*path`)
-    // does not make every path "exist".
-    const allowed = [
-      ...new Set(routes.filter((r) => !r.url.includes("*") && matchPattern(r.url, pathname)).map((r) => r.method)),
-    ];
+  const matchedRoute = match === null ? undefined : routeOf.get(match.route.handler);
+  if (match === null || matchedRoute === undefined) {
+    // The Allow header core would send: a wildcard catch-all (CORS
+    // `OPTIONS /*path`) does not make every path "exist".
+    const allowed = router.allowedMethods(pathname);
     return {
       matched: false,
       valid: false,
@@ -214,6 +202,7 @@ async function answer(app: ProbedApp, request: ProbeRequest): Promise<unknown> {
           : `No route matches ${pathname}`,
     };
   }
+  const best = { route: matchedRoute, params: { ...match.params } };
 
   const fromSchema = await loadFromSchema(request.schemaUrl);
   const schema = best.route.schema ?? {};

@@ -365,6 +365,36 @@ describe("runCli: routes, openapi, validate (integration)", () => {
     SPAWN_TIMEOUT,
   );
 
+  it(
+    "validate matches exactly the paths the app routes, aliased paths included",
+    async () => {
+      // `validate` used to carry its own copy of the router's matching rules.
+      // The copy dropped empty segments, so `//users/me` and `/users//12`
+      // matched a route while the app answers 404 (core refuses an aliased
+      // path, so a guard on `/users/me` cannot be walked around). It now
+      // matches with core's Router; this table holds it to the app's answers.
+      const cwd = join(FIXTURES, "schema-routes");
+      const { default: app } = (await import(join(cwd, "src/index.ts"))) as {
+        default: { inject(options: { method: string; url: string }): Promise<Response> };
+      };
+      const paths = ["/users/me", "/users/12", "/users/12/", "//users/me", "/users//12", "/users/./me", "/nothing"];
+      const table: Array<{ path: string; routed: boolean; validateMatched: boolean }> = [];
+      for (const path of paths) {
+        const response = await app.inject({ method: "GET", url: path });
+        const result = JSON.parse((await cli(["validate", "GET", path, "--json"], cwd)).stdout);
+        // Every matched path here passes its schemas, so a routed request answers 200.
+        table.push({ path, routed: response.status === 200, validateMatched: result.matched === true });
+      }
+      expect(table.filter((row) => row.routed !== row.validateMatched)).toEqual([]);
+      expect(table.find((row) => row.path === "//users/me")).toEqual({
+        path: "//users/me",
+        routed: false,
+        validateMatched: false,
+      });
+    },
+    SPAWN_TIMEOUT,
+  );
+
   it("validate rejects bad input before loading the app", async () => {
     expect((await cli(["validate", "FETCH", "/x"])).stderr).toContain('Unknown HTTP method "FETCH"');
     expect((await cli(["validate", "GET", "x"])).stderr).toContain('must start with "/"');

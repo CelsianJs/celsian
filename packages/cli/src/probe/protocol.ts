@@ -18,6 +18,8 @@ export type ProbeRequest =
       mode: "validate";
       /** Absolute URL of a module exporting `fromSchema`, used when the project's own cannot be resolved. */
       schemaUrl: string;
+      /** Absolute URL of a module exporting core's `Router`, used when the project's own cannot be resolved. */
+      coreUrl: string;
       method: string;
       /** Request path, optionally with a query string. */
       path: string;

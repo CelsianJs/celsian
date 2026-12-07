@@ -26,6 +26,11 @@ function schemaUrl(): string {
   return pathToFileURL(require.resolve("@celsian/schema")).href;
 }
 
+function coreUrl(): string {
+  const require = createRequire(import.meta.url);
+  return pathToFileURL(require.resolve("@celsian/core")).href;
+}
+
 function readBody(raw: string, cwd: string): unknown {
   let text = raw;
   if (raw.startsWith("@")) {
@@ -63,6 +68,7 @@ export async function validateCommand(method: string, path: string, options: Val
     ({ result } = await runProbe<ValidateResult>(entryPath, cwd, {
       mode: "validate",
       schemaUrl: schemaUrl(),
+      coreUrl: coreUrl(),
       method: verb,
       path,
       body,
