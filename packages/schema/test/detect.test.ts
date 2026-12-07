@@ -40,7 +40,6 @@ describe("fromSchema (auto-detect)", () => {
     };
 
     const schema = fromSchema(typeboxLike);
-    expect(schema).toBeDefined();
     expect(schema.toJsonSchema()).toEqual(typeboxLike);
   });
 
@@ -116,9 +115,7 @@ describe("fromSchema (modern / hardened detection)", () => {
     };
 
     const schema = fromSchema(modernValibot);
-    expect(schema).toBeDefined();
-    // Routed through the Valibot adapter (falls back to safeParse/_parse internally).
-    expect(typeof schema.validate).toBe("function");
+    expect(schema.validate("example")).toMatchObject({ success: true, data: "example" });
   });
 
   it("should NOT misdetect a plain object {type:'x', properties:{}} as TypeBox", () => {
@@ -135,7 +132,6 @@ describe("fromSchema (modern / hardened detection)", () => {
     };
 
     const schema = fromSchema(typeboxSchema);
-    expect(schema).toBeDefined();
     expect(schema.toJsonSchema()).toEqual(typeboxSchema);
   });
 });

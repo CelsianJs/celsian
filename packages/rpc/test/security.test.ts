@@ -467,7 +467,7 @@ describe("M-12: introspection endpoints must be gated", () => {
       new Request("http://localhost/_rpc/openapi.json", { headers: { authorization: "Bearer t" } }),
     );
     expect(allowed.status).toBe(200);
-    expect((await json<OpenApiPaths>(allowed)).paths["/_rpc/admin.deleteEverything"]).toBeDefined();
+    expect((await json<OpenApiPaths>(allowed)).paths["/_rpc/admin.deleteEverything"]).toHaveProperty("post");
     expect(seen).toEqual(["guard", "guard"]);
   });
 

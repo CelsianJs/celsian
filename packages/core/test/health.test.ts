@@ -11,7 +11,7 @@ describe("Health Check", () => {
     expect(healthResponse.status).toBe(200);
     const healthBody = await json<{ status: string; timestamp: string }>(healthResponse);
     expect(healthBody.status).toBe("ok");
-    expect(healthBody.timestamp).toBeDefined();
+    expect(healthBody.timestamp).toBe(new Date(healthBody.timestamp).toISOString());
 
     const readyResponse = await app.inject({ url: "/ready" });
     expect(readyResponse.status).toBe(200);

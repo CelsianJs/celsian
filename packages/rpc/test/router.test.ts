@@ -92,7 +92,6 @@ describe("RPCHandler", () => {
     const response = await handler.handle(new Request("http://localhost/_rpc/manifest.json"));
     expect(response.status).toBe(200);
     const manifest = await json<RpcManifest>(response);
-    expect(manifest.procedures["greeting.hello"]).toBeDefined();
     expect(manifest.procedures["greeting.hello"].type).toBe("query");
     expect(manifest.procedures["math.add"].type).toBe("mutation");
   });
@@ -104,7 +103,7 @@ describe("RPCHandler", () => {
     const spec = await json<OpenApiSpec>(response);
     expect(spec.openapi).toBe("3.1.0");
     expect(spec.info.title).toBe("Celsian RPC API");
-    expect(spec.paths["/_rpc/greeting.hello"]).toBeDefined();
+    expect(spec.paths["/_rpc/greeting.hello"]).toHaveProperty("get");
   });
 
   it("should run middleware chain", async () => {

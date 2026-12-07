@@ -75,7 +75,8 @@ describe("HttpError", () => {
     const err = new HttpError(404);
     const json = err.toJSON();
     // In test env (not production), stack should be included
-    expect(json.stack).toBeDefined();
+    expect(json.stack).toBe(err.stack);
+    expect(json.stack).toContain("HttpError");
   });
 });
 

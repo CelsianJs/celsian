@@ -32,8 +32,7 @@ describe("ProcedureBuilder", () => {
     };
 
     const proc = procedure.input(zodLike).query(async ({ input }) => input);
-    expect(proc.inputSchema).toBeDefined();
-    expect(proc.inputSchema?.validate("test").success).toBe(true);
+    expect(proc.inputSchema?.validate("test")).toMatchObject({ success: true, data: "test" });
   });
 
   it("should add output schema", () => {
@@ -47,7 +46,7 @@ describe("ProcedureBuilder", () => {
     };
 
     const proc = procedure.output(zodLike).query(async () => "test");
-    expect(proc.outputSchema).toBeDefined();
+    expect(proc.outputSchema?.validate("test")).toMatchObject({ success: true, data: "test" });
   });
 
   it("should add middleware", () => {

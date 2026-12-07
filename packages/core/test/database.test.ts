@@ -96,18 +96,19 @@ describe("Database Plugin", () => {
   });
 
   it("should support async pool creation", async () => {
+    const mockPool = createMockPool();
     const app = createApp();
     await app.register(
       database({
         createPool: async () => {
           await new Promise((r) => setTimeout(r, 10));
-          return createMockPool();
+          return mockPool;
         },
       }),
       { encapsulate: false },
     );
 
-    expect(app.getDecoration("db")).toBeDefined();
+    expect(app.getDecoration("db")).toBe(mockPool);
   });
 
   it("should support health check via isHealthy", async () => {

@@ -572,14 +572,6 @@ describeRedis("RedisQueue (real Redis)", () => {
 });
 
 describe("RedisQueue construction", () => {
-  it("accepts a URL option without connecting", () => {
-    expect(new RedisQueue({ url: "redis://localhost:6379" })).toBeDefined();
-  });
-
-  it("accepts a custom prefix", () => {
-    expect(new RedisQueue({ prefix: "my-app:queue" })).toBeDefined();
-  });
-
   it("exposes its visibility timeout so the task worker can validate task timeouts", () => {
     expect(new RedisQueue({ visibilityTimeout: 45_000 }).visibilityTimeoutMs).toBe(45_000);
     expect(new RedisQueue().visibilityTimeoutMs).toBe(30_000);
