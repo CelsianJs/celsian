@@ -4,7 +4,7 @@ Get a CelsianJS API running from zero to deployed in under 10 minutes.
 
 ## Prerequisites
 
-- Node.js 20+ (every package declares `engines.node: ">=20"`), or Bun, or Deno
+- Node.js 20+ (every package declares `engines.node: ">=20"`, and CI tests Node 20, 22, 24 and 26), or Bun, or Deno
 - npm, pnpm, or yarn
 
 ## Scaffold a Project

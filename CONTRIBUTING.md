@@ -6,7 +6,7 @@ Thank you for your interest in contributing to CelsianJS. This guide covers setu
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 20+ (CI runs the suite on Node 20, 22, 24 and 26)
 - pnpm 9+
 
 ### Setup

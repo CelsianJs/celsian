@@ -34,8 +34,14 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      # Every Node line that `engines.node: ">=20"` admits and that is still
+      # released: 20 and 22 (maintenance), 24 and 26 (LTS; 26 is also the
+      # current release line). Node 26 matters most for the hot path: serve()
+      # relies on undici's Request and Response internals, which change between
+      # majors, and test/undici-contract.test.ts pins what it relies on.
+      # The jobs below that run once use 22.
       matrix:
-        node-version: [20, 22]
+        node-version: [20, 22, 24, 26]
 
     # Redis for @celsian/queue-redis. Its 9 integration tests self-skip when
     # REDIS_URL is unset, so without this service they were permanently skipped
