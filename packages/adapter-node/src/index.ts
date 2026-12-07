@@ -34,12 +34,8 @@ export interface NodeAdapterOptions {
 
 // ─── Runtime: Start a Node server from a CelsianApp ───
 
-/**
- * The request URL, as core's serve() computes it. This adapter also refuses a
- * `#` or `\` anywhere in the target, which serve() lets through.
- */
+/** The request URL, as core's serve() computes it. */
 function requestUrl(target: string, origin: string): string | URL {
-  if (target.includes("#") || target.includes("\\")) throw new HttpError(400, "Bad Request");
   const url = nodeRequestUrl(target, origin);
   return typeof url === "string" ? nodeTargetUrl(url, origin.length) : url;
 }

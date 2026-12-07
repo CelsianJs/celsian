@@ -14,15 +14,15 @@ import { readConfinedFile } from "./reply.js";
  * The request URL for a request target: `origin + target` for an origin-form
  * target (validated later by nodeTargetUrl, without parsing on the hot path),
  * or the parsed URL of an absolute-form target. Throws HttpError 400 for a
- * target serve() refuses: an absolute-form target with userinfo or no host.
+ * target RFC 9112 does not allow: one with a fragment or a `\`, and an
+ * absolute-form target with userinfo or no host.
  */
 export function nodeRequestUrl(target: string, origin: string): string | URL {
+  if (target.includes("#") || target.includes("\\")) throw new HttpError(400, "Bad Request");
   // Leading // is still an origin-form path, never a network-path authority.
   if (target.charCodeAt(0) === 47 /* '/' */) return origin + target;
   const authority = /^https?:\/\/([^/?#]+)/i.exec(target)?.[1];
-  if (!authority || authority.includes("@") || target.includes("#") || target.includes("\\")) {
-    throw new HttpError(400, "Bad Request");
-  }
+  if (!authority || authority.includes("@")) throw new HttpError(400, "Bad Request");
   try {
     const url = new URL(target);
     if (!url.hostname || url.username || url.password) throw new HttpError(400, "Bad Request");
