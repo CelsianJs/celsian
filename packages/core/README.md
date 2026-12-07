@@ -92,7 +92,7 @@ Hooks can also be attached per route via `{ onRequest, preHandler, ... }` in the
 
 ## Plugins and encapsulation
 
-A plugin is a function receiving a scoped app. Hooks and decorations registered inside stay inside, unless you pass `{ encapsulate: false }`.
+A plugin is a function receiving a scoped app. A plugin registered with a `prefix` is encapsulated: its hooks and decorations apply only to routes inside that prefix. A plugin registered without a prefix is app-wide: its hooks apply to every route in the scope it was registered into, including routes added later. Only a prefix scopes a plugin; `{ encapsulate: true }` does not. `{ encapsulate: false }` runs the plugin directly in the parent scope and cannot be combined with `prefix`.
 
 ```ts
 import type { PluginFunction } from '@celsian/core';

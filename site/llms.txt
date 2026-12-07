@@ -7,7 +7,7 @@ Facts that are easy to get wrong:
 - Test with `app.inject({ method, url, headers, payload, query, cookies })`. It returns a standard `Response`: read `res.status` (not `statusCode`) and `await res.json()`. The body option is `payload`; `body` sends nothing.
 - Handlers are `(req, reply)`. Return an object (JSON), a string (text), a `Response`, or nothing (204). The validated body is `req.parsedBody`.
 - Schemas go in `schema: { body, querystring, params, response }` on the route. Invalid input is a 400 before the handler runs.
-- Plugins are encapsulated: hooks and decorations added inside `app.register(plugin)` stay inside unless it is registered with `{ encapsulate: false }`.
+- A plugin registered with a `prefix` is encapsulated: its hooks and decorations apply only to routes inside that prefix. A plugin registered without a prefix is app-wide: its hooks apply to every route in the scope it was registered into, including routes added later. Only a prefix scopes a plugin; `{ encapsulate: true }` does not. `{ encapsulate: false }` cannot be combined with `prefix`.
 - `serve()` starts the background task worker and cron. Without `serve()` (tests, serverless) call `app.startWorker()` yourself.
 - Scaffolded projects (`npm create celsian@latest`) ship an `AGENTS.md`. `npx celsian routes --json`, `npx celsian openapi` and `npx celsian validate <method> <path> --body <json>` inspect an app without starting a server, and `@celsian/mcp` exposes the same to MCP clients.
 

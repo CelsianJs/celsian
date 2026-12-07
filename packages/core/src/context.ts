@@ -309,7 +309,15 @@ export class EncapsulationContext {
     return {
       async register(plugin: PluginFunction, options: PluginOptions = {}) {
         if (options.encapsulate === false) {
-          // Non-encapsulated: plugin affects parent context directly
+          // Non-encapsulated: the plugin runs in this context directly, so a
+          // prefix would be silently dropped. Refuse the combination instead.
+          if (options.prefix) {
+            throw new CelsianError(
+              `register(): prefix "${options.prefix}" cannot be combined with { encapsulate: false }. ` +
+                "encapsulate: false runs the plugin in the parent scope, so its routes would not be under the prefix. " +
+                "Drop encapsulate: false to mount the plugin under the prefix, or drop prefix to make it app-wide.",
+            );
+          }
           await plugin(ctx.toPluginContext(), options as Record<string, unknown>);
         } else {
           const childCtx = ctx.createChild(options.prefix ?? "");

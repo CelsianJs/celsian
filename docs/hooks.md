@@ -215,7 +215,7 @@ A short-circuited response skips `onSend`. `onResponse` still runs for it, with 
 
 ## Execution Order with Plugins
 
-Hooks from encapsulated plugins only apply to routes registered within that plugin:
+Hooks from a plugin registered with a `prefix` only apply to routes registered within that plugin. Only a prefix scopes a plugin; `{ encapsulate: true }` does not:
 
 ```typescript
 async function adminPlugin(app) {
@@ -232,7 +232,7 @@ app.get('/health', healthHandler);
 await app.register(adminPlugin, { prefix: '/api' });
 ```
 
-Hooks from plugins registered with `{ encapsulate: false }` apply globally:
+Hooks from a plugin registered without a prefix apply to every route in the scope it was registered into. `{ encapsulate: false }` says so explicitly:
 
 ```typescript
 await app.register(cors(), { encapsulate: false });

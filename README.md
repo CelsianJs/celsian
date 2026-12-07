@@ -152,7 +152,7 @@ app.get('/health', (req, reply) => reply.json({ status: 'ok' }));
 await app.register(authPlugin, { prefix: '/api' });
 ```
 
-Use `{ encapsulate: false }` when a plugin should affect all routes (e.g., CORS, database):
+A plugin registered without a prefix already affects all routes (e.g., CORS, database). Only a prefix scopes a plugin. `{ encapsulate: false }` says the same thing explicitly, and cannot be combined with `prefix`:
 
 ```typescript
 await app.register(cors(), { encapsulate: false });

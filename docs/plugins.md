@@ -103,9 +103,14 @@ The `onRequest` hook in `protectedRoutes` does not affect `publicRoutes`.
 ### Breaking Out of Encapsulation
 
 A plugin registered without a prefix is already app-wide, so `{ encapsulate: false }` is
-not required for the calls below. It remains useful in two cases: to state the intent
-explicitly, and to make a plugin app-wide from *inside* a prefixed parent, where the
-prefix would otherwise scope it.
+not required for the calls below. It states the intent explicitly. Only a prefix scopes a
+plugin; `{ encapsulate: true }` without a prefix is still app-wide.
+
+`{ encapsulate: false }` runs the plugin directly in the scope it is registered from.
+Inside a prefixed parent that is the parent's scope, so the plugin's hooks reach the
+parent's routes and nothing outside its prefix. It cannot be combined with `prefix`:
+`register(plugin, { prefix: '/api', encapsulate: false })` throws, because the prefix
+would otherwise be ignored.
 
 ```typescript
 // CORS headers should apply to every route
@@ -118,7 +123,7 @@ await app.register(database({ createPool: () => pool }), { encapsulate: false })
 await app.register(security(), { encapsulate: false });
 ```
 
-When `encapsulate: false` is set, hooks and decorations propagate to the parent scope and affect all routes.
+When `encapsulate: false` is set, hooks and decorations go to the scope the plugin was registered from and affect every route in it.
 
 ## Nested Plugins
 

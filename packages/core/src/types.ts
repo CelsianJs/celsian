@@ -349,8 +349,19 @@ export interface RouteHooks {
 export type PluginFunction = (app: PluginContext, options: Record<string, unknown>) => void | Promise<void>;
 
 export interface PluginOptions {
+  /**
+   * Mount the plugin under this path. A prefixed plugin is encapsulated: its
+   * hooks and decorations apply only to routes inside the prefix. Only a prefix
+   * scopes a plugin.
+   */
   prefix?: string;
-  /** If false, plugin hooks/decorations affect parent scope (default: true) */
+  /**
+   * Without a prefix a plugin is app-wide either way: its hooks apply to every
+   * route in the scope it was registered into, including routes added later.
+   * `false` runs the plugin directly in that scope and says so explicitly; it
+   * cannot be combined with `prefix` (register() throws). `true`, the default,
+   * does not scope an unprefixed plugin.
+   */
   encapsulate?: boolean;
 }
 
