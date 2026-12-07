@@ -305,7 +305,7 @@ export class EncapsulationContext {
     };
 
     // Cast to PluginContext: the generic route method signatures are type-level only.
-    // At runtime, handlers always receive CelsianRequest<Record<string, string>>.
+    // Request validation applies the schema outputs before calling the handler.
     return {
       async register(plugin: PluginFunction, options: PluginOptions = {}) {
         if (options.encapsulate === false) {

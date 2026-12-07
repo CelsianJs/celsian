@@ -37,6 +37,7 @@ import {
   type ExtractRouteParams,
   type HookHandler,
   type HookName,
+  type InferParams,
   type InferQuery,
   type InternalRoute,
   type OnErrorHandler,
@@ -259,7 +260,9 @@ export class CelsianApp {
    * handler: overload resolution picks the first match, and the untyped
    * `RouteOptions` signature would otherwise always win and erase the inference.
    */
-  route<TBody, TQuery, TUrl extends string>(options: TypedRouteOptions<TBody, TQuery, TUrl>): void;
+  route<TBody, TQuery, TUrl extends string, TParamsSchema = undefined>(
+    options: TypedRouteOptions<TBody, TQuery, TUrl, InferParams<TUrl, TParamsSchema>, TParamsSchema>,
+  ): void;
   route(options: RouteOptions): void;
   route(options: RouteOptions | TypedRouteOptions): void {
     this.pluginContext.route(options as RouteOptions);
@@ -267,15 +270,15 @@ export class CelsianApp {
 
   // Overloaded route methods: (path, handler) and (path, options, handler)
   get<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  get<T extends string, TBody, TQuery>(
+  get<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  get<T extends string, TBody, TQuery>(
+  get<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
   get<T extends string>(
@@ -291,15 +294,15 @@ export class CelsianApp {
   }
 
   post<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  post<T extends string, TBody, TQuery>(
+  post<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  post<T extends string, TBody, TQuery>(
+  post<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
   post<T extends string>(
@@ -315,15 +318,15 @@ export class CelsianApp {
   }
 
   put<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  put<T extends string, TBody, TQuery>(
+  put<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  put<T extends string, TBody, TQuery>(
+  put<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
   put<T extends string>(
@@ -339,15 +342,15 @@ export class CelsianApp {
   }
 
   patch<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  patch<T extends string, TBody, TQuery>(
+  patch<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  patch<T extends string, TBody, TQuery>(
+  patch<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
   patch<T extends string>(
@@ -363,15 +366,15 @@ export class CelsianApp {
   }
 
   delete<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  delete<T extends string, TBody, TQuery>(
+  delete<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  delete<T extends string, TBody, TQuery>(
+  delete<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
   delete<T extends string>(

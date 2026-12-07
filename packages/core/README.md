@@ -61,7 +61,7 @@ Because it returns a standard `Response`, the status property is **`res.status`*
 
 ## Schema validation
 
-Attach `schema.body`, `schema.querystring`, `schema.params` or `schema.response` to a route. Zod, TypeBox, and Valibot are auto-detected. Validated data lands on `req.parsedBody` / `req.parsedQuery`, and a validation failure returns 400 before your handler runs. With TypeBox, query and path params declared as numbers, integers or booleans are converted from their strings first, so `?page=3` passes `Type.Number()`; with Zod use `z.coerce.number()` (see the [@celsian/schema README](../schema/README.md#query-string-coercion)).
+Attach `schema.body`, `schema.querystring`, `schema.params` or `schema.response` to a route. Zod, TypeBox, and Valibot are auto-detected. Validated data lands on `req.parsedBody`, `req.parsedQuery` and `req.params`. A validation failure returns 400 before your handler runs. The handler's params type comes from the params schema when supplied, and from the URL pattern otherwise. With TypeBox, query and path params declared as numbers, integers or booleans are converted from their strings first, so `?page=3` passes `Type.Number()`; with Zod use `z.coerce.number()` (see the [@celsian/schema README](../schema/README.md#query-string-coercion)).
 
 ```ts
 import { Type } from '@sinclair/typebox';

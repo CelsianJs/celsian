@@ -1,7 +1,7 @@
 import type { InferOutput, StandardSchema } from "@celsian/schema";
 import { Type } from "@sinclair/typebox";
 import * as v from "valibot";
-import { describe, expectTypeOf, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/app.js";
 import type { UploadedFile } from "../src/plugins/upload.js";
@@ -755,5 +755,46 @@ describe("upload() request fields", () => {
   it("types req.files and req.fields without a cast", () => {
     expectTypeOf<CelsianRequest["files"]>().toEqualTypeOf<UploadedFile[] | undefined>();
     expectTypeOf<CelsianRequest["fields"]>().toEqualTypeOf<Record<string, string> | undefined>();
+  });
+});
+
+describe("validated handler params", () => {
+  it("uses TypeBox output across shorthand routes and transforms in route()", async () => {
+    const app = createApp();
+    const schema = { params: Type.Object({ id: Type.Integer() }) };
+    app.get("/numbers/:id", { schema }, (req) => {
+      expectTypeOf(req.params).toEqualTypeOf<{ id: number }>();
+      return { id: req.params.id.toFixed(1) };
+    });
+    await app.register(
+      (ctx) => {
+        ctx.get("/numbers/:id", {
+          schema,
+          handler(req) {
+            expectTypeOf(req.params).toEqualTypeOf<{ id: number }>();
+            return { id: req.params.id.toFixed(1) };
+          },
+        });
+        ctx.route({
+          method: "GET",
+          url: "/transformed/:id",
+          schema: { params: z.object({ id: z.coerce.number() }).transform(({ id }) => ({ serial: id })) },
+          handler(req) {
+            expectTypeOf(req.params).toEqualTypeOf<{ serial: number }>();
+            return req.params;
+          },
+        });
+      },
+      { prefix: "/plugin" },
+    );
+
+    for (const url of ["/numbers/4", "/plugin/numbers/4"]) {
+      const response = await app.inject({ url });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ id: "4.0" });
+    }
+    const response = await app.inject({ url: "/plugin/transformed/4" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ serial: 4 });
   });
 });
