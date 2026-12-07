@@ -16,7 +16,7 @@ export function createVercelHandler(app: CelsianApp) {
       const host = req.headers["x-forwarded-host"] ?? req.headers.host ?? "localhost";
       const url = new URL(req.url ?? "/", `${proto}://${host}`);
 
-      const webRequest = nodeToWebRequest(req, url);
+      const webRequest = nodeToWebRequest(req, url, res);
       const response = await app.handle(webRequest);
       await writeWebResponse(res, response);
     } catch (error) {
