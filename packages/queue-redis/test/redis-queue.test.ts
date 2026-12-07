@@ -446,6 +446,188 @@ describeRedis("RedisQueue (real Redis)", () => {
     });
   });
 
+  describe("destination write recovery", () => {
+    let fixture: Redis;
+
+    beforeEach(() => {
+      fixture = new Redis(REDIS_URL);
+    });
+
+    afterEach(() => {
+      fixture.disconnect();
+    });
+
+    function key(suffix: string): string {
+      return `${prefix}:${suffix}`;
+    }
+
+    function deadLetter(job: QueueMessage) {
+      return { message: job, error: "failed", failures: [], deadLetteredAt: Date.now() };
+    }
+
+    it.each([true, false])("keeps an unacknowledged job when lease cleanup is rejected (token: %s)", async (leased) => {
+      const queue = makeQueue();
+      await queue.push(message("ack"));
+      const job = await queue.pop();
+      const token = leased ? job?.leaseToken : undefined;
+      const expiry = await fixture.hgetall(key("leases"));
+      await fixture.set(key("leases"), "incompatible fixture data");
+
+      await expect(queue.ack("ack", token)).rejects.toThrow("WRONGTYPE");
+      expect(await queue.inFlightSize()).toBe(1);
+
+      await fixture.del(key("leases"));
+      await fixture.hset(key("leases"), expiry);
+      await queue.ack("ack", token);
+      expect(await queue.inFlightSize()).toBe(0);
+      expect(await queue.pop()).toBeNull();
+    });
+
+    it("keeps the oldest job pending when the lease metadata write is rejected", async () => {
+      const queue = makeQueue();
+      await queue.push(message("first"));
+      await queue.push(message("second"));
+      await fixture.set(key("leases"), "incompatible fixture data");
+
+      await expect(queue.pop()).rejects.toThrow("WRONGTYPE");
+      expect(await queue.size()).toBe(2);
+      expect(await queue.inFlightSize()).toBe(0);
+
+      await fixture.del(key("leases"));
+      expect(await queue.pop()).toMatchObject({ id: "first", attempt: 0, deliveries: 1 });
+      expect(await queue.pop()).toMatchObject({ id: "second", attempt: 0, deliveries: 1 });
+      expect(await queue.pop()).toBeNull();
+    });
+
+    it.each([
+      ["pending", 0],
+      ["delayed", 100],
+    ])("keeps the same lease when a nack write to %s is rejected", async (destination, delay) => {
+      const queue = makeQueue();
+      await queue.push(message("retry", { input: { values: [] } }));
+      const job = await queue.pop();
+      const token = job?.leaseToken;
+      expect(token).toBeTruthy();
+      await fixture.set(key(destination), "incompatible fixture data");
+
+      await expect(queue.nack("retry", delay, token)).rejects.toThrow("WRONGTYPE");
+      expect(await queue.inFlightSize()).toBe(1);
+      expect(await queue.extend("retry", token as string)).toBe(true);
+
+      await fixture.del(key(destination));
+      const failure = { attempt: 0, error: "failed", failedAt: Date.now() };
+      await Promise.all([queue.nack("retry", delay, token, failure), queue.nack("retry", delay, token, failure)]);
+      expect(await queue.size()).toBe(1);
+      expect(await queue.inFlightSize()).toBe(0);
+      if (delay > 0) await sleep(delay + 20);
+      expect(await queue.pop()).toMatchObject({
+        id: "retry",
+        input: { values: [] },
+        attempt: 1,
+        deliveries: 2,
+        failures: [failure],
+      });
+      expect(await queue.pop()).toBeNull();
+    });
+
+    it("keeps a due job scheduled when promotion to pending is rejected", async () => {
+      const queue = makeQueue();
+      await queue.push(message("scheduled", { availableAt: Date.now() + 100 }));
+      await fixture.set(key("pending"), "incompatible fixture data");
+      await sleep(120);
+
+      await expect(queue.pop()).rejects.toThrow("WRONGTYPE");
+      expect(await fixture.zcard(key("delayed"))).toBe(1);
+
+      await fixture.del(key("pending"));
+      expect(await queue.pop()).toMatchObject({ id: "scheduled", attempt: 0, deliveries: 1 });
+      expect(await queue.pop()).toBeNull();
+    });
+
+    it("keeps the lease until staging succeeds", async () => {
+      const queue = makeQueue();
+      await queue.push(message("expired"));
+      const job = await queue.pop();
+      const token = job?.leaseToken as string;
+      expect(await queue.extend("expired", token, 0)).toBe(true);
+      await fixture.set(key("reclaim"), "incompatible fixture data");
+
+      await expect(queue.reap()).rejects.toThrow("WRONGTYPE");
+      expect(await queue.inFlightSize()).toBe(1);
+      expect(await queue.extend("expired", token, 0)).toBe(true);
+
+      await fixture.del(key("reclaim"));
+      expect(await queue.reap()).toBe(1);
+      expect(await queue.pop()).toMatchObject({ id: "expired", attempt: 1, deliveries: 2 });
+      expect(await queue.pop()).toBeNull();
+    });
+
+    it.each([
+      ["pending", 3],
+      ["dead", 0],
+    ])("keeps an expired job staged when its write to %s is rejected", async (destination, maxRetries) => {
+      const queue = makeQueue({ maxDeadLetters: 1 });
+      await queue.push(message("expired", { maxRetries }));
+      const job = await queue.pop();
+      expect(await queue.extend("expired", job?.leaseToken as string, 0)).toBe(true);
+      await fixture.set(key(destination), "incompatible fixture data");
+
+      await expect(queue.reap()).rejects.toThrow("WRONGTYPE");
+      expect(await queue.inFlightSize()).toBe(0);
+      expect(await fixture.llen(key("reclaim"))).toBe(1);
+
+      await fixture.del(key(destination));
+      if (maxRetries === 0) await queue.deadLetter(deadLetter(message("older")));
+      expect(await queue.reap()).toBe(1);
+      expect(await queue.reap()).toBe(0);
+      if (maxRetries === 0) {
+        expect(await queue.listDeadLetters()).toMatchObject([
+          { message: { id: "expired", attempt: 1, deliveries: 1 }, failures: [{ attempt: 0 }] },
+        ]);
+        expect(await queue.pop()).toBeNull();
+      } else {
+        expect(await queue.pop()).toMatchObject({ id: "expired", attempt: 1, deliveries: 2 });
+        expect(await queue.pop()).toBeNull();
+      }
+    });
+
+    it("keeps the current lease when dead-letter insertion is rejected", async () => {
+      const queue = makeQueue();
+      await queue.push(message("failed"));
+      const job = await queue.pop();
+      const entry = deadLetter(job as QueueMessage);
+      await fixture.set(key("dead"), "incompatible fixture data");
+
+      await expect(queue.deadLetter(entry, job?.leaseToken)).rejects.toThrow("WRONGTYPE");
+      expect(await queue.inFlightSize()).toBe(1);
+      expect(await queue.extend("failed", job?.leaseToken as string)).toBe(true);
+
+      await fixture.del(key("dead"));
+      await queue.deadLetter(entry, job?.leaseToken);
+      expect(await queue.inFlightSize()).toBe(0);
+      expect(await queue.listDeadLetters()).toEqual([entry]);
+    });
+
+    it.each(["single", "bulk"])("keeps dead letters when a %s redrive write is rejected", async (mode) => {
+      const queue = makeQueue();
+      const oldest = deadLetter(message("oldest", { attempt: 4, deliveries: 5 }));
+      const newest = deadLetter(message("newest"));
+      await queue.deadLetter(oldest);
+      await queue.deadLetter(newest);
+      await fixture.set(key("pending"), "incompatible fixture data");
+      const redrive = () => (mode === "single" ? queue.redriveDeadLetter("oldest") : queue.redriveDeadLetters(1));
+
+      await expect(redrive()).rejects.toThrow("WRONGTYPE");
+      expect(await queue.listDeadLetters()).toEqual([newest, oldest]);
+
+      await fixture.del(key("pending"));
+      expect(await redrive()).toBe(mode === "single" ? true : 1);
+      expect(await queue.listDeadLetters()).toEqual([newest]);
+      expect(await queue.pop()).toMatchObject({ id: "oldest", attempt: 0, deliveries: 1 });
+      expect(await queue.pop()).toBeNull();
+    });
+  });
+
   describe("dead-letter queue", () => {
     it("dead-letters a message that exhausts its retry budget on lease expiry", async () => {
       const queue = makeQueue({ visibilityTimeout: 60 });

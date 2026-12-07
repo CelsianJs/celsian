@@ -60,7 +60,8 @@ serve(app, { port: 3000 }); // worker starts here
 ## Delivery guarantees
 
 - **At-least-once.** Every delivery gets its own lease token. An ack, nack or heartbeat only affects the delivery that holds the lease, so a worker whose lease already expired can never complete or requeue the job another worker has since taken over.
-- **Exactly-once promotion of delayed messages.** Retries and delayed jobs are promoted by a single Lua script, gated on `ZREM` returning 1, so concurrent workers cannot duplicate a delayed job or delete one that became due mid-promotion.
+- **Exactly-once promotion of delayed messages.** Retries and delayed jobs are selected and moved by the same Lua script. Concurrent workers cannot promote the same delayed job twice.
+- **Recoverable writes.** If Redis rejects a destination write during a queue move, the job stays at its source. After correcting the Redis error, workers can retry the move or reclaim an expired lease. A connection failure can occur after Redis committed the move. Redis persistence and eviction settings govern durability across server failures.
 - **No silent loss on reclaim.** A lease that expires without an ack or heartbeat draws down the same retry budget as an explicit failure. Once that budget is spent the job is dead-lettered rather than redelivered forever.
 
 ## Long-running tasks

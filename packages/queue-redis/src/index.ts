@@ -42,6 +42,21 @@ export interface RedisQueueOptions {
  */
 const LEASE_SEP = "|";
 
+// Redis isolates scripts from other clients, but a command error does not undo
+// earlier writes. Check ownership without removing the source, then write the
+// destination before releasing it.
+const LIST_CONTAINS = `
+local function listContains(key, value)
+  local entries = redis.call('LRANGE', key, 0, -1)
+  for i = 1, #entries do
+    if entries[i] == value then
+      return true
+    end
+  end
+  return false
+end
+`;
+
 /**
  * Atomically pop the oldest pending message, push it onto the processing list
  * under a fresh lease token, and record when that lease expires.
@@ -54,13 +69,18 @@ const LEASE_SEP = "|";
  * leave a message popped-but-untracked.
  */
 const POP_SCRIPT = `
-local raw = redis.call('RPOP', KEYS[1])
+local raw = redis.call('LINDEX', KEYS[1], -1)
 if not raw then
   return false
 end
 local entry = ARGV[2] .. '${LEASE_SEP}' .. raw
-redis.call('LPUSH', KEYS[2], entry)
 redis.call('HSET', KEYS[3], entry, ARGV[1])
+local pushed = redis.pcall('LPUSH', KEYS[2], entry)
+if type(pushed) == 'table' and pushed.err then
+  redis.call('HDEL', KEYS[3], entry)
+  return pushed
+end
+redis.call('RPOP', KEYS[1])
 return entry
 `;
 
@@ -80,8 +100,8 @@ local prefix = ARGV[1]
 for i = 1, #entries do
   local entry = entries[i]
   if string.sub(entry, 1, #prefix) == prefix then
-    redis.call('LREM', KEYS[1], 1, entry)
     redis.call('HDEL', KEYS[2], entry)
+    redis.call('LREM', KEYS[1], 1, entry)
     return entry
   end
 end
@@ -95,10 +115,12 @@ return false
  * Returns 1 when this call is the one that removed it, else 0.
  */
 const RELEASE_EXACT_SCRIPT = `
-if redis.call('LREM', KEYS[1], 1, ARGV[1]) == 0 then
+${LIST_CONTAINS}
+if not listContains(KEYS[1], ARGV[1]) then
   return 0
 end
 redis.call('HDEL', KEYS[2], ARGV[1])
+redis.call('LREM', KEYS[1], 1, ARGV[1])
 return 1
 `;
 
@@ -143,11 +165,10 @@ for i = 1, #entries do
   local entry = entries[i]
   local expiry = redis.call('HGET', KEYS[2], entry)
   if expiry == false or tonumber(expiry) <= now then
-    if redis.call('LREM', KEYS[1], 1, entry) > 0 then
-      redis.call('HDEL', KEYS[2], entry)
-      redis.call('LPUSH', KEYS[3], entry)
-      staged = staged + 1
-    end
+    redis.call('LPUSH', KEYS[3], entry)
+    redis.call('LREM', KEYS[1], 1, entry)
+    redis.call('HDEL', KEYS[2], entry)
+    staged = staged + 1
   end
 end
 return staged
@@ -159,15 +180,16 @@ return staged
  * KEYS[1] = reclaim list, KEYS[2] = destination list
  * ARGV[1] = staged entry, ARGV[2] = payload to push to the destination
  *
- * The LREM guard makes this idempotent: only the caller that actually removed
- * the staged entry pushes the result, so two concurrent reapers can never
- * duplicate a reclaimed message.
+ * Concurrent reapers can read the same staging entry. The membership check and
+ * move run together, so only the first to move the entry writes a destination.
  */
 const DRAIN_RECLAIM_SCRIPT = `
-if redis.call('LREM', KEYS[1], 1, ARGV[1]) == 0 then
+${LIST_CONTAINS}
+if redis.call('LINDEX', KEYS[1], 0) ~= ARGV[1] and not listContains(KEYS[1], ARGV[1]) then
   return 0
 end
 redis.call('LPUSH', KEYS[2], ARGV[2])
+redis.call('LREM', KEYS[1], 1, ARGV[1])
 return 1
 `;
 
@@ -178,19 +200,16 @@ return 1
  * ARGV[1] = now (epoch ms), ARGV[2] = batch limit
  *
  * A whole Lua script is one atomic Redis operation, unlike `pipeline()`, which
- * only batches. Promotion is gated on ZREM returning 1, so if two workers run
- * this concurrently exactly one of them moves each message. Removal is by
- * member rather than by score range, so a message pushed into the score window
- * while the script runs cannot be deleted without being promoted.
+ * only batches. Each script reads the due members and moves them before the next
+ * script can read them. Removing by member keeps later arrivals in the set.
  */
 const PROMOTE_SCRIPT = `
 local ready = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, tonumber(ARGV[2]))
 local moved = 0
 for i = 1, #ready do
-  if redis.call('ZREM', KEYS[1], ready[i]) == 1 then
-    redis.call('LPUSH', KEYS[2], ready[i])
-    moved = moved + 1
-  end
+  redis.call('LPUSH', KEYS[2], ready[i])
+  redis.call('ZREM', KEYS[1], ready[i])
+  moved = moved + 1
 end
 return moved
 `;
@@ -203,20 +222,32 @@ return moved
  * ARGV[3] = max dead-letter entries to retain
  */
 const DEAD_LETTER_SCRIPT = `
+local owned
 local prefix = ARGV[1]
 if #prefix > 0 then
   local entries = redis.call('LRANGE', KEYS[1], 0, -1)
   for i = 1, #entries do
     local entry = entries[i]
     if string.sub(entry, 1, #prefix) == prefix then
-      redis.call('LREM', KEYS[1], 1, entry)
-      redis.call('HDEL', KEYS[2], entry)
+      -- Check the lease hash before writing the destination. Legacy entries may lack a field.
+      redis.call('HGET', KEYS[2], entry)
+      owned = entry
       break
     end
   end
 end
+local last = tonumber(ARGV[3]) - 1
 redis.call('LPUSH', KEYS[3], ARGV[2])
-redis.call('LTRIM', KEYS[3], 0, tonumber(ARGV[3]) - 1)
+local trimmed = redis.pcall('LTRIM', KEYS[3], 0, last)
+if trimmed.err then
+  -- Undo just this push while the lease still owns the source.
+  redis.call('LPOP', KEYS[3])
+  return trimmed
+end
+if owned then
+  redis.call('LREM', KEYS[1], 1, owned)
+  redis.call('HDEL', KEYS[2], owned)
+end
 return 1
 `;
 
@@ -230,19 +261,23 @@ return 1
  * ARGV[3] = delayed score, or an empty string to LPUSH onto the pending list
  *
  * Returns 1 when this call released the entry, 0 when it was already gone (a
- * reaper or another worker took it). If the call fails, nothing has changed:
- * the entry is still in flight under its lease and the reaper redelivers it.
+ * reaper or another worker took it). If Redis rejects the destination write,
+ * the entry is still in flight under its lease.
  */
 const NACK_SCRIPT = `
-if redis.call('LREM', KEYS[1], 1, ARGV[1]) == 0 then
+${LIST_CONTAINS}
+if not listContains(KEYS[1], ARGV[1]) then
   return 0
 end
-redis.call('HDEL', KEYS[2], ARGV[1])
+-- Check the lease hash before writing the destination. Legacy entries may lack a field.
+redis.call('HGET', KEYS[2], ARGV[1])
 if ARGV[3] == '' then
   redis.call('LPUSH', KEYS[3], ARGV[2])
 else
   redis.call('ZADD', KEYS[3], ARGV[3], ARGV[2])
 end
+redis.call('LREM', KEYS[1], 1, ARGV[1])
+redis.call('HDEL', KEYS[2], ARGV[1])
 return 1
 `;
 
@@ -254,14 +289,18 @@ return 1
  * ARGV[3] = LREM count (1 searches from the newest entry, -1 from the oldest)
  *
  * Returns 1 when this call removed the entry, 0 when another caller already
- * had, so concurrent re-drives cannot duplicate a job. If the call fails, the
- * entry is still dead-lettered.
+ * had, so concurrent re-drives cannot duplicate a job. If Redis rejects the
+ * pending write, the entry is still dead-lettered.
  */
 const REDRIVE_SCRIPT = `
-if redis.call('LREM', KEYS[1], tonumber(ARGV[3]), ARGV[1]) == 0 then
+${LIST_CONTAINS}
+local count = tonumber(ARGV[3])
+if redis.call('LINDEX', KEYS[1], count == -1 and -1 or 0) ~= ARGV[1]
+    and not listContains(KEYS[1], ARGV[1]) then
   return 0
 end
 redis.call('LPUSH', KEYS[2], ARGV[2])
+redis.call('LREM', KEYS[1], count, ARGV[1])
 return 1
 `;
 
@@ -563,8 +602,8 @@ export class RedisQueue implements QueueBackend {
    */
   async reap(): Promise<number> {
     await this.connect();
-    // Stage expired leases atomically, then drain staging. Draining first also
-    // picks up anything a previously crashed process left parked there.
+    // Stage expired leases, then drain staging, including anything a previous
+    // reaper left parked there.
     await this.redis.eval(REAP_SCRIPT, 3, this.processingKey, this.leasesKey, this.reclaimKey, Date.now().toString());
     return this.drainReclaimed();
   }
