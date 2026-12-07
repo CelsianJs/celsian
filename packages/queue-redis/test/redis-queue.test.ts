@@ -6,7 +6,7 @@
 // Locally they fall back to redis://127.0.0.1:6379 and skip with a loud notice.
 
 import Redis from "ioredis";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type QueueMessage, RedisQueue, type RedisQueueOptions } from "../src/index.js";
 
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
@@ -626,6 +626,231 @@ describeRedis("RedisQueue (real Redis)", () => {
       expect(await queue.pop()).toMatchObject({ id: "oldest", attempt: 0, deliveries: 1 });
       expect(await queue.pop()).toBeNull();
     });
+  });
+
+  // Use only on a disposable server. The worker user has queue commands
+  // and its test prefix, while the fixture controls which command is denied.
+  describe.skipIf(!IN_CI && !process.env.CELSIAN_TEST_REDIS_ACL)("rejected cleanup commands", () => {
+    let admin: Redis;
+    let worker: Redis;
+    let queue: RedisQueue;
+    let user: string;
+
+    const key = (suffix: string) => `${prefix}:${suffix}`;
+    const rejectCleanup = async (command: string, move: () => Promise<unknown>) => {
+      await admin.acl("SETUSER", user, `-${command}`);
+      await expect(move()).rejects.toThrow(/ACL failure|NOPERM|can't (call|run) this command/i);
+      await admin.acl("SETUSER", user, `+${command}`);
+    };
+    const consumeOnce = async (id: string, attempt = 0) => {
+      const competitor = makeQueue();
+      const deliveries = await Promise.all([queue.pop(), competitor.pop(), queue.pop(), competitor.pop()]);
+      expect(deliveries.filter(Boolean)).toEqual([expect.objectContaining({ id, attempt })]);
+      await Promise.all(deliveries.map((job) => (job ? queue.ack(job.id, job.leaseToken) : undefined)));
+      expect(await queue.size()).toBe(0);
+      expect(await queue.inFlightSize()).toBe(0);
+      expect(await competitor.pop()).toBeNull();
+    };
+    const dead = (job: QueueMessage) => ({ message: job, error: "failed", failures: [], deadLetteredAt: 1 });
+
+    beforeEach(async () => {
+      admin = new Redis(REDIS_URL);
+      user = prefix;
+      await admin.acl(
+        "SETUSER",
+        user,
+        "reset",
+        "on",
+        "nopass",
+        `~${prefix}:*`,
+        "-@all",
+        "+ping",
+        "+eval",
+        "+lrange",
+        "+lindex",
+        "+lpush",
+        "+rpop",
+        "+lrem",
+        "+llen",
+        "+ltrim",
+        "+hget",
+        "+hset",
+        "+hdel",
+        "+zadd",
+        "+zcard",
+        "+zrangebyscore",
+        "+zrem",
+      );
+      worker = new Redis(REDIS_URL, { username: user, enableReadyCheck: false });
+      queue = new RedisQueue({ client: worker, prefix, maxDeadLetters: 1 });
+      makeQueue(); // flush via the fixture's unrestricted connection
+    });
+
+    afterEach(async () => {
+      worker?.disconnect();
+      if (admin) {
+        try {
+          await admin.acl("DELUSER", user);
+        } finally {
+          admin.disconnect();
+        }
+      }
+    });
+
+    it("promotes a scheduled job once after delayed cleanup is restored", async () => {
+      await queue.push(message("scheduled", { availableAt: Date.now() + 60_000 }));
+      const [scheduled] = await admin.zrange(key("delayed"), 0, -1);
+      await admin.zadd(key("delayed"), 0, scheduled as string);
+
+      await rejectCleanup("zrem", () => queue.pop());
+      expect(await queue.size()).toBe(1);
+      expect(await admin.zcard(key("delayed"))).toBe(1);
+      await consumeOnce("scheduled");
+    });
+
+    it("keeps a pending job and leaves no unowned lease when its pop is rejected", async () => {
+      await queue.push(message("pending"));
+      await rejectCleanup("rpop", () => queue.pop());
+      expect(await queue.size()).toBe(1);
+      expect(await queue.inFlightSize()).toBe(0);
+      expect(await admin.hlen(key("leases"))).toBe(0);
+      await consumeOnce("pending");
+    });
+
+    it.each(["lrem", "hdel"])("keeps ownership when %s is rejected during ack and nack", async (command) => {
+      await queue.push(message("active"));
+      const job = await queue.pop();
+      const token = job?.leaseToken as string;
+      const leases = await admin.hgetall(key("leases"));
+
+      await rejectCleanup(command, () => queue.ack("active", token));
+      await rejectCleanup(command, () => queue.nack("active", 0, token));
+      expect(await queue.size()).toBe(0);
+      expect(await queue.inFlightSize()).toBe(1);
+      expect(await admin.hgetall(key("leases"))).toEqual(leases);
+      await queue.nack("active", 0, token);
+      await consumeOnce("active", 1);
+    });
+
+    it("keeps an expired lease in processing until staging can release it", async () => {
+      await queue.push(message("expired"));
+      const job = await queue.pop();
+      expect(await queue.extend("expired", job?.leaseToken as string, 0)).toBe(true);
+      const leases = await admin.hgetall(key("leases"));
+
+      await rejectCleanup("hdel", () => queue.reap());
+      expect(await queue.inFlightSize()).toBe(1);
+      expect(await admin.hgetall(key("leases"))).toEqual(leases);
+      expect(await admin.llen(key("reclaim"))).toBe(0);
+      await consumeOnce("expired", 1);
+    });
+
+    it("keeps a retry staged when reclaim cleanup is rejected", async () => {
+      await queue.push(message("staged"));
+      const job = await queue.pop();
+      expect(await queue.extend("staged", job?.leaseToken as string, 0)).toBe(true);
+      await admin.set(key("pending"), "incompatible fixture data");
+      await expect(queue.reap()).rejects.toThrow("WRONGTYPE");
+      await admin.del(key("pending"));
+
+      await rejectCleanup("lrem", () => queue.reap());
+      expect(await queue.size()).toBe(0);
+      expect(await admin.llen(key("reclaim"))).toBe(1);
+      await consumeOnce("staged", 1);
+    });
+
+    it.each(["ltrim", "lrem", "hdel"])(
+      "keeps the lease and dead list when %s rejects explicit dead-lettering",
+      async (command) => {
+        await queue.deadLetter(dead(message("retained")));
+        await queue.push(message("active"));
+        const job = (await queue.pop()) as QueueMessage;
+
+        await rejectCleanup(command, () => queue.deadLetter(dead(job), job.leaseToken));
+        expect(await queue.inFlightSize()).toBe(1);
+        expect(await queue.listDeadLetters()).toMatchObject([{ message: { id: "retained" } }]);
+        expect(await queue.extend(job.id, job.leaseToken as string)).toBe(true);
+        await queue.deadLetter(dead(job), job.leaseToken);
+        expect(await queue.inFlightSize()).toBe(0);
+        expect(await queue.listDeadLetters()).toEqual([dead(job)]);
+      },
+    );
+
+    it("keeps an exhausted job staged and the dead list capped when trim is rejected", async () => {
+      await queue.deadLetter(dead(message("retained")));
+      await queue.push(message("exhausted", { maxRetries: 0 }));
+      const job = await queue.pop();
+      expect(await queue.extend("exhausted", job?.leaseToken as string, 0)).toBe(true);
+
+      await rejectCleanup("ltrim", () => queue.reap());
+      expect(await queue.deadLetterSize()).toBe(1);
+      expect((await queue.listDeadLetters())[0]?.message.id).toBe("retained");
+      expect(await admin.llen(key("reclaim"))).toBe(1);
+      const competitor = makeQueue({ maxDeadLetters: 1 });
+      const counts = await Promise.all([queue.reap(), competitor.reap()]);
+      expect(counts.sort()).toEqual([0, 1]);
+      expect(await queue.deadLetterSize()).toBe(1);
+      expect((await queue.listDeadLetters())[0]?.message.id).toBe("exhausted");
+      expect(await admin.llen(key("reclaim"))).toBe(0);
+    });
+
+    it("keeps a dead letter until redrive can remove it", async () => {
+      await queue.deadLetter(dead(message("redrive")));
+      await rejectCleanup("lrem", () => queue.redriveDeadLetter("redrive"));
+      expect(await queue.size()).toBe(0);
+      expect(await queue.deadLetterSize()).toBe(1);
+      expect(await queue.redriveDeadLetters(1)).toBe(1);
+      expect(await queue.deadLetterSize()).toBe(0);
+      await consumeOnce("redrive");
+    });
+  });
+
+  it("verifies the lease again when its list position changes before nack", async () => {
+    const competitor = makeQueue();
+    const client = new Redis(REDIS_URL);
+    const queue = new RedisQueue({ client, prefix });
+    try {
+      await queue.push(message("retry"));
+      const delivery = await queue.pop();
+      await competitor.push(message("other"));
+      const lrange = client.lrange.bind(client);
+      vi.spyOn(client, "lrange").mockImplementationOnce(async () => {
+        const entries = await lrange(`${prefix}:processing`, 0, -1);
+        expect(await competitor.pop()).toMatchObject({ id: "other" });
+        return entries;
+      });
+      await queue.nack("retry", 0, delivery?.leaseToken);
+      expect(await queue.inFlightSize()).toBe(1);
+      expect(await queue.pop()).toMatchObject({ id: "retry", attempt: 1 });
+      expect(await queue.pop()).toBeNull();
+    } finally {
+      client.disconnect();
+    }
+  });
+
+  it("does not enqueue a second retry after losing a committed nack reply", async () => {
+    makeQueue();
+    const client = new Redis(REDIS_URL);
+    const queue = new RedisQueue({ client, prefix });
+    try {
+      await queue.push(message("retry"));
+      const job = await queue.pop();
+      const evaluate = client.eval.bind(client);
+      vi.spyOn(client, "eval").mockImplementationOnce(async (...args) => {
+        await Reflect.apply(evaluate, client, args);
+        throw new Error("simulated lost reply");
+      });
+
+      await expect(queue.nack("retry", 0, job?.leaseToken)).rejects.toThrow("simulated lost reply");
+      await queue.nack("retry", 0, job?.leaseToken);
+      const retry = await queue.pop();
+      expect(retry).toMatchObject({ id: "retry", attempt: 1, deliveries: 2 });
+      await queue.ack("retry", retry?.leaseToken);
+      expect(await queue.inFlightSize()).toBe(0);
+      expect(await queue.pop()).toBeNull();
+    } finally {
+      client.disconnect();
+    }
   });
 
   describe("dead-letter queue", () => {
