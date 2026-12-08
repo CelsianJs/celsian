@@ -26,6 +26,9 @@
     "check:changesets-compat": "node scripts/check-changesets-action-compat.mjs",
     "assert:public-metadata": "node scripts/assert-public-metadata.mjs",
     "docs": "typedoc",
+    "docs:build": "node site/build.mjs",
+    "docs:snapshot": "node scripts/docs-snapshot.mjs",
+    "check:docs-versions": "node scripts/check-docs-versions.mjs",
     "size": "size-limit",
     "prepare": "husky"
   },

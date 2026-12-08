@@ -165,6 +165,9 @@ jobs:
         # renamed every input the step passes, which Actions ignores silently.
         run: pnpm check:changesets-compat
 
+      - name: Verify versioned documentation site and snapshots
+        run: pnpm run check:docs-versions
+
       - name: Lint (blocking, warnings as errors)
         # All lint warnings have been cleared; gate warnings as errors so new
         # ones cannot silently accumulate.
