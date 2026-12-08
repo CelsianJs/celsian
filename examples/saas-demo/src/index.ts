@@ -136,8 +136,8 @@ app.post(
       return reply.unauthorized("Invalid email or password");
     }
 
-    const user = users.get(userId)!;
-    if (user.passwordHash !== hashPassword(password)) {
+    const user = users.get(userId);
+    if (!user || user.passwordHash !== hashPassword(password)) {
       return reply.unauthorized("Invalid email or password");
     }
 

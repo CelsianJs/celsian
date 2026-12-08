@@ -66,7 +66,7 @@ describe("MemoryQueue", () => {
     }
 
     // The retention cap bounds internal bookkeeping. There is no query for completed IDs.
-    expect(queue["completed"]).toEqual(["second", "third"]);
+    expect((queue as unknown as { completed: string[] }).completed).toEqual(["second", "third"]);
     expect(await queue.inFlightSize()).toBe(0);
   });
 

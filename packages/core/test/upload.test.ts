@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
-import { type UploadedFile, upload } from "../src/plugins/upload.js";
+import { upload } from "../src/plugins/upload.js";
 import { json } from "./helpers/json.js";
 
 /**

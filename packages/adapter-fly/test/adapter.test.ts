@@ -67,7 +67,7 @@ describe("flyAdapter", () => {
       const app = createApp({ logger: false });
       app.health();
       expect(checkPath).toBe("/health");
-      expect((await app.inject({ url: checkPath! })).status).toBe(200);
+      expect((await app.inject({ url: checkPath ?? "" })).status).toBe(200);
 
       // Node 20 reached end of life on 2026-04-30.
       expect(readFileSync(join(TMP_DIR, "Dockerfile"), "utf8")).toContain("FROM node:24-alpine AS base");

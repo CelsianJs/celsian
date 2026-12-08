@@ -41,7 +41,8 @@ describe("default dev bind host", () => {
     });
 
     try {
-      const res = await fetch(`http://127.0.0.1:${readyInfo!.port}/health`);
+      if (!readyInfo) throw new Error("Expected onReady info");
+      const res = await fetch(`http://127.0.0.1:${readyInfo.port}/health`);
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ status: "ok" });
     } finally {

@@ -132,7 +132,7 @@ describe("the bucket key is the canonical address, not raw header text (M-2)", (
       trustedProxies: ["10.0.0.0/8"],
       trustXRealIp: true,
     });
-    const seen = await statuses(app, SPELLINGS.length, (i) => ({ "x-real-ip": SPELLINGS[i]! }));
+    const seen = await statuses(app, SPELLINGS.length, (i) => ({ "x-real-ip": SPELLINGS[i] ?? "" }));
     expect(seen).toEqual([200, 200, 200, 429, 429, 429]);
   });
 });

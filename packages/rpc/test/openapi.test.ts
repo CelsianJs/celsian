@@ -57,19 +57,22 @@ describe("generateOpenAPI", () => {
       inputSchema: {
         validate: () => ({ success: true }),
         toJsonSchema: () => ({ type: "object", properties: { name: { type: "string" } } }),
-        _input: undefined as any,
-        _output: undefined as any,
+        _input: undefined,
+        _output: undefined,
       },
       outputSchema: {
         validate: () => ({ success: true }),
         toJsonSchema: () => ({ type: "object", properties: { id: { type: "number" } } }),
-        _input: undefined as any,
-        _output: undefined as any,
+        _input: undefined,
+        _output: undefined,
       },
     });
 
     const spec = generateOpenAPI(routes);
-    const op = spec.paths["/_rpc/test"].post as any;
+    const op = spec.paths["/_rpc/test"].post as {
+      requestBody: { content: Record<string, { schema: Record<string, unknown> }> };
+      responses: Record<string, { content: Record<string, { schema: Record<string, unknown> }> }>;
+    };
     expect(op.requestBody.content["application/json"].schema).toEqual({
       type: "object",
       properties: { name: { type: "string" } },

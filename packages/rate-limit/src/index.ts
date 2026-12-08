@@ -243,7 +243,8 @@ function clientIpFromTrustedProxies(req: CelsianRequest, trusted: Cidr[]): strin
   if (!xff) return null;
   const entries = splitForwardedFor(xff);
   for (let i = entries.length - 1; i >= 0; i--) {
-    const candidate = entries[i]!;
+    const candidate = entries[i];
+    if (candidate === undefined) continue;
     // `canonicalizeIp` returns null for text that is not an address at all.
     // That entry is client-supplied, so we fail closed rather than key on the
     // raw text, which would be a rotatable, unbounded bucket key.
@@ -262,8 +263,9 @@ function clientIpFromHopCount(req: CelsianRequest, hops: number): string | null 
   // lets an attacker rotate a fake IP per request and fully bypass the limiter.
   //
   // A shorter chain provides no address at the configured hop.
-  if (entries.length < hops) return null;
-  return canonicalizeIp(entries[entries.length - hops]!);
+  const target = entries[entries.length - hops];
+  if (target === undefined) return null;
+  return canonicalizeIp(target);
 }
 
 function realIpKey(req: CelsianRequest): string | null {

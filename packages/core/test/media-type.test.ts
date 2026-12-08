@@ -115,7 +115,7 @@ describe("body parsing goes by the essence", () => {
     const form = new FormData();
     form.append("f", new Blob(["hello"]), "a.txt");
     const probe = new Request("http://x/", { method: "POST", body: form });
-    const boundaryType = probe.headers.get("content-type")!;
+    const boundaryType = probe.headers.get("content-type") ?? "";
     const res = await app.handle(
       new Request("http://localhost/u", {
         method: "POST",

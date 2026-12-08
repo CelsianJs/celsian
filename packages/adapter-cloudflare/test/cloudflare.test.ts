@@ -124,7 +124,7 @@ describe("@celsian/adapter-cloudflare", () => {
   it("should pass env bindings on request", async () => {
     const app = createApp();
     app.get("/config", (req, reply) => {
-      const env = (req as any).env;
+      const env = (req as { env?: Record<string, string> }).env;
       return reply.json({ db: env?.DATABASE_URL });
     });
 
@@ -141,7 +141,7 @@ describe("@celsian/adapter-cloudflare", () => {
     const app = createApp();
     let hasCtx = false;
     app.get("/ctx", (req, reply) => {
-      hasCtx = typeof (req as any).ctx?.waitUntil === "function";
+      hasCtx = typeof (req as { ctx?: { waitUntil?: unknown } }).ctx?.waitUntil === "function";
       return reply.json({ ok: true });
     });
 

@@ -10,7 +10,7 @@ import { handleError } from "../src/error-handler.js";
 import { CelsianError, HttpError } from "../src/errors.js";
 import { withETag } from "../src/plugins/etag.js";
 import { openapi } from "../src/plugins/openapi.js";
-import { type UploadedFile, upload } from "../src/plugins/upload.js";
+import { upload } from "../src/plugins/upload.js";
 import { createReply } from "../src/reply.js";
 import { Router } from "../src/router.js";
 import { createSSEStream } from "../src/sse.js";
@@ -36,7 +36,7 @@ afterAll(async () => {
 describe("reply.sendFile / reply.download confinement", () => {
   it("download() rejects traversal out of the root (H-1)", async () => {
     const app = createApp();
-    app.get("/d/:name", async (req, reply) => reply.download(req.params.name!, { root: PUBLIC_DIR }));
+    app.get("/d/:name", async (req, reply) => reply.download(req.params.name, { root: PUBLIC_DIR }));
 
     const res = await app.handle(new Request("http://localhost/d/..%2Fsecret.txt"));
     expect(res.status).toBe(403);
@@ -53,7 +53,7 @@ describe("reply.sendFile / reply.download confinement", () => {
 
   it("download() still serves a file inside the root", async () => {
     const app = createApp();
-    app.get("/d/:name", async (req, reply) => reply.download(req.params.name!, { root: PUBLIC_DIR }));
+    app.get("/d/:name", async (req, reply) => reply.download(req.params.name, { root: PUBLIC_DIR }));
 
     const res = await app.handle(new Request("http://localhost/d/ok.txt"));
     expect(res.status).toBe(200);
@@ -72,7 +72,7 @@ describe("reply.sendFile / reply.download confinement", () => {
 
   it("sendFile() without root rejects traversal out of the CWD (H-2)", async () => {
     const app = createApp();
-    app.get("/g/:name", async (req, reply) => reply.sendFile(req.params.name!));
+    app.get("/g/:name", async (req, reply) => reply.sendFile(req.params.name));
 
     const res = await app.handle(new Request("http://localhost/g/..%2F..%2F..%2Fetc%2Fpasswd"));
     expect(res.status).toBe(403);
@@ -80,7 +80,7 @@ describe("reply.sendFile / reply.download confinement", () => {
 
   it("sendFile() with root refuses a symlink that escapes the root (H-3)", async () => {
     const app = createApp();
-    app.get("/f/:name", async (req, reply) => reply.sendFile(req.params.name!, { root: PUBLIC_DIR }));
+    app.get("/f/:name", async (req, reply) => reply.sendFile(req.params.name, { root: PUBLIC_DIR }));
 
     const res = await app.handle(new Request("http://localhost/f/link.txt"));
     expect(res.status).toBe(403);
@@ -90,7 +90,7 @@ describe("reply.sendFile / reply.download confinement", () => {
   it("sendFile() follows an escaping symlink only when allowSymlinks is set", async () => {
     const app = createApp();
     app.get("/f/:name", async (req, reply) =>
-      reply.sendFile(req.params.name!, { root: PUBLIC_DIR, allowSymlinks: true }),
+      reply.sendFile(req.params.name, { root: PUBLIC_DIR, allowSymlinks: true }),
     );
 
     const res = await app.handle(new Request("http://localhost/f/link.txt"));

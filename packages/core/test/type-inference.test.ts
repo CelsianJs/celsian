@@ -5,7 +5,13 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/app.js";
 import type { UploadedFile } from "../src/plugins/upload.js";
-import type { CelsianRequest, ExtractRouteParams, InferQuery, TypedCelsianRequest } from "../src/types.js";
+import type {
+  CelsianReply,
+  CelsianRequest,
+  ExtractRouteParams,
+  InferQuery,
+  TypedCelsianRequest,
+} from "../src/types.js";
 
 // ─── ExtractRouteParams utility type tests ───
 
@@ -23,11 +29,11 @@ describe("ExtractRouteParams", () => {
   });
 
   it("should return empty object for no params", () => {
-    expectTypeOf<ExtractRouteParams<"/no-params">>().toEqualTypeOf<{}>();
+    expectTypeOf<ExtractRouteParams<"/no-params">>().toEqualTypeOf<Record<never, never>>();
   });
 
   it("should handle root path", () => {
-    expectTypeOf<ExtractRouteParams<"/">>().toEqualTypeOf<{}>();
+    expectTypeOf<ExtractRouteParams<"/">>().toEqualTypeOf<Record<never, never>>();
   });
 
   it("should handle three params", () => {
@@ -83,7 +89,7 @@ describe("Route handler type inference", () => {
   it("should infer empty params for parameterless routes", () => {
     const app = createApp();
     app.get("/no-params", (req, reply) => {
-      expectTypeOf(req.params).toEqualTypeOf<{}>();
+      expectTypeOf(req.params).toEqualTypeOf<Record<never, never>>();
       return reply.json({ ok: true });
     });
   });
@@ -135,7 +141,7 @@ describe("Route handler type inference", () => {
 describe("Backwards compatibility", () => {
   it("should allow untyped CelsianRequest (default generic)", () => {
     // Simulate existing code that uses CelsianRequest without generics
-    const handler = (req: CelsianRequest, _reply: any) => {
+    const handler = (req: CelsianRequest, _reply: CelsianReply) => {
       // With default generic, params is Record<string, string>
       // Any string key access should work
       const _id: string = req.params.anything;
@@ -280,7 +286,7 @@ describe("Schema-based route type inference", () => {
         schema: {},
       },
       (req, reply) => {
-        expectTypeOf(req.params).toEqualTypeOf<{}>();
+        expectTypeOf(req.params).toEqualTypeOf<Record<never, never>>();
         return reply.json({ ok: true });
       },
     );
@@ -682,7 +688,7 @@ describe("app.route() params inference", () => {
       method: "GET",
       url: "/health",
       handler(req, reply) {
-        expectTypeOf(req.params).toEqualTypeOf<{}>();
+        expectTypeOf(req.params).toEqualTypeOf<Record<never, never>>();
         return reply.json({ ok: true });
       },
     });

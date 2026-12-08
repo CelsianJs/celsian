@@ -52,7 +52,8 @@ describe("H-7: decode() must not perform a prototype assignment from client inpu
     const decoded = decode(JSON.parse('{"a":{"b":[{"__proto__":{"isAdmin":true},"id":1}]}}')) as {
       a: { b: Array<Record<string, unknown>> };
     };
-    const leaf = decoded.a.b[0]!;
+    const leaf = decoded.a.b[0];
+    if (!leaf) throw new Error("Expected decoded leaf");
     expect(Object.keys(leaf)).toEqual(["id"]);
     expect((leaf as { isAdmin?: boolean }).isAdmin).toBeUndefined();
   });
@@ -127,7 +128,8 @@ describe("H-7: decode() must not perform a prototype assignment from client inpu
         string,
         Record<string, unknown>
       >;
-      const leaf = decoded.a!;
+      const leaf = decoded.a;
+      if (!leaf) throw new Error("Expected decoded leaf");
 
       expect((leaf as { isAdmin?: boolean }).isAdmin).toBeUndefined();
       expect(Object.keys(leaf)).toEqual(["__t", "v", "id"]);
@@ -576,8 +578,8 @@ describe("RPCHandler logger option", () => {
 
       expect(res.status).toBe(500);
       expect(logged).toHaveLength(1);
-      expect(logged[0]!.msg).toContain('procedure "boom" error');
-      expect((logged[0]!.data!.err as { message: string }).message).toBe("kaboom");
+      expect(logged[0]?.msg).toContain('procedure "boom" error');
+      expect((logged[0]?.data?.err as { message: string } | undefined)?.message).toBe("kaboom");
       // The raw console must be left alone once a logger is configured.
       expect(consoleSpy).not.toHaveBeenCalled();
     } finally {

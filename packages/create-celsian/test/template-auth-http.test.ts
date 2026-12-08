@@ -86,9 +86,9 @@ describe("full scaffold auth documentation matches HTTP enforcement", () => {
     const project = join(scratch, "app");
     const readme = readFileSync(join(project, "README.md"), "utf8");
     const section = readme.split(`### ${target}\n`)[1].split("\n### ")[0];
-    const command = section
-      .split("\n")
-      .find((line) => line.startsWith(target === "Docker" ? "docker run " : "fly secrets set "))!;
+    const command =
+      section.split("\n").find((line) => line.startsWith(target === "Docker" ? "docker run " : "fly secrets set ")) ??
+      "";
     expect(command).toContain("JWT_SECRET");
     expect(command).toContain("CSRF_SECRET");
     expect(command).not.toContain("--env-file");

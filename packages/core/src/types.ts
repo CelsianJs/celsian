@@ -22,7 +22,7 @@ export type ExtractRouteParams<T extends string> = T extends `${string}:${infer 
       ? { [K in Name extends "" ? "*" : Name]: string }
       : T extends "*"
         ? { "*": string }
-        : {};
+        : Record<never, never>;
 
 // ─── Hook Types ───
 

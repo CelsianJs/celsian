@@ -36,12 +36,13 @@ describe("RPCHandler", () => {
     const routes = router({
       greeting: {
         hello: procedure.query(async ({ input }) => {
-          return { message: `Hello, ${(input as any).name}!` };
+          return { message: `Hello, ${(input as unknown as { name: string }).name}!` };
         }),
       },
       math: {
         add: procedure.mutation(async ({ input }) => {
-          return { result: (input as any).a + (input as any).b };
+          const pair = input as unknown as { a: number; b: number };
+          return { result: pair.a + pair.b };
         }),
       },
     });
@@ -133,7 +134,7 @@ describe("RPCHandler", () => {
   it("should support custom context factory", async () => {
     const routes = router({
       whoami: procedure.query(async ({ ctx }) => {
-        return { user: (ctx as any).user };
+        return { user: ctx.user };
       }),
     });
 

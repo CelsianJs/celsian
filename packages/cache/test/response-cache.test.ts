@@ -49,7 +49,8 @@ describe("Response Cache", () => {
       const fresh = () => new Response("current");
       await cache.cached(request, fresh);
       const [key] = await store.keys();
-      const previous = (await store.get<CachedResponse>(key))!;
+      const previous = await store.get<CachedResponse>(key);
+      if (!previous) throw new Error("Expected cached response");
       delete previous.representationChecked;
       previous.headers["content-encoding"] = "gzip";
       await store.set(key, previous);

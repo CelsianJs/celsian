@@ -796,12 +796,12 @@ export function createResponseCache(options: ResponseCacheOptions) {
         // instance sharing this store must invalidate long paths too. Old entries
         // without metadata retain the readable-prefix matching they had before.
         const storedBase = marker >= 0 ? (await store.get<StoredResponse>(candidate))?.keyBase : undefined;
-        const base = storedBase ?? (marker >= 0 ? rest.slice(0, marker) : rest).split("|", 1)[0]!;
+        const base = storedBase ?? (marker >= 0 ? rest.slice(0, marker) : rest).split("|", 1)[0] ?? "";
         if (base === key) return store.delete(candidate);
 
         const parsed = splitBase(base);
         if (parsed.method === null || parsed.authority === null) return false;
-        const path = targetHasQuery ? parsed.path : parsed.path.split("?", 1)[0]!;
+        const path = targetHasQuery ? parsed.path : (parsed.path.split("?", 1)[0] ?? "");
         if (`${parsed.method}:${parsed.authority}:${path}` === key || `${parsed.method}:${path}` === key) {
           return store.delete(candidate);
         }

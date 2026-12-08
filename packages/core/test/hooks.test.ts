@@ -44,7 +44,7 @@ describe("runHooks", () => {
       },
     ];
 
-    const result = await runHooks(hooks as any[], makeRequest(), createReply());
+    const result = await runHooks(hooks, makeRequest(), createReply());
     expect(result).toBeNull();
     expect(order).toEqual([1, 2, 3]);
   });
@@ -64,7 +64,7 @@ describe("runHooks", () => {
       },
     ];
 
-    const result = await runHooks(hooks as any[], makeRequest(), createReply());
+    const result = await runHooks(hooks, makeRequest(), createReply());
     expect(result).toBeInstanceOf(Response);
     expect(result?.status).toBe(401);
     expect(order).toEqual([1, 2]);
@@ -81,7 +81,7 @@ describe("runHooksFireAndForget", () => {
     ];
 
     expect(() => {
-      runHooksFireAndForget(hooks as any[], makeRequest(), createReply());
+      runHooksFireAndForget(hooks, makeRequest(), createReply());
     }).not.toThrow();
   });
 });

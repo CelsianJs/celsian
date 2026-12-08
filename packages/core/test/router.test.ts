@@ -6,7 +6,7 @@ describe("Router", () => {
   it("should match static routes", () => {
     const router = new Router();
     const handler = () => {};
-    router.addRoute("GET", "/health", handler as any);
+    router.addRoute("GET", "/health", handler);
 
     const match = router.match("GET", "/health");
     expect(match).not.toBeNull();
@@ -17,7 +17,7 @@ describe("Router", () => {
   it("should match parameterized routes", () => {
     const router = new Router();
     const handler = () => {};
-    router.addRoute("GET", "/users/:id", handler as any);
+    router.addRoute("GET", "/users/:id", handler);
 
     const match = router.match("GET", "/users/123");
     expect(match).not.toBeNull();
@@ -27,7 +27,7 @@ describe("Router", () => {
   it("should match nested parameterized routes", () => {
     const router = new Router();
     const handler = () => {};
-    router.addRoute("GET", "/users/:userId/posts/:postId", handler as any);
+    router.addRoute("GET", "/users/:userId/posts/:postId", handler);
 
     const match = router.match("GET", "/users/1/posts/42");
     expect(match).not.toBeNull();
@@ -37,7 +37,7 @@ describe("Router", () => {
   it("should match wildcard routes", () => {
     const router = new Router();
     const handler = () => {};
-    router.addRoute("GET", "/files/*path", handler as any);
+    router.addRoute("GET", "/files/*path", handler);
 
     const match = router.match("GET", "/files/images/photo.jpg");
     expect(match).not.toBeNull();
@@ -49,8 +49,8 @@ describe("Router", () => {
     const staticHandler = () => "static";
     const paramHandler = () => "param";
 
-    router.addRoute("GET", "/users/me", staticHandler as any);
-    router.addRoute("GET", "/users/:id", paramHandler as any);
+    router.addRoute("GET", "/users/me", staticHandler);
+    router.addRoute("GET", "/users/:id", paramHandler);
 
     const staticMatch = router.match("GET", "/users/me");
     expect(staticMatch?.handler).toBe(staticHandler);
@@ -61,7 +61,7 @@ describe("Router", () => {
 
   it("should return null for unmatched routes", () => {
     const router = new Router();
-    router.addRoute("GET", "/health", (() => {}) as any);
+    router.addRoute("GET", "/health", () => {});
 
     expect(router.match("GET", "/missing")).toBeNull();
     expect(router.match("POST", "/health")).toBeNull();
@@ -72,8 +72,8 @@ describe("Router", () => {
     const getHandler = () => "get";
     const postHandler = () => "post";
 
-    router.addRoute("GET", "/users", getHandler as any);
-    router.addRoute("POST", "/users", postHandler as any);
+    router.addRoute("GET", "/users", getHandler);
+    router.addRoute("POST", "/users", postHandler);
 
     expect(router.match("GET", "/users")?.handler).toBe(getHandler);
     expect(router.match("POST", "/users")?.handler).toBe(postHandler);
@@ -81,9 +81,9 @@ describe("Router", () => {
 
   it("should collect all routes", () => {
     const router = new Router();
-    router.addRoute("GET", "/a", (() => {}) as any);
-    router.addRoute("POST", "/b", (() => {}) as any);
-    router.addRoute("GET", "/c/:id", (() => {}) as any);
+    router.addRoute("GET", "/a", () => {});
+    router.addRoute("POST", "/b", () => {});
+    router.addRoute("GET", "/c/:id", () => {});
 
     const routes = router.getAllRoutes();
     expect(routes).toHaveLength(3);
@@ -92,7 +92,7 @@ describe("Router", () => {
   it("should handle root path", () => {
     const router = new Router();
     const handler = () => {};
-    router.addRoute("GET", "/", handler as any);
+    router.addRoute("GET", "/", handler);
 
     const match = router.match("GET", "/");
     expect(match).not.toBeNull();
@@ -104,7 +104,7 @@ describe("Router", () => {
   it("should URL-decode path parameters", () => {
     const router = new Router();
     const handler = () => {};
-    router.addRoute("GET", "/files/:name", handler as any);
+    router.addRoute("GET", "/files/:name", handler);
 
     const match = router.match("GET", "/files/hello%20world");
     expect(match).not.toBeNull();
@@ -115,7 +115,7 @@ describe("Router", () => {
 
   it("should detect path exists for different method (hasPath)", () => {
     const router = new Router();
-    router.addRoute("GET", "/users", (() => {}) as any);
+    router.addRoute("GET", "/users", () => {});
 
     expect(router.match("POST", "/users")).toBeNull();
     expect(router.hasPath("/users")).toBe(true);
@@ -124,7 +124,7 @@ describe("Router", () => {
 
   it("should detect parameterized paths exist", () => {
     const router = new Router();
-    router.addRoute("GET", "/users/:id", (() => {}) as any);
+    router.addRoute("GET", "/users/:id", () => {});
 
     expect(router.hasPath("/users/42")).toBe(true);
     expect(router.hasPath("/nope/42")).toBe(false);

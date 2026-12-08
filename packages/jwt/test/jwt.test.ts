@@ -32,7 +32,7 @@ describe("@celsian/jwt", () => {
     const token = await jwtInstance.sign({ sub: "user" }, { expiresIn: "1h" });
     const payload = await jwtInstance.verify(token);
     expect(payload.exp).toBeDefined();
-    expect(payload.exp!).toBeGreaterThan(Math.floor(Date.now() / 1000));
+    expect(payload.exp).toBeGreaterThan(Math.floor(Date.now() / 1000));
   });
 
   it("keeps a caller's exp instead of replacing it with the default", async () => {
@@ -71,7 +71,7 @@ describe("@celsian/jwt", () => {
     expect(typeof jwtInstance.sign).toBe("function");
 
     // app.jwt is the same namespace, directly on the app instance
-    expect((app as any).jwt).toBe(jwtInstance);
+    expect((app as unknown as { jwt?: JWTNamespace }).jwt).toBe(jwtInstance);
 
     const token = await jwtInstance.sign({ sub: "user456" });
     const payload = await jwtInstance.verify(token);
@@ -154,7 +154,7 @@ describe("createJWTGuard", () => {
       url: "/protected",
       preHandler: guard,
       handler: (req, reply) => {
-        return reply.json({ user: (req as any).user });
+        return reply.json({ user: (req as { user?: JWTPayload }).user });
       },
     });
 

@@ -242,7 +242,7 @@ type GlobToken = { kind: "literal"; char: string } | { kind: "single" } | { kind
 function parseGlob(pattern: string): GlobToken[] {
   const tokens: GlobToken[] = [];
   for (let i = 0; i < pattern.length; i++) {
-    const char = pattern[i]!;
+    const char = pattern.charAt(i);
     if (char === "*") {
       let stars = 0;
       while (pattern[i] === "*") {

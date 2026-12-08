@@ -456,8 +456,8 @@ export class RPCHandler {
     let index = 0;
 
     const next = async (): Promise<unknown> => {
-      if (index < middlewares.length) {
-        const mw = middlewares[index++]!;
+      const mw = middlewares[index++];
+      if (mw !== undefined) {
         return mw({ ctx, next });
       }
       return terminal();

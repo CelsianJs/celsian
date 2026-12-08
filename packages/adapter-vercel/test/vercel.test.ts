@@ -538,7 +538,7 @@ describe("@celsian/adapter-vercel (Edge bundling smoke)", () => {
     });
 
     expect(result.errors).toHaveLength(0);
-    const output = result.outputFiles[0]!.text;
+    const output = result.outputFiles[0]?.text ?? "";
 
     // No static top-level imports of node builtins in the bundled edge entry
     const staticNodeImport = /^\s*import\s[^\n]*["']node:/m;

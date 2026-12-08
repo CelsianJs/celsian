@@ -268,16 +268,18 @@ function resolveConfig(options: JWTOptions): ResolvedJWTConfig {
     getSignKey = () => Promise.resolve(secretKey as SignKey);
   } else if (options.publicKey !== undefined) {
     const publicKey = options.publicKey;
-    const alg = algorithms[0]!;
+    const alg = algorithms[0] as string;
     getVerifyKey = once(async () =>
       isPem(publicKey)
         ? ((await jose.importSPKI(publicKey, alg)) as VerifyKey)
         : ((await jose.importJWK(publicKey, alg)) as VerifyKey),
     );
     getSignKey = signKeyFromPrivate(options.privateKey, alg, "publicKey");
+  } else if (options.jwksUri !== undefined) {
+    getVerifyKey = createJWKSResolver(options.jwksUri, options.jwks);
+    getSignKey = signKeyFromPrivate(options.privateKey, algorithms[0] as string, "jwksUri");
   } else {
-    getVerifyKey = createJWKSResolver(options.jwksUri!, options.jwks);
-    getSignKey = signKeyFromPrivate(options.privateKey, algorithms[0]!, "jwksUri");
+    throw new CelsianError("[@celsian/jwt] No key material configured.");
   }
 
   const verifyOptions: jose.JWTVerifyOptions = { algorithms };
@@ -347,11 +349,12 @@ async function signWithConfig(
   signOptions?: { expiresIn?: string | number | false },
 ): Promise<string> {
   let builder = new jose.SignJWT(payload as jose.JWTPayload)
-    .setProtectedHeader({ alg: config.algorithms[0]! })
+    .setProtectedHeader({ alg: config.algorithms[0] as string })
     .setIssuedAt();
 
   if (config.issuer !== undefined && payload.iss === undefined) {
-    builder = builder.setIssuer(Array.isArray(config.issuer) ? config.issuer[0]! : config.issuer);
+    const issuer = Array.isArray(config.issuer) ? config.issuer[0] : config.issuer;
+    if (issuer !== undefined) builder = builder.setIssuer(issuer);
   }
   if (config.audience !== undefined && payload.aud === undefined) {
     builder = builder.setAudience(config.audience);
@@ -403,7 +406,8 @@ export interface JWTNamespace {
 function createSharedNamespace(getRegistry: () => RealmRegistry): JWTNamespace {
   const soleRealm = (method: "sign" | "verify"): RealmEntry => {
     const { realms } = getRegistry();
-    if (realms.length === 1) return realms[0]!;
+    const sole = realms[0];
+    if (realms.length === 1 && sole !== undefined) return sole;
     throw new CelsianError(
       `[@celsian/jwt] app.jwt.${method}() is ambiguous: this app has ${realms.length} JWT realms registered ` +
         "and app.jwt is a single app-wide property, so it cannot know which realm's key material you mean. " +
@@ -606,8 +610,8 @@ export function createJWTGuard(options?: JWTOptions): HookHandler {
     }
 
     const inScope = registry.realms.filter((realm) => Reflect.get(request, realm.presenceKey) !== undefined);
-
-    if (inScope.length === 1) return inScope[0]!.config;
+    const soleInScope = inScope[0];
+    if (inScope.length === 1 && soleInScope !== undefined) return soleInScope.config;
 
     // The route lies inside several realms at once. This is what an un-prefixed
     // realm produces: it registers a transparent context, so its decorations
@@ -627,7 +631,8 @@ export function createJWTGuard(options?: JWTOptions): HookHandler {
 
     // No realm covers this route. With exactly one realm on the app that is
     // still unambiguous, so the single-realm convenience keeps working.
-    if (registry.realms.length === 1) return registry.realms[0]!.config;
+    const soleRealm = registry.realms[0];
+    if (registry.realms.length === 1 && soleRealm !== undefined) return soleRealm.config;
 
     throw new CelsianError(
       `createJWTGuard() was called without options on a route that is outside every JWT realm's scope, ` +

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { dbTimingHeader, slowQueryLogger, trackedPool } from "../src/plugins/analytics.js";
 import type { DatabasePool, TransactionCapablePool, TransactionClient } from "../src/plugins/database.js";
+import type { CelsianReply, CelsianRequest } from "../src/types.js";
 
 function createMockPool(): DatabasePool {
   return {
@@ -132,14 +133,14 @@ describe("dbTimingHeader", () => {
       },
     };
 
-    hook(request as any, reply as any);
+    hook(request as unknown as CelsianRequest, reply as unknown as CelsianReply);
     expect(headers["server-timing"]).toBe('db;dur=12.5;desc="3 queries"');
   });
 
   it("should handle missing pool gracefully", () => {
     const hook = dbTimingHeader();
     const reply = { header: vi.fn() };
-    hook({} as any, reply as any);
+    hook({} as unknown as CelsianRequest, reply as unknown as CelsianReply);
     expect(reply.header).not.toHaveBeenCalled();
   });
 });
@@ -162,7 +163,7 @@ describe("slowQueryLogger", () => {
       log: { warn: warnMock },
     };
 
-    hook(request as any);
+    hook(request as unknown as CelsianRequest);
     expect(warnMock).toHaveBeenCalledTimes(1);
     expect(warnMock).toHaveBeenCalledWith("slow query", {
       sql: "SELECT * FROM big_table",
@@ -185,7 +186,7 @@ describe("slowQueryLogger", () => {
       log: { warn: warnMock },
     };
 
-    hook(request as any);
+    hook(request as unknown as CelsianRequest);
     expect(warnMock).not.toHaveBeenCalled();
   });
 });

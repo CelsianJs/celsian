@@ -142,7 +142,7 @@ describe("reply.cookie with SameSite=None", () => {
 describe("Cookie integration with app", () => {
   it("should read cookies from request", async () => {
     const app = createApp();
-    app.get("/check", (req: any, reply) => {
+    app.get("/check", (req, reply) => {
       return reply.json({ session: req.cookies.session });
     });
 
@@ -182,7 +182,7 @@ describe("Cookie integration with app", () => {
   it("should lazily parse cookies (only on access)", async () => {
     const app = createApp();
     let accessed = false;
-    app.get("/lazy", (req: any, reply) => {
+    app.get("/lazy", (req, reply) => {
       // Just accessing the property should trigger parsing
       const cookies = req.cookies;
       accessed = true;

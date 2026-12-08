@@ -6,7 +6,16 @@ import { z } from "zod";
 import { createRPCClient, RPCError } from "../src/client.js";
 import { procedure } from "../src/procedure.js";
 import { RPCHandler, router } from "../src/router.js";
+import type { ProcedureDefinition } from "../src/types.js";
 import { encode } from "../src/wire.js";
+
+type MockRouter = {
+  greeting: { hello: ProcedureDefinition<{ name: string }, { at: Date }, "query"> };
+  users: {
+    create: ProcedureDefinition<{ name?: string }, { id: number }, "mutation">;
+    list: ProcedureDefinition<void, unknown[], "query">;
+  };
+};
 
 /** A fetch that answers every call with a fresh Response built by `respond`. */
 function fetchReturning(respond: () => Response) {
@@ -16,19 +25,21 @@ function fetchReturning(respond: () => Response) {
 describe("createRPCClient with real responses", () => {
   it("sends a query as GET with the encoded input, and decodes the result", async () => {
     const fetch = fetchReturning(() => Response.json({ result: encode({ at: new Date(0) }) }));
-    const client = createRPCClient<any>({ baseUrl: "http://api.test/_rpc", fetch });
+    const client = createRPCClient<MockRouter>({ baseUrl: "http://api.test/_rpc", fetch });
 
     const result = await client.greeting.hello.query({ name: "World" });
 
     expect(result).toEqual({ at: new Date(0) });
-    const url = new URL(String(fetch.mock.calls[0]![0]));
+    const firstCall = fetch.mock.calls[0];
+    if (!firstCall) throw new Error("Expected fetch call");
+    const url = new URL(String(firstCall[0]));
     expect(url.pathname).toBe("/_rpc/greeting.hello");
-    expect(JSON.parse(url.searchParams.get("input")!)).toEqual({ name: "World" });
+    expect(JSON.parse(url.searchParams.get("input") ?? "")).toEqual({ name: "World" });
   });
 
   it("sends a mutation as a JSON POST with the default headers", async () => {
     const fetch = fetchReturning(() => Response.json({ result: { id: 1 } }));
-    const client = createRPCClient<any>({
+    const client = createRPCClient<MockRouter>({
       baseUrl: "http://api.test/_rpc",
       fetch,
       headers: { authorization: "Bearer t" },
@@ -36,7 +47,9 @@ describe("createRPCClient with real responses", () => {
 
     expect(await client.users.create.mutate({ name: "Alice" })).toEqual({ id: 1 });
 
-    const [url, init] = fetch.mock.calls[0]!;
+    const firstCall = fetch.mock.calls[0];
+    if (!firstCall) throw new Error("Expected fetch call");
+    const [url, init] = firstCall;
     expect(url).toBe("http://api.test/_rpc/users.create");
     expect(init?.method).toBe("POST");
     expect(init?.headers).toEqual({ "content-type": "application/json", authorization: "Bearer t" });
@@ -56,7 +69,7 @@ describe("createRPCClient with real responses", () => {
         { status: 400 },
       ),
     );
-    const client = createRPCClient<any>({ fetch });
+    const client = createRPCClient<MockRouter>({ fetch });
 
     const error = await client.users.create.mutate({}).catch((e: unknown) => e);
 
@@ -78,7 +91,7 @@ describe("createRPCClient with real responses", () => {
     ["a proxy's empty 502", () => new Response(null, { status: 502 }), 502],
     ["a JSON 401 that is not an RPC error", () => Response.json({ message: "nope" }, { status: 401 }), 401],
   ])("throws HTTP_ERROR with the status for %s", async (_label, respond, status) => {
-    const client = createRPCClient<any>({ fetch: fetchReturning(respond) });
+    const client = createRPCClient<MockRouter>({ fetch: fetchReturning(respond) });
 
     const error = await client.users.list.query().catch((e: unknown) => e);
 
@@ -88,13 +101,13 @@ describe("createRPCClient with real responses", () => {
   });
 
   it("throws INVALID_RESPONSE for a 200 that is not an RPC result", async () => {
-    const client = createRPCClient<any>({ fetch: fetchReturning(() => new Response("<html>login</html>")) });
+    const client = createRPCClient<MockRouter>({ fetch: fetchReturning(() => new Response("<html>login</html>")) });
 
     await expect(client.users.list.query()).rejects.toMatchObject({ code: "INVALID_RESPONSE", status: 200 });
   });
 
   it("does not expose a then member, so the proxy is not mistaken for a promise", () => {
-    const client = createRPCClient<any>({ fetch: fetchReturning(() => Response.json({ result: null })) });
+    const client = createRPCClient<MockRouter>({ fetch: fetchReturning(() => Response.json({ result: null })) });
     expect((client as { then?: unknown }).then).toBeUndefined();
   });
 });

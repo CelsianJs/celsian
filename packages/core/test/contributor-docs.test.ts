@@ -12,7 +12,7 @@ const read = (path: string) => readFileSync(new URL(path, root), "utf8");
 /** Directory names in the first fenced `packages/` tree of a markdown file. */
 function listedPackages(markdown: string): string[] {
   const tree = /```\npackages\/\n([\s\S]*?)```/.exec(markdown)?.[1] ?? "";
-  return Array.from(tree.matchAll(/^\s+([\w*-]+)\//gm), (m) => m[1]!);
+  return Array.from(tree.matchAll(/^\s+([\w*-]+)\//gm), (m) => m[1] ?? "");
 }
 
 describe("contributor docs", () => {

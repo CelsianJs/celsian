@@ -36,11 +36,12 @@ describe("serve (Node)", () => {
     try {
       // onReady must have fired by the time serve() resolves, with the REAL port
       expect(readyInfo).toBeDefined();
-      expect(readyInfo!.port).toBeGreaterThan(0);
-      expect(readyInfo!.host).toBe("127.0.0.1");
+      if (!readyInfo) throw new Error("Expected onReady info");
+      expect(readyInfo.port).toBeGreaterThan(0);
+      expect(readyInfo.host).toBe("127.0.0.1");
 
       // No ECONNREFUSED race: connect immediately after serve() resolves
-      const res = await fetch(`http://127.0.0.1:${readyInfo!.port}/ping`);
+      const res = await fetch(`http://127.0.0.1:${readyInfo.port}/ping`);
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ pong: true });
     } finally {
@@ -193,8 +194,9 @@ describe("serve (Node)", () => {
       },
     });
     try {
-      expect(readyInfo!.host).toBe("127.0.0.1");
-      const res = await fetch(`http://127.0.0.1:${readyInfo!.port}/x`);
+      if (!readyInfo) throw new Error("Expected onReady info");
+      expect(readyInfo.host).toBe("127.0.0.1");
+      const res = await fetch(`http://127.0.0.1:${readyInfo.port}/x`);
       expect(res.status).toBe(200);
     } finally {
       await close();

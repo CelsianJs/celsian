@@ -16,7 +16,7 @@ const describe = process.env.CELSIAN_INCLUDE_BENCH === "1" ? vitestDescribe : vi
 
 function percentile(sorted: number[], p: number): number {
   const index = Math.ceil((p / 100) * sorted.length) - 1;
-  return sorted[Math.max(0, index)]!;
+  return sorted[Math.max(0, index)] ?? 0;
 }
 
 function makeRequest(url: string, method = "GET"): Request {
@@ -429,14 +429,14 @@ describe("Bench: Session create/load", () => {
 
     // Warm up
     for (let i = 0; i < 50; i++) {
-      await sessions.load(sessionIds[i]!);
+      await sessions.load(sessionIds[i] ?? "");
     }
 
     const timings: number[] = [];
 
     for (let i = 0; i < iterations; i++) {
       const start = performance.now();
-      const session = await sessions.load(sessionIds[i]!);
+      const session = await sessions.load(sessionIds[i] ?? "");
       const end = performance.now();
       timings.push(end - start);
       expect(session).toBeDefined();

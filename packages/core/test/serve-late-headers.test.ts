@@ -237,16 +237,16 @@ describe("HTTP representation headers", () => {
     const app = createApp();
     let base = "";
     app.get("/encoded", () => new Response(bytes, { headers }));
-    app.get("/forward", () => fetch(base + "/encoded"));
+    app.get("/forward", () => fetch(`${base}/encoded`));
     app.get("/with-header", (_req, reply) => {
       reply.header("x-route", "fixture");
-      return fetch(base + "/encoded");
+      return fetch(`${base}/encoded`);
     });
     app.get("/cached", () => new Response(null, { status: 304, headers }));
     app.route({ method: "HEAD", url: "/metadata", handler: () => new Response(null, { headers }) });
     base = await listen(app);
 
-    const encoded = await fetch(base + "/encoded");
+    const encoded = await fetch(`${base}/encoded`);
     expect(encoded.headers.get("content-encoding")).toBe("gzip");
     expect(encoded.headers.get("content-length")).toBe(String(bytes.length));
     expect(await encoded.text()).toBe(text);
@@ -257,7 +257,7 @@ describe("HTTP representation headers", () => {
       expect(response.headers.getSetCookie()).toEqual(["a=fixture", "b=fixture"]);
       expect(await response.text()).toBe(text);
     }
-    for (const response of [await fetch(base + "/metadata", { method: "HEAD" }), await fetch(base + "/cached")]) {
+    for (const response of [await fetch(`${base}/metadata`, { method: "HEAD" }), await fetch(`${base}/cached`)]) {
       expect(response.headers.get("content-encoding")).toBe("gzip");
       expect(response.headers.get("content-length")).toBe(String(bytes.length));
       expect(response.body).toBeNull();

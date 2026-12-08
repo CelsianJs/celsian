@@ -165,16 +165,10 @@ jobs:
         # renamed every input the step passes, which Actions ignores silently.
         run: pnpm check:changesets-compat
 
-      - name: Lint report (warnings included, informational)
-        # The blocking step below filters to errors, which hid ~183 warnings
-        # from anyone reading CI. This step exists purely so they are visible.
-        # It does not gate; promoting warnings to blocking is a separate
-        # decision that should come with a cleanup pass, not a silent flip.
-        continue-on-error: true
-        run: npx biome check .
-
-      - name: Lint (blocking, errors only)
-        run: npx biome check . --diagnostic-level=error
+      - name: Lint (blocking, warnings as errors)
+        # All lint warnings have been cleared; gate warnings as errors so new
+        # ones cannot silently accumulate.
+        run: npx biome check . --error-on-warnings
 
   security-audit:
     runs-on: ubuntu-latest

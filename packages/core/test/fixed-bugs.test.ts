@@ -51,9 +51,9 @@ describe("Multiple Set-Cookie headers preserved in writeWebResponse", () => {
     const response = new Response("ok", { status: 200, headers });
 
     // writeWebResponse should use getSetCookie() to preserve both cookies
-    const setHeaderCalls: Array<[string, string | string[]]> = [];
+    const setHeaderCalls: Array<[string, number | string | readonly string[]]> = [];
     const origSetHeader = res.setHeader.bind(res);
-    res.setHeader = (name: string, value: any) => {
+    res.setHeader = (name: string, value: number | string | readonly string[]) => {
       setHeaderCalls.push([name, value]);
       return origSetHeader(name, value);
     };
@@ -62,9 +62,10 @@ describe("Multiple Set-Cookie headers preserved in writeWebResponse", () => {
 
     const cookieCall = setHeaderCalls.find(([name]) => name === "set-cookie");
     expect(cookieCall).toBeDefined();
+    if (!cookieCall) throw new Error("Expected set-cookie header");
     // Should be an array with both cookies
-    expect(Array.isArray(cookieCall?.[1])).toBe(true);
-    expect((cookieCall![1] as string[]).length).toBe(2);
+    expect(Array.isArray(cookieCall[1])).toBe(true);
+    expect((cookieCall[1] as string[]).length).toBe(2);
   });
 });
 
@@ -81,7 +82,7 @@ describe("Plugin decorations accessible on app instance", () => {
     );
     await app.ready();
 
-    expect((app as any).dbPool).toEqual({ connected: true });
+    expect((app as unknown as Record<string, unknown>).dbPool).toEqual({ connected: true });
     expect(app.getDecoration("dbPool")).toEqual({ connected: true });
   });
 
@@ -94,14 +95,14 @@ describe("Plugin decorations accessible on app instance", () => {
 
     // Decorations from encapsulated plugins propagate to the app instance
     // so plugins like JWT, database etc. are accessible via app.jwt, app.db
-    expect((app as any).secretUtil).toBe("hidden");
+    expect((app as unknown as Record<string, unknown>).secretUtil).toBe("hidden");
     expect(app.getDecoration("secretUtil")).toBe("hidden");
   });
 
   it("direct app.decorate() should appear as property", () => {
     const app = createApp();
     app.decorate("version", "1.0.0");
-    expect((app as any).version).toBe("1.0.0");
+    expect((app as unknown as Record<string, unknown>).version).toBe("1.0.0");
   });
 });
 
@@ -236,7 +237,7 @@ describe("Malformed JSON returns 400, not 200", () => {
 describe("Path parameters are URL-decoded", () => {
   it("should decode encoded special characters in params", () => {
     const router = new Router();
-    router.addRoute("GET", "/search/:query", (() => {}) as any);
+    router.addRoute("GET", "/search/:query", () => {});
 
     const match = router.match("GET", "/search/caf%C3%A9");
     expect(match).not.toBeNull();
@@ -245,7 +246,7 @@ describe("Path parameters are URL-decoded", () => {
 
   it("should decode encoded slashes in wildcard params", () => {
     const router = new Router();
-    router.addRoute("GET", "/files/*path", (() => {}) as any);
+    router.addRoute("GET", "/files/*path", () => {});
 
     const match = router.match("GET", "/files/dir%2Ffile.txt");
     // A wildcard spans separators, so %2F decodes to "/" (strictParams does not
@@ -351,7 +352,7 @@ describe("ETag: Migrated withETag from @celsian/server to @celsian/core", () => 
     const data = { hello: "world" };
     // First request to get the ETag
     const first = await withETag(new Request("http://localhost/data"), data);
-    const etag = first.headers.get("etag")!;
+    const etag = first.headers.get("etag") ?? "";
 
     // Second request with If-None-Match
     const second = await withETag(new Request("http://localhost/data", { headers: { "if-none-match": etag } }), data);

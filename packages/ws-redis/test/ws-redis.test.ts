@@ -76,8 +76,8 @@ describe("RedisWSAdapter", () => {
     registry = new WSRegistry();
 
     adapter = new RedisWSAdapter(registry, {
-      publisher: pub.instance as any,
-      subscriber: sub.instance as any,
+      publisher: pub.instance as never,
+      subscriber: sub.instance as never,
     });
   });
 

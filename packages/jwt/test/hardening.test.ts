@@ -118,9 +118,9 @@ describe("expiration policy", () => {
   it("gives sign() a default expiry instead of minting a permanent credential", async () => {
     const payload = await jwt({ secret: SECRET }).verify(await jwt({ secret: SECRET }).sign({ sub: "user-1" }));
     expect(typeof payload.exp).toBe("number");
-    expect(payload.exp!).toBeGreaterThan(Math.floor(Date.now() / 1000));
+    expect(payload.exp).toBeGreaterThan(Math.floor(Date.now() / 1000));
     // The default is 15 minutes, not hours or days.
-    expect(payload.exp! - payload.iat!).toBe(15 * 60);
+    expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBe(15 * 60);
   });
 
   it("rejects a token with no exp claim by default", async () => {
@@ -176,7 +176,7 @@ describe("forgery and malformed tokens fail closed", () => {
     const valid = await jwt({ secret: SECRET }).sign({ sub: "user-1" });
     const [h, p, s] = valid.split(".");
     let token = variant;
-    if (variant === "REPLACED") token = `${h}.${p}.${"A".repeat(s!.length)}`;
+    if (variant === "REPLACED") token = `${h}.${p}.${"A".repeat((s ?? "").length)}`;
     if (variant === "REPLACED_PAYLOAD") token = `${h}.${base64url(JSON.stringify({ sub: "admin" }))}.${s}`;
 
     expect((await protectedApp(createJWTGuard({ secret: SECRET }))(token)).status).toBe(401);

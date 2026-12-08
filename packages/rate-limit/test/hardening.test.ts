@@ -340,28 +340,44 @@ describe("IP / CIDR parsing", () => {
     // and a way to land inside or outside a trusted CIDR by spelling.
     expect(parseIp("1.1.1.256")).toBeNull();
     expect(parseIp("10.255.255.256")).toBeNull();
-    expect(isTrustedProxy("9.255.255.256", [parseCidr("10.0.0.0/8")!])).toBe(false);
+    const cidr = parseCidr("10.0.0.0/8");
+    if (!cidr) throw new Error("Expected parsed CIDR");
+    expect(isTrustedProxy("9.255.255.256", [cidr])).toBe(false);
   });
 
   it("matches IPv4 prefixes", () => {
-    const cidr = parseCidr("10.0.0.0/8")!;
-    expect(ipInCidr(parseIp("10.4.5.6")!, cidr)).toBe(true);
-    expect(ipInCidr(parseIp("11.0.0.1")!, cidr)).toBe(false);
-    expect(ipInCidr(parseIp("2001:db8::1")!, cidr)).toBe(false);
+    const cidr = parseCidr("10.0.0.0/8");
+    const inside = parseIp("10.4.5.6");
+    const outside = parseIp("11.0.0.1");
+    const v6 = parseIp("2001:db8::1");
+    if (!cidr || !inside || !outside || !v6) throw new Error("Expected parsed IP/CIDR");
+    expect(ipInCidr(inside, cidr)).toBe(true);
+    expect(ipInCidr(outside, cidr)).toBe(false);
+    expect(ipInCidr(v6, cidr)).toBe(false);
   });
 
   it("matches IPv6 prefixes and exact addresses", () => {
-    const cidr = parseCidr("2001:db8::/32")!;
-    expect(ipInCidr(parseIp("2001:db8:1234::9")!, cidr)).toBe(true);
-    expect(ipInCidr(parseIp("2001:db9::1")!, cidr)).toBe(false);
+    const cidr = parseCidr("2001:db8::/32");
+    const inside = parseIp("2001:db8:1234::9");
+    const outside = parseIp("2001:db9::1");
+    const exact = parseCidr("203.0.113.5");
+    const exactHit = parseIp("203.0.113.5");
+    const exactMiss = parseIp("203.0.113.6");
+    if (!cidr || !inside || !outside || !exact || !exactHit || !exactMiss) {
+      throw new Error("Expected parsed IP/CIDR");
+    }
+    expect(ipInCidr(inside, cidr)).toBe(true);
+    expect(ipInCidr(outside, cidr)).toBe(false);
 
-    const exact = parseCidr("203.0.113.5")!;
     expect(exact.prefix).toBe(32);
-    expect(ipInCidr(parseIp("203.0.113.5")!, exact)).toBe(true);
-    expect(ipInCidr(parseIp("203.0.113.6")!, exact)).toBe(false);
+    expect(ipInCidr(exactHit, exact)).toBe(true);
+    expect(ipInCidr(exactMiss, exact)).toBe(false);
   });
 
   it("treats /0 as matching everything of the same family", () => {
-    expect(ipInCidr(parseIp("8.8.8.8")!, parseCidr("0.0.0.0/0")!)).toBe(true);
+    const ip = parseIp("8.8.8.8");
+    const allV4 = parseCidr("0.0.0.0/0");
+    if (!ip || !allV4) throw new Error("Expected parsed IP/CIDR");
+    expect(ipInCidr(ip, allV4)).toBe(true);
   });
 });

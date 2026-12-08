@@ -43,16 +43,19 @@ export function parseCronExpression(expr: string): ParsedCron {
     throw new CelsianError(`Invalid cron expression: "${expr}" (expected 5 fields)`);
   }
 
-  // The two day fields are read twice: once for their values, once for whether
-  // they restrict the schedule at all.
-  const daysOfMonthField = parts[2]!;
-  const daysOfWeekField = parts[4]!;
+  const [minField, hourField, daysOfMonthField, monthField, daysOfWeekField] = parts as [
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
 
   return {
-    minutes: parseField(parts[0]!, MINUTE),
-    hours: parseField(parts[1]!, HOUR),
+    minutes: parseField(minField, MINUTE),
+    hours: parseField(hourField, HOUR),
     daysOfMonth: parseField(daysOfMonthField, DAY_OF_MONTH),
-    months: parseField(parts[3]!, MONTH),
+    months: parseField(monthField, MONTH),
     daysOfWeek: parseField(daysOfWeekField, DAY_OF_WEEK),
     daysOfMonthRestricted: isRestrictedDayField(daysOfMonthField),
     daysOfWeekRestricted: isRestrictedDayField(daysOfWeekField),

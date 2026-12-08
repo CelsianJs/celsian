@@ -150,9 +150,8 @@ function toOpenAPIPath(url: string): string {
  * Derive a tag from a URL path (first meaningful segment).
  */
 function deriveTag(url: string): string {
-  const segments = url.split("/").filter(Boolean);
-  if (segments.length === 0) return "default";
-  const first = segments[0]!;
+  const first = url.split("/").filter(Boolean)[0];
+  if (!first) return "default";
   // Skip param/wildcard segments
   if (first.startsWith(":") || first.startsWith("*") || first.startsWith("{")) {
     return "default";
