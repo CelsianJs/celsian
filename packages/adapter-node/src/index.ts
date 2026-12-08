@@ -31,6 +31,13 @@ function requestUrl(target: string, origin: string): string | URL {
   return typeof url === "string" ? nodeTargetUrl(url, origin.length) : url;
 }
 
+function parseEnvPort(): number {
+  const raw = typeof process !== "undefined" ? process.env?.PORT : undefined;
+  if (!raw) return 3000;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isNaN(parsed) || parsed < 0 || parsed > 65535 ? 3000 : parsed;
+}
+
 /**
  * Start a plain `node:http` server for `app`: the minimal Node runner.
  *
@@ -44,13 +51,6 @@ function requestUrl(target: string, origin: string): string | URL {
  * `server.close()` (and `server.closeAllConnections()` to drop keep-alive
  * sockets), then stop anything else the app started.
  */
-function parseEnvPort(): number {
-  const raw = typeof process !== "undefined" ? process.env?.PORT : undefined;
-  if (!raw) return 3000;
-  const parsed = Number.parseInt(raw, 10);
-  return Number.isNaN(parsed) || parsed < 0 || parsed > 65535 ? 3000 : parsed;
-}
-
 export function serve(app: CelsianApp, options: NodeAdapterOptions = {}): Server {
   const port = options.port ?? parseEnvPort();
   const host = options.host ?? "0.0.0.0";

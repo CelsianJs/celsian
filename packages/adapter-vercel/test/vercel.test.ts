@@ -467,7 +467,7 @@ describe("@celsian/adapter-vercel (Node Serverless Handler)", () => {
     });
   });
 
-  it("honors validated forwarded headers only when trustProxy is explicitly enabled", async () => {
+  it("ignores x-forwarded-host when trustProxy is true without trustedHosts while honoring valid x-forwarded-proto", async () => {
     const app = createApp();
     app.get("/whoami", (req) => ({ url: req.url }));
     await app.ready();
@@ -476,33 +476,137 @@ describe("@celsian/adapter-vercel (Node Serverless Handler)", () => {
     const result = await invokeNodeHandler(handler, {
       url: "/whoami",
       headers: {
-        host: "internal.local",
-        "x-forwarded-host": "public.example.com, proxy.internal",
+        host: "app.example.com",
+        "x-forwarded-host": "evil.attacker.com, proxy.internal",
         "x-forwarded-proto": "http, https",
       },
     });
 
     expect(result.status).toBe(200);
-    expect(JSON.parse(result.body)).toEqual({ url: "http://public.example.com/whoami" });
+    expect(JSON.parse(result.body)).toEqual({ url: "http://app.example.com/whoami" });
   });
 
-  it("returns 400 on malformed host or target with fragment/backslash instead of 500", async () => {
+  it("honors x-forwarded-host only when trustProxy is true and host is in trustedHosts", async () => {
+    const app = createApp();
+    app.get("/whoami", (req) => ({ url: req.url, host: req.headers.get("host") }));
+    await app.ready();
+
+    const handler = createVercelHandler(app, {
+      trustProxy: true,
+      trustedHosts: ["public.example.com"],
+    });
+
+    const allowed = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: {
+        host: "internal.local",
+        "x-forwarded-host": ["PUBLIC.EXAMPLE.COM, proxy.internal"],
+        "x-forwarded-proto": ["http, https"],
+      },
+    });
+    expect(allowed.status).toBe(200);
+    expect(JSON.parse(allowed.body)).toEqual({
+      url: "http://PUBLIC.EXAMPLE.COM/whoami",
+      host: "PUBLIC.EXAMPLE.COM",
+    });
+
+    const disallowed = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: {
+        host: "internal.local",
+        "x-forwarded-host": "untrusted.example.com",
+        "x-forwarded-proto": "javascript",
+      },
+    });
+    expect(disallowed.status).toBe(200);
+    expect(JSON.parse(disallowed.body)).toEqual({
+      url: "https://internal.local/whoami",
+      host: "internal.local",
+    });
+  });
+
+  it("falls back to localhost and https on empty or invalid forwarded headers", async () => {
+    const app = createApp();
+    app.get("/whoami", (req) => ({ url: req.url }));
+    await app.ready();
+
+    const handler = createVercelHandler(app, { trustProxy: true, trustedHosts: ["allowed.example.com"] });
+    const res = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: {
+        "x-forwarded-proto": "ftp",
+        "x-forwarded-host": "   ",
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body)).toEqual({ url: "https://localhost/whoami" });
+  });
+
+  it("returns 400 on malformed host, control chars, or target with fragment/backslash instead of 500", async () => {
     const app = createApp();
     app.get("/whoami", () => ({ ok: true }));
     await app.ready();
 
-    const handler = createVercelHandler(app, { trustProxy: true });
+    const handler = createVercelHandler(app, { trustProxy: true, trustedHosts: ["evil.com/path@user"] });
     const badHost = await invokeNodeHandler(handler, {
       url: "/whoami",
       headers: { "x-forwarded-host": "evil.com/path@user" },
     });
     expect(badHost.status).toBe(400);
 
+    const ctrlHost = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: { host: "bad\u0007host.example" },
+    });
+    expect(ctrlHost.status).toBe(400);
+
+    const invalidPortHost = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: { host: "app.example.com:99999" },
+    });
+    expect(invalidPortHost.status).toBe(400);
+
     const badTarget = await invokeNodeHandler(handler, {
       url: "/whoami\\evil",
       headers: { host: "app.example.com" },
     });
     expect(badTarget.status).toBe(400);
+
+    const fragmentTarget = await invokeNodeHandler(handler, {
+      url: "/whoami#frag",
+      headers: { host: "app.example.com" },
+    });
+    expect(fragmentTarget.status).toBe(400);
+  });
+
+  it("returns 500 when app.handle throws unexpectedly in Node, Edge, and Cron fallthrough handlers", async () => {
+    const app = createApp();
+    await app.ready();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(app, "handle").mockRejectedValue(new Error("boom"));
+
+    try {
+      const nodeRes = await invokeNodeHandler(createVercelHandler(app), {
+        url: "/crash",
+        headers: { host: "app.example.com" },
+      });
+      expect(nodeRes.status).toBe(500);
+
+      const edgeRes = await createVercelEdgeHandler(app)(new Request("https://app.example.com/crash"));
+      expect(edgeRes.status).toBe(500);
+
+      const cronRes = await createVercelCronHandler(
+        app,
+        "s",
+      )(new Request("https://app.example.com/api/cron", { headers: { authorization: "Bearer s" } }));
+      expect(cronRes.status).toBe(500);
+    } finally {
+      errorSpy.mockRestore();
+      warnSpy.mockRestore();
+      vi.restoreAllMocks();
+    }
   });
 });
 

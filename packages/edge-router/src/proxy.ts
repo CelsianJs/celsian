@@ -120,15 +120,35 @@ function isInternalIpv6(groups: number[]): boolean {
   // Multicast ff00::/8
   if ((g0 & 0xff00) === 0xff00) return true;
 
+  // 6to4 (2002::/16) embeds an IPv4 address in bits 16..47 (g1, g2)
+  if (g0 === 0x2002) {
+    return isInternalIpv4([g1 >> 8, g1 & 0xff, g2 >> 8, g2 & 0xff]);
+  }
+
+  // Teredo (2001:0000::/32) embeds the obfuscated client IPv4 in g6, g7 (XOR 0xffff)
+  // and the Teredo server IPv4 in g2, g3.
+  if (g0 === 0x2001 && g1 === 0x0000) {
+    if (isInternalIpv4([(g6 >> 8) ^ 0xff, (g6 & 0xff) ^ 0xff, (g7 >> 8) ^ 0xff, (g7 & 0xff) ^ 0xff])) {
+      return true;
+    }
+    if ((g2 !== 0 || g3 !== 0) && isInternalIpv4([g2 >> 8, g2 & 0xff, g3 >> 8, g3 & 0xff])) {
+      return true;
+    }
+  }
+
   return false;
 }
 
 /**
- * Check if a URL hostname resolves to an internal/private IP range.
+ * Check if a URL hostname resolves to an internal/private IP range or uses a non-HTTP(S) scheme.
  * Prevents SSRF by blocking requests to loopback, private, link-local/IMDS,
- * CGNAT, multicast, IPv6-mapped private, and local/internal hostnames.
+ * CGNAT, multicast, IPv6-mapped/6to4/Teredo private, and local/internal hostnames.
  */
 export function isInternalUrl(url: URL): boolean {
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return true;
+  }
+
   const raw = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   const hostname = raw.replace(/\.+$/, "");
 
@@ -182,8 +202,15 @@ export async function proxyRequest(request: Request, match: RouteMatch): Promise
     targetPath = url.pathname;
   }
 
-  // Build the target URL: origin base + target path + original query string
+  // Reject any target path that is not a single-slash relative path (e.g. ".attacker.example", "@169.254.169.254", "//evil.com")
+  // and verify the resolved target URL stays on the configured origin.
+  if (!targetPath.startsWith("/") || targetPath.startsWith("//")) {
+    return Response.json({ error: "Forbidden: target URL origin mismatch" }, { status: 403 });
+  }
   const targetUrl = new URL(originUrl.origin + targetPath + url.search);
+  if (targetUrl.origin !== originUrl.origin) {
+    return Response.json({ error: "Forbidden: target URL origin mismatch" }, { status: 403 });
+  }
 
   // Build forwarded headers
   const headers = new Headers(request.headers);
@@ -191,9 +218,10 @@ export async function proxyRequest(request: Request, match: RouteMatch): Promise
   headers.set("X-Forwarded-Proto", url.protocol.replace(":", ""));
   headers.set("X-Forwarded-For", request.headers.get("CF-Connecting-IP") ?? "unknown");
 
-  // Add route-level custom headers
+  // Add route-level custom headers (never allow overriding Host)
   if (route.entry.headers) {
     for (const [key, value] of Object.entries(route.entry.headers)) {
+      if (key.trim().toLowerCase() === "host") continue;
       headers.set(key, value);
     }
   }

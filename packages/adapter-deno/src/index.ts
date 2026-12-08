@@ -30,6 +30,17 @@ export interface DenoServeHandlerInfo {
 export type DenoFetchHandler = (request: Request, info?: DenoServeHandlerInfo) => Response | Promise<Response>;
 
 /**
+ * Minimal handle returned by `Deno.serve()` (subset of `Deno.HttpServer`).
+ */
+export interface DenoHttpServer {
+  readonly addr?: { hostname: string; port: number; transport?: string };
+  readonly finished: Promise<void>;
+  shutdown(): Promise<void>;
+  ref?(): void;
+  unref?(): void;
+}
+
+/**
  * Deno.serve options shape (subset of Deno's types, avoids depending on deno-types).
  */
 export interface DenoServeOptions {
@@ -88,7 +99,7 @@ export function createDenoHandler(app: CelsianApp): DenoFetchHandler {
  * serveDeno(app, { port: 3000 });
  * ```
  */
-export function serveDeno(app: CelsianApp, options: DenoAdapterOptions = {}): unknown {
+export function serveDeno(app: CelsianApp, options: DenoAdapterOptions = {}): DenoHttpServer {
   // Read PORT via globalThis so the file type-checks under both Deno (no Node types)
   // and Node (`tsc`), without a bare `process` identifier.
   const proc = (globalThis as Record<string, unknown>).process as
@@ -105,7 +116,7 @@ export function serveDeno(app: CelsianApp, options: DenoAdapterOptions = {}): un
   // Call Deno.serve, we use globalThis to avoid needing Deno types at compile time
   const Deno = (globalThis as Record<string, unknown>).Deno as
     | {
-        serve: (opts: DenoServeOptions, handler: DenoFetchHandler) => unknown;
+        serve: (opts: DenoServeOptions, handler: DenoFetchHandler) => DenoHttpServer;
       }
     | undefined;
 

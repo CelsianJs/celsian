@@ -89,4 +89,17 @@ describe("early hook short-circuits run onSend hooks", () => {
     const res = await app.inject({ url: "/limited" });
     expect(res.status).toBe(500);
   });
+
+  it("merges reply headers on early hook returns even when no onSend hooks are registered", async () => {
+    const app = createApp();
+    app.addHook("onRequest", (_req, reply) => {
+      reply.header("x-early-trace", "abc-123");
+      return new Response("blocked", { status: 403 });
+    });
+    app.get("/secret", () => ({ ok: true }));
+
+    const res = await app.inject({ url: "/secret" });
+    expect(res.status).toBe(403);
+    expect(res.headers.get("x-early-trace")).toBe("abc-123");
+  });
 });

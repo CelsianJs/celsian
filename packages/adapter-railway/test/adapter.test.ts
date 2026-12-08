@@ -90,8 +90,22 @@ describe("railwayAdapter", () => {
 
       const dockerfile = readFileSync(join(TMP_DIR, "Dockerfile"), "utf8");
       expect(dockerfile).toContain('CMD ["node", "dist/index.js"]');
+      expect(dockerfile).toContain("COPY --chown=celsian:celsian package.json ./");
+      expect(dockerfile).toContain("COPY --chown=celsian:celsian dist/ ./dist/");
       expect(dockerfile).toContain("CMD wget -qO- http://localhost:3000/healthz || exit 1");
       expect(dockerfile).toContain("USER celsian");
+
+      // Root-level entry file copies the file directly alongside package.json
+      await railwayAdapter({ dockerfile: true }).buildEnd({
+        serverEntry: "server.js",
+        clientDir: "dist/client",
+        staticDir: "public",
+        outDir: TMP_DIR,
+      });
+      const rootDockerfile = readFileSync(join(TMP_DIR, "Dockerfile"), "utf8");
+      expect(rootDockerfile).toContain('CMD ["node", "server.js"]');
+      expect(rootDockerfile).toContain("COPY --chown=celsian:celsian package.json ./");
+      expect(rootDockerfile).toContain("COPY --chown=celsian:celsian server.js ./server.js");
     });
 
     it("rejects unsafe characters in nodeVersion, healthCheckPath, and serverEntry", async () => {

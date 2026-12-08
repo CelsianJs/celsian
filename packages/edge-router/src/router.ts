@@ -6,7 +6,7 @@ import type { CompiledRoute, EdgeRouterConfig } from "./types.js";
 import { handleUpdateRoutes, isAuthorized } from "./update-routes.js";
 
 export { corsHeaders, isOriginAllowed, preflightResponse } from "./cors.js";
-export { applyRewrite, compileRoute, compileRoutes, matchRoute } from "./match.js";
+export { applyRewrite, compileRoute, compileRoutes, MalformedUriError, matchRoute } from "./match.js";
 export { isInternalUrl, proxyRequest } from "./proxy.js";
 export type { CompiledRoute, EdgeRouterConfig } from "./types.js";
 export { handleUpdateRoutes } from "./update-routes.js";
@@ -128,7 +128,14 @@ export function createEdgeRouter(config: EdgeRouterConfig) {
       const cacheKey = `${request.method}:${url.pathname}`;
       let match = matchCache.get(cacheKey);
       if (match === undefined) {
-        match = matchRoute(routes, url.pathname, request.method);
+        try {
+          match = matchRoute(routes, url.pathname, request.method);
+        } catch (error) {
+          if (error instanceof URIError) {
+            return Response.json({ error: "Bad Request: malformed percent-encoding" }, { status: 400 });
+          }
+          throw error;
+        }
         matchCache.set(cacheKey, match);
       }
 

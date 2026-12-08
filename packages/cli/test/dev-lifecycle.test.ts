@@ -74,8 +74,11 @@ function devFixture(files: Record<string, string>, args: string[] = []) {
   };
 }
 
-it.each([0, 23])("closes the src watcher and returns the child's exit code %i", async (code) => {
-  const dev = devFixture({ "src/index.ts": `console.log("fixture finished"); process.exit(${code});` });
+it.each([0, 23])("returns the child's exit code %i when no src watcher is active", async (code) => {
+  const dev = devFixture({ "server.ts": `console.log("fixture finished"); process.exit(${code});` }, [
+    "--entry",
+    "server.ts",
+  ]);
   try {
     expect(await dev.exit()).toEqual({ code, signal: null });
     expect(dev.output()).toContain("fixture finished");
@@ -83,6 +86,28 @@ it.each([0, 23])("closes the src watcher and returns the child's exit code %i", 
     await dev.dispose();
   }
 });
+
+it.skipIf(!posix)(
+  "keeps watching after a non-signal child exit, restarts on edit, and exits on SIGTERM while waiting",
+  async () => {
+    const dev = devFixture({ "src/index.ts": `console.log("CRASHED_ONCE"); process.exit(1);` });
+    try {
+      await dev.waitForOutput(/CRASHED_ONCE/);
+      await dev.waitForOutput(/Waiting for changes/);
+
+      // Editing src/index.ts restarts cleanly even though no child is currently running
+      dev.write("src/index.ts", `console.log("RECOVERED_EXIT"); process.exit(0);`);
+      await dev.waitForOutput(/RECOVERED_EXIT/);
+      await dev.waitForOutput(/Dev server exited\./);
+
+      // Shutting down while waiting (no child running) exits cleanly with signal code
+      dev.child.kill("SIGTERM");
+      expect(await dev.exit()).toEqual({ code: 143, signal: null });
+    } finally {
+      await dev.dispose();
+    }
+  },
+);
 
 const longRunningEntry = `
   process.once("SIGTERM", () => {

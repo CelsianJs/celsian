@@ -13,14 +13,16 @@ import {
 /** Options for {@link createVercelHandler}. */
 export interface VercelHandlerOptions {
   /**
-   * Trust `x-forwarded-proto` and `x-forwarded-host` when constructing the
-   * request URL. Default `false` so spoofed forwarding headers cannot poison
-   * the request origin unless explicitly opted in (or configured on `createApp`).
+   * Trust `x-forwarded-proto` and (when allowlisted via `trustedHosts`)
+   * `x-forwarded-host` when constructing the request URL. Default `false` so
+   * spoofed forwarding headers cannot poison the request origin unless
+   * explicitly opted in.
    */
   trustProxy?: boolean;
   /**
    * Allowlist of hostnames accepted from `x-forwarded-host` when `trustProxy` is `true`.
-   * When provided, forwarded hosts outside this list are ignored in favor of `Host`.
+   * Required to accept `x-forwarded-host`: matching `@celsian/core`, forwarded hosts
+   * are ignored unless `trustProxy` is `true` and the host appears in this list.
    */
   trustedHosts?: string[];
 }
@@ -60,7 +62,7 @@ export function createVercelHandler(app: CelsianApp, options: VercelHandlerOptio
 
       const rawForwardedHost = trustProxy ? firstHeaderToken(req.headers["x-forwarded-host"]) : undefined;
       const forwardedHost =
-        rawForwardedHost !== undefined && (trustedHosts === null || trustedHosts.has(rawForwardedHost.toLowerCase()))
+        rawForwardedHost !== undefined && trustedHosts?.has(rawForwardedHost.toLowerCase()) === true
           ? rawForwardedHost
           : undefined;
       const host = forwardedHost ?? firstHeaderToken(req.headers.host) ?? "localhost";

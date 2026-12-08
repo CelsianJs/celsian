@@ -223,6 +223,13 @@ export function createBunHandler(app: CelsianApp, options: BunAdapterOptions = {
   };
 }
 
+function parseEnvPort(): number {
+  const raw = typeof process !== "undefined" ? process.env?.PORT : undefined;
+  if (!raw) return 3000;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isNaN(parsed) || parsed < 0 || parsed > 65535 ? 3000 : parsed;
+}
+
 /**
  * Create full Bun.serve options from a CelsianJS app, including the `websocket`
  * handler when the app has `.ws()` routes.
@@ -239,13 +246,6 @@ export function createBunHandler(app: CelsianApp, options: BunAdapterOptions = {
  * Bun.serve(createBunServeOptions(app, { port: 3000 }));
  * ```
  */
-function parseEnvPort(): number {
-  const raw = typeof process !== "undefined" ? process.env?.PORT : undefined;
-  if (!raw) return 3000;
-  const parsed = Number.parseInt(raw, 10);
-  return Number.isNaN(parsed) || parsed < 0 || parsed > 65535 ? 3000 : parsed;
-}
-
 export function createBunServeOptions(app: CelsianApp, options: BunAdapterOptions = {}): BunServeOptions {
   const port = options.port ?? parseEnvPort();
   const hostname = options.hostname ?? "0.0.0.0";

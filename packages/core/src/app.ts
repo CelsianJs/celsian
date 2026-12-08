@@ -1291,12 +1291,13 @@ export class CelsianApp {
     reply: CelsianReply,
     onSend: HookHandler[],
   ): Response | Promise<Response> {
-    reply.statusCode = response.status;
-    if (onSend.length === 0) return response;
+    const merged = mergeReplyIntoResponse(response, reply, null);
+    reply.statusCode = merged.status;
+    if (onSend.length === 0) return merged;
     const shown = { ...reply.headers };
     const pending = runOnSendHooksSyncFirst(onSend, request, reply);
-    if (pending === undefined) return mergeReplyIntoResponse(response, reply, shown);
-    return pending.then(() => mergeReplyIntoResponse(response, reply, shown));
+    if (pending === undefined) return mergeReplyIntoResponse(merged, reply, shown);
+    return pending.then(() => mergeReplyIntoResponse(merged, reply, shown));
   }
 
   private async createMissContext(

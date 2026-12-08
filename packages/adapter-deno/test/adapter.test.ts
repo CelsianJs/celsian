@@ -197,6 +197,43 @@ describe("serveDeno", () => {
     expect(await res.json()).toEqual({ pong: true });
   });
 
+  it("returns the typed DenoHttpServer handle and guards invalid PORT values", async () => {
+    const app = createApp();
+    await app.ready();
+
+    const fakeHandle = {
+      addr: { hostname: "0.0.0.0", port: 3000, transport: "tcp" },
+      finished: Promise.resolve(),
+      shutdown: vi.fn(async () => {}),
+    };
+
+    const globals = globalThis as Record<string, unknown>;
+    const previousDeno = globals.Deno;
+    const previousPort = process.env.PORT;
+    const observedPorts: number[] = [];
+
+    globals.Deno = {
+      serve: (opts: DenoServeOptions) => {
+        observedPorts.push(opts.port ?? -1);
+        return fakeHandle;
+      },
+    };
+
+    try {
+      for (const badPort of ["not-a-port", "-5", "70000"]) {
+        process.env.PORT = badPort;
+        const handle = serveDeno(app);
+        expect(handle).toBe(fakeHandle);
+      }
+      expect(observedPorts).toEqual([3000, 3000, 3000]);
+    } finally {
+      if (previousDeno === undefined) delete globals.Deno;
+      else globals.Deno = previousDeno;
+      if (previousPort === undefined) delete process.env.PORT;
+      else process.env.PORT = previousPort;
+    }
+  });
+
   it("throws a CelsianError (not a bare Error) outside the Deno runtime", async () => {
     const app = createApp();
     await app.ready();

@@ -74,11 +74,26 @@ export function compileRoutes(entries: RouteEntry[]): CompiledRoute[] {
   return entries.map(compileRoute);
 }
 
+/** Thrown when a request pathname contains malformed percent-encoding. */
+export class MalformedUriError extends URIError {
+  constructor(message = "Malformed percent-encoding in URL path") {
+    super(message);
+    this.name = "MalformedUriError";
+  }
+}
+
 /**
  * Match a pathname + method against compiled routes.
  * Returns the first matching route and extracted params, or null.
+ * Throws {@link MalformedUriError} if the pathname contains invalid percent-encoding.
  */
 export function matchRoute(routes: CompiledRoute[], pathname: string, method: string): RouteMatch | null {
+  try {
+    decodeURIComponent(pathname);
+  } catch {
+    throw new MalformedUriError();
+  }
+
   const upperMethod = method.toUpperCase();
 
   for (const route of routes) {
@@ -88,9 +103,9 @@ export function matchRoute(routes: CompiledRoute[], pathname: string, method: st
     if (!match) continue;
 
     const params: Record<string, string> = {};
-    route.paramNames.forEach((name, i) => {
-      params[name] = decodeURIComponent(match[i + 1]);
-    });
+    for (let i = 0; i < route.paramNames.length; i++) {
+      params[route.paramNames[i]] = decodeURIComponent(match[i + 1]);
+    }
 
     return { route, params };
   }
@@ -99,8 +114,10 @@ export function matchRoute(routes: CompiledRoute[], pathname: string, method: st
 }
 
 /**
- * Apply a rewrite pattern, substituting :param references with matched values.
+ * Apply a rewrite pattern, substituting :param references with URL-encoded matched values.
  */
 export function applyRewrite(rewrite: string, params: Record<string, string>): string {
-  return rewrite.replace(/:([^/]+)/g, (_, name) => params[name] ?? "");
+  return rewrite.replace(/:([^/]+)/g, (_, name: string) =>
+    Object.hasOwn(params, name) ? encodeURIComponent(params[name]) : "",
+  );
 }

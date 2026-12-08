@@ -93,7 +93,12 @@ export async function devCommand(options: DevOptions = {}): Promise<number> {
       if (signalExitCode !== undefined) return;
       signalExitCode = code;
       watcher?.close();
-      stopChild();
+      if (child) {
+        stopChild();
+      } else {
+        dispose();
+        complete(code);
+      }
     }
 
     const onInterrupt = () => shutdown(0);
@@ -109,16 +114,29 @@ export async function devCommand(options: DevOptions = {}): Promise<number> {
         return;
       }
 
-      dispose();
       if (signalExitCode !== undefined) {
+        dispose();
         complete(signalExitCode);
-      } else if (signal) {
+        return;
+      }
+
+      if (signal) {
+        dispose();
         logger.error(`Dev server terminated by ${signal}`);
         complete(128 + constants.signals[signal]);
-      } else {
-        if (code) logger.error(`Dev server exited with code ${code}`);
-        complete(code ?? 1);
+        return;
       }
+
+      if (watcher) {
+        if (code) logger.error(`Dev server exited with code ${code}`);
+        else logger.dim("Dev server exited.");
+        logger.dim("Waiting for changes...");
+        return;
+      }
+
+      dispose();
+      if (code) logger.error(`Dev server exited with code ${code}`);
+      complete(code ?? 1);
     }
 
     function onError(error: Error): void {
@@ -163,7 +181,13 @@ export async function devCommand(options: DevOptions = {}): Promise<number> {
           }, 50);
         }
       });
-      watcher.once("error", warnNoWatcher);
+      watcher.once("error", () => {
+        warnNoWatcher();
+        if (!child && signalExitCode === undefined) {
+          dispose();
+          complete(1);
+        }
+      });
     } catch {
       warnNoWatcher();
     }

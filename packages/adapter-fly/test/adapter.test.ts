@@ -97,7 +97,20 @@ describe("flyAdapter", () => {
       });
       const customDocker = readFileSync(join(TMP_DIR, "Dockerfile"), "utf8");
       expect(customDocker).toContain('CMD ["node", "build/server.mjs"]');
+      expect(customDocker).toContain("COPY --chown=celsian:celsian package.json ./");
       expect(customDocker).toContain("COPY --chown=celsian:celsian build/ ./build/");
+
+      // Root-level entry file (no directory prefix) must copy the file directly + package.json
+      await flyAdapter().buildEnd({
+        serverEntry: "server.js",
+        clientDir: "dist/client",
+        staticDir: "public",
+        outDir: TMP_DIR,
+      });
+      const rootDocker = readFileSync(join(TMP_DIR, "Dockerfile"), "utf8");
+      expect(rootDocker).toContain('CMD ["node", "server.js"]');
+      expect(rootDocker).toContain("COPY --chown=celsian:celsian package.json ./");
+      expect(rootDocker).toContain("COPY --chown=celsian:celsian server.js ./server.js");
     });
 
     it("rejects unsafe characters in appName, primaryRegion, healthCheckPath, nodeVersion, and serverEntry", async () => {

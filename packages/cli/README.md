@@ -51,7 +51,7 @@ Starts your entry file under [tsx](https://tsx.is) and restarts it when any `.ts
 
 `.env` is loaded automatically when it exists (via Node's `--env-file`), so `celsian dev` matches the `npm run dev` script in the scaffolded templates. **Real environment variables win over the file** and are never overwritten. If `.env` is absent, the command runs without it rather than failing. Passing `--env-file` explicitly makes the file required.
 
-Changes to TypeScript and JavaScript files under `src/` are debounced (50 ms) and stop the current app before starting its replacement, recovering cleanly even if the child process already exited. When the app exits on its own, the command returns its exit status. Ctrl+C and SIGTERM stop the watcher and give the app time to shut down before falling back to `SIGKILL`.
+Changes to TypeScript and JavaScript files under `src/` are debounced (50 ms) and stop the current app before starting its replacement. When file watching is active, a non-signal child exit logs waiting for changes and restarts on the next edit; when file watching is unavailable, the command returns the child's exit status. Ctrl+C and SIGTERM stop the watcher and give the app time to shut down before falling back to `SIGKILL`.
 
 ```bash
 npx celsian dev

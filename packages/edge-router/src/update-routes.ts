@@ -85,6 +85,31 @@ function validateRouteEntry(route: RouteEntry): string | null {
     return `Route origin must not be an internal address: "${route.origin}"`;
   }
 
+  // Optional rewrite must be a relative path starting with "/" and not "//"
+  if (route.rewrite !== undefined) {
+    if (typeof route.rewrite !== "string") {
+      return "Route rewrite must be a string";
+    }
+    if (!route.rewrite.startsWith("/") || route.rewrite.startsWith("//")) {
+      return `Route rewrite must start with "/" and not "//", got "${route.rewrite}"`;
+    }
+  }
+
+  // Optional custom headers must be a plain string map and must not override Host
+  if (route.headers !== undefined) {
+    if (typeof route.headers !== "object" || route.headers === null || Array.isArray(route.headers)) {
+      return "Route headers must be an object";
+    }
+    for (const [key, value] of Object.entries(route.headers)) {
+      if (key.trim().toLowerCase() === "host") {
+        return 'Route headers must not set "host"';
+      }
+      if (typeof value !== "string") {
+        return `Route header "${key}" value must be a string`;
+      }
+    }
+  }
+
   return null;
 }
 
