@@ -25,6 +25,8 @@ app.get('/api/hello', (req, reply) => reply.json({ ok: true }));
 export default createVercelHandler(app);
 ```
 
+`createVercelHandler` defaults to `trustProxy: false`, ignoring `x-forwarded-proto` and `x-forwarded-host` unless you explicitly opt in (`createVercelHandler(app, { trustProxy: true, trustedHosts: ['api.example.com'] })`). Malformed `Host` values or request targets with `#` or `\` return `400 BAD_REQUEST`.
+
 Edge runtime (no Node built-ins; bundles cleanly for workerd-style edges):
 
 ```ts

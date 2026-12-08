@@ -217,7 +217,7 @@ app.route({
 
 ### Hooks Lifecycle
 
-8 hooks run in order: `onRequest` > `preParsing` > `preValidation` > `preHandler` > `handler` > `preSerialization` > `onSend` > `onResponse`. Plus `onError` for error handling. Any hook can short-circuit by returning a `Response`.
+8 hooks run in order: `onRequest` > `preParsing` > `preValidation` > `preHandler` > `handler` > `preSerialization` > `onSend` > `onResponse`. Plus `onError` for error handling. Any hook can short-circuit by returning a `Response`, and `onSend` still runs on early hook returns so `cors()` and `security()` headers apply consistently to 401, 403, and 429 responses.
 
 ```typescript
 // Global hook
@@ -264,7 +264,7 @@ return reply.status(201).header('x-custom', 'value').json({ id: '1' });
 
 ### Error Handling
 
-Thrown errors are caught and returned as structured JSON. Stack traces are stripped in production.
+Thrown errors are caught and returned as structured JSON. Error details and stack traces fail closed: they are omitted whenever `NODE_ENV`/`CELSIAN_ENV` is unset, `"production"`, or `process` is absent on edge runtimes, and exposed only when `NODE_ENV` or `CELSIAN_ENV` is explicitly `"development"` or `"test"` (and neither is `"production"`).
 
 ```typescript
 import { HttpError, ValidationError } from '@celsian/core';
@@ -307,9 +307,13 @@ const appRouter = router({
 });
 
 const rpc = new RPCHandler(appRouter);
-app.route({ method: ['GET', 'POST'], url: '/_rpc/*path', handler: (req) => rpc.handle(req) });
+rpc.mount(app); // mounts GET + POST at /_rpc/*
 export type AppRouter = typeof appRouter;
+```
 
+RPC introspection endpoints (`/_rpc/openapi.json` and `/_rpc/manifest.json`) fail closed by default: they are served only when `NODE_ENV`/`CELSIAN_ENV` is `"development"` or `"test"` (never when unset, in production, or on edge runtimes without `process`). To expose them intentionally, pass `introspection: true` with `introspectionMiddlewares`.
+
+```typescript
 // client.ts
 import { createRPCClient } from '@celsian/rpc/client';
 import type { AppRouter } from './server.js';
@@ -410,9 +414,9 @@ app.route({ method: 'GET', url: '/ws', kind: 'hot', handler });
 const manifest = app.getRouteManifest(); // { serverless: [...], hot: [...], task: [...] }
 ```
 
-### Database Analytics
+### Database Analytics and Transactions
 
-Wrap your pool with `trackedPool()` for per-request query metrics, `Server-Timing` headers, and slow query logging -- zero handler changes. See [Database Plugin](docs/database.md).
+Wrap your pool with `trackedPool()` for per-request query metrics, `Server-Timing` headers, and slow query logging -- zero handler changes. Pair `withTransaction()` with `transactionLifecycle()` for automatic commit on 1xx-3xx replies and guaranteed rollback on 4xx/5xx replies, thrown errors, failed commits, or aborted requests. See [Database Plugin](docs/database.md).
 
 ```typescript
 const pool = trackedPool(pgPool);
@@ -437,11 +441,11 @@ serve(app, { port: 3000 });                              // Node / Bun / Deno
 
 export default createCloudflareHandler(app);              // Cloudflare Workers
 export const handler = createLambdaHandler(app);          // AWS Lambda
-export default createVercelHandler(app);                  // Vercel Serverless
+export default createVercelHandler(app);                  // Vercel Serverless (trustProxy: false by default)
 export default createVercelEdgeHandler(app);              // Vercel Edge
 ```
 
-Fly.io and Railway adapters auto-generate deployment configs (fly.toml, Dockerfile, railway.json).
+Fly.io and Railway adapters honor `serverEntry` in `buildEnd()` and generate non-root production Dockerfiles and deployment configs (`fly.toml`, `railway.json`, `Procfile`). `@celsian/queue-redis` executes `nack()` and `redriveDeadLetters()` via atomic Lua scripts.
 
 ## Benchmark Results
 
@@ -483,11 +487,14 @@ export default defineConfig({
 
 ## Documentation
 
+Browse versioned documentation at [celsianjs.com/docs](https://celsianjs.com/docs/), or read the guides directly in this repository:
+
 - [Quick Start Guide](docs/quickstart.md)
 - [Hooks Lifecycle](docs/hooks.md)
 - [Plugins and Encapsulation](docs/plugins.md)
 - [Server-Sent Events](docs/sse.md)
 - [Deployment Guide](docs/deployment.md)
+- [Deploy to Vura](docs/deploy-to-vura.md)
 - [Database Plugin](docs/database.md)
 - [Error Reference](docs/errors.md)
 - **[Migrating from Fastify](docs/migration-from-fastify.md)** -- side-by-side conversion
@@ -501,7 +508,7 @@ CelsianJS is the backend half of [WhatStack](https://whatfw.com), the agent-firs
 |-------|-----------|-------------|
 | Frontend | [WhatFW](https://whatfw.com) | Signals, fine-grained rendering, MCP DevTools |
 | Backend | **CelsianJS** | Hooks, plugins, tasks, cron, RPC, multi-runtime |
-| Deploy | Vura | Platform deployment (coming soon) |
+| Deploy | [Vura](https://vura.io) | Full-stack framework and zero-config deployment platform |
 
 ## Contributing
 
@@ -509,11 +516,11 @@ CelsianJS is the backend half of [WhatStack](https://whatfw.com), the agent-firs
 git clone https://github.com/CelsianJs/celsian.git
 cd celsian
 pnpm install
-pnpm build   # build all packages first, tests import from built dist/
-pnpm test
+pnpm test    # resolves workspace packages directly from source
+pnpm build   # compile all packages for dist/ and published-surface verification
 ```
 
-The project uses pnpm workspaces. All packages are in `packages/`. Tests use Vitest. Run `pnpm build` before `pnpm test`: many test files import workspace packages from their built output, so they fail on a fresh clone until the build runs once.
+The project uses pnpm workspaces. All packages are in `packages/`. Tests use Vitest and resolve workspace `@celsian/*` packages directly from source (`packages/*/src`), while `published-surface.test.ts` verifies built `dist/` exports after `pnpm build`.
 
 ## License
 

@@ -90,6 +90,12 @@
       z-index: 100;
     }
 
+    .nav-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
     .logo {
       font-weight: 800;
       font-size: 20px;
@@ -110,6 +116,57 @@
       background: var(--accent);
       color: white;
       border-radius: 4px;
+      text-decoration: none;
+    }
+
+    .version-switcher {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .version-select {
+      appearance: none;
+      -webkit-appearance: none;
+      background: rgba(217, 119, 6, 0.16);
+      color: var(--accent-light);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      border-radius: 6px;
+      padding: 4px 26px 4px 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      line-height: 1.4;
+      transition: background 0.15s, border-color 0.15s;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23f59e0b' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 8px center;
+    }
+
+    .version-select:hover,
+    .version-select:focus-visible {
+      background-color: rgba(217, 119, 6, 0.28);
+      border-color: var(--accent-light);
+      outline: 2px solid rgba(245, 158, 11, 0.45);
+      outline-offset: 1px;
+    }
+
+    .version-select option {
+      background: #1c1917;
+      color: #fafaf9;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
     }
 
     .nav-links { display: flex; gap: 32px; }
@@ -834,7 +891,8 @@
     }
 
     @media (max-width: 768px) {
-      .nav-links { display: none; }
+      .nav-links a:not(.nav-docs-link) { display: none; }
+      .nav-links { gap: 16px; }
       .hero { padding: 100px 24px 60px; }
       .section { padding: 60px 24px; }
       .features-grid { grid-template-columns: 1fr; }
@@ -853,17 +911,19 @@
 <body>
 
   <nav>
-    <a href="/" class="logo">
-      Celsian<span class="logo-accent">JS</span>
-      <span class="logo-badge">v0.6</span>
-    </a>
+    <div class="nav-brand">
+      <a href="/" class="logo">
+        Celsian<span class="logo-accent">JS</span>
+      </a>
+      <!-- VERSION_SWITCHER --><a href="/docs/" class="logo-badge">v0.7</a><!-- /VERSION_SWITCHER -->
+    </div>
     <div class="nav-links">
       <a href="#features">Features</a>
       <a href="#code">Code</a>
       <a href="#middleware">Middleware</a>
       <a href="#performance">Performance</a>
-      <a href="https://github.com/CelsianJs/celsian/blob/main/docs/README.md">Docs</a>
-      <a href="https://github.com/CelsianJs">GitHub</a>
+      <a href="/docs/" class="nav-docs-link">Docs</a>
+      <a href="https://github.com/CelsianJs/celsian">GitHub</a>
     </div>
   </nav>
 
@@ -880,8 +940,8 @@
           The batteries-included TypeScript backend. Background jobs with retries, cron, RPC, OpenAPI, and schema-agnostic validation, built in. Deploy the same app, and its durable jobs, to a $5 VPS or to Lambda. BullMQ needs a separate worker process; your Lambda doesn't. One codebase runs on Node, Bun, Deno, Workers, Lambda, and Vercel.
         </p>
         <div class="hero-actions animate delay-2">
-          <a href="#get-started" class="btn btn-primary">Get Started</a>
-          <a href="https://github.com/CelsianJs" class="btn btn-ghost">View on GitHub</a>
+          <a href="/docs/quickstart/" class="btn btn-primary">Read the Docs</a>
+          <a href="https://github.com/CelsianJs/celsian" class="btn btn-ghost">View on GitHub</a>
         </div>
         <div class="hero-stats animate delay-3">
           <div class="stat">
@@ -893,7 +953,7 @@
             <span class="stat-label">extra worker processes</span>
           </div>
           <div class="stat">
-            <span class="stat-value">2,369</span>
+            <span class="stat-value">3,500+</span>
             <span class="stat-label">passing tests</span>
           </div>
         </div>
@@ -914,14 +974,14 @@
 
 <span class="kw">const</span> app = <span class="fn">createApp</span>();
 
-<span class="cmt">// encapsulate: false applies these app-wide</span>
-<span class="kw">await</span> app.<span class="fn">register</span>(<span class="fn">cors</span>({ origin: <span class="str">'*'</span> }), { encapsulate: <span class="kw">false</span> });
+<span class="cmt">// Un-prefixed plugins apply app-wide; pass a prefix to scope them</span>
+<span class="kw">await</span> app.<span class="fn">register</span>(<span class="fn">cors</span>({ origin: <span class="str">'https://app.example.com'</span> }));
 <span class="kw">await</span> app.<span class="fn">register</span>(<span class="fn">rateLimit</span>({
   max: <span class="num">100</span>,
   window: <span class="num">60_000</span>,
-  <span class="cmt">// Behind a proxy or CDN, use trustProxy: true instead.</span>
+  <span class="cmt">// Behind a proxy, pass trustedProxies: ['10.0.0.0/8'] instead.</span>
   keyGenerator: (req) => req.headers.<span class="fn">get</span>(<span class="str">'x-api-key'</span>) ?? <span class="str">'anonymous'</span>,
-}), { encapsulate: <span class="kw">false</span> });
+}));
 
 <span class="cmt">// Routes</span>
 app.<span class="fn">get</span>(<span class="str">'/api/users/:id'</span>, (req, reply) <span class="kw">=></span> {
@@ -951,12 +1011,12 @@ Deno.<span class="fn">serve</span>(app.fetch);</pre>
       <div class="feature">
         <div class="feature-icon">&#x1F9E9;</div>
         <h3>Plugin Encapsulation on Web Standards</h3>
-        <p>Fastify-style scoped plugins built on Request/Response, not req/res. Decorations are scoped to the plugin that registers them, and <code>encapsulate: false</code> opts a plugin into applying app-wide. Works on every runtime.</p>
+        <p>Fastify-style scoped plugins built on Request/Response, not req/res. A <code>prefix</code> isolates hooks and decorations to that scope, while un-prefixed plugins apply app-wide. Works on every runtime.</p>
       </div>
       <div class="feature">
         <div class="feature-icon">&#x23F0;</div>
         <h3>Background Tasks &amp; Cron Built In</h3>
-        <p>Job queues with retry/backoff and cron scheduling out of the box. No external packages needed. Swap to Redis for production with one line.</p>
+        <p>Job queues with retry/backoff and cron scheduling out of the box. Swap to <code>@celsian/queue-redis</code> for atomic Lua delivery recovery across workers and serverless producers.</p>
       </div>
       <div class="feature">
         <div class="feature-icon">&#x1F50D;</div>
@@ -966,17 +1026,17 @@ Deno.<span class="fn">serve</span>(app.fetch);</pre>
       <div class="feature">
         <div class="feature-icon">&#x1F50C;</div>
         <h3>RPC + OpenAPI Generation</h3>
-        <p>Type-safe procedures with input/output validation, compose routers, call from the client with full TypeScript inference. OpenAPI 3.1 and Swagger UI generated automatically.</p>
+        <p>Type-safe procedures with input/output validation, compose routers, call from the client with full TypeScript inference. RPC introspection fails closed outside dev/test and OpenAPI 3.1 ships built in.</p>
       </div>
       <div class="feature">
         <div class="feature-icon">&#x1F6E1;</div>
-        <h3>Security &amp; Middleware First-Party</h3>
-        <p>CSRF protection, rate limiting, JWT, compression, CORS, and Helmet-style security headers. All built in. No hunting for third-party middleware.</p>
+        <h3>Security &amp; Fail-Closed Defaults</h3>
+        <p>CSRF protection, rate limiting, JWT, compression, CORS, and security headers preserved even on early hook rejections. Edge-safe fail-closed defaults hide internals whenever <code>NODE_ENV</code> is unset.</p>
       </div>
       <div class="feature">
         <div class="feature-icon">&#x1F680;</div>
         <h3>8 Deployment Adapters</h3>
-        <p>Node, Bun, Deno, Cloudflare Workers, AWS Lambda, Vercel, Fly.io, and Railway. One codebase, any runtime. Adapters auto-generate deployment configs.</p>
+        <p>Node, Bun, Deno, Cloudflare Workers, AWS Lambda, Vercel (<code>trustProxy: false</code> by default), Fly.io, and Railway. One codebase, any runtime, with non-root production Dockerfiles.</p>
       </div>
     </div>
   </section>
@@ -1214,10 +1274,10 @@ app.<span class="fn">post</span>(<span class="str">'/api/login'</span>, <span cl
           <div class="bench-detail">Node, Bun, Deno, Workers, Lambda, Vercel</div>
         </div>
         <div class="bench-card">
-          <div class="bench-value">2,369</div>
+          <div class="bench-value">3,500+</div>
           <div class="bench-unit">tests</div>
           <div class="bench-label">Test coverage</div>
-          <div class="bench-detail">141 test files, 85% line coverage</div>
+          <div class="bench-detail">250+ test files across all packages</div>
         </div>
       </div>
     </div>
@@ -1288,8 +1348,8 @@ app.<span class="fn">post</span>(<span class="str">'/api/login'</span>, <span cl
       </div>
       <div class="stack-card">
         <div class="stack-type">Deploy</div>
-        <h4>Vura</h4>
-        <p>The deployment platform for WhatStack apps. Coming soon.</p>
+        <h4><a href="https://vura.io" style="color: inherit; text-decoration: none; border-bottom: 1px solid var(--accent);">Vura</a></h4>
+        <p>The full-stack framework and zero-config deployment platform for WhatStack apps.</p>
       </div>
     </div>
   </section>
@@ -1373,15 +1433,16 @@ app.<span class="fn">get</span>(<span class="str">'/health'</span>, (req, reply)
   <footer>
     <div class="footer-content">
       <div class="footer-left">
-        CelsianJS v0.6.x, MIT License, part of <a href="https://whatfw.com" style="color: var(--accent); text-decoration: none;">WhatStack</a>
+        <!-- FOOTER_VERSION -->CelsianJS v0.7.0<!-- /FOOTER_VERSION -->, MIT License, part of <a href="https://whatfw.com" style="color: var(--accent); text-decoration: none;">WhatStack</a>
       </div>
       <div class="footer-links">
-        <a href="https://github.com/CelsianJs/celsian/blob/main/docs/README.md">Documentation</a>
-        <a href="https://github.com/CelsianJs">GitHub</a>
+        <a href="/docs/">Documentation</a>
+        <a href="/llms.txt">llms.txt</a>
+        <a href="https://github.com/CelsianJs/celsian">GitHub</a>
         <a href="https://www.npmjs.com/org/celsian">npm</a>
       </div>
     </div>
   </footer>
-
+  <!-- VERSION_SWITCHER_SCRIPT -->
 </body>
 </html>

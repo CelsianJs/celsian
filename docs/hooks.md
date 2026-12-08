@@ -162,7 +162,7 @@ app.addHook('preSerialization', async (req, reply) => {
 
 ### onSend
 
-Runs just before the response is sent to the client. This is the right place to modify response headers. Unlike other hooks, onSend does not short-circuit when `reply.sent` is true -- all registered onSend hooks always run.
+Runs just before the response is sent to the client. This is the right place to modify response headers. Unlike other hooks, `onSend` does not short-circuit when `reply.sent` is true, and it also runs when an earlier hook (`onRequest`, `preParsing`, `preValidation`, `preHandler`, or a route-miss 404/405 path) short-circuits the request by returning a `Response`. All registered `onSend` hooks always run.
 
 ```typescript
 app.addHook('onSend', async (req, reply) => {
@@ -171,7 +171,7 @@ app.addHook('onSend', async (req, reply) => {
 });
 ```
 
-This is how the CORS plugin works -- it adds `Access-Control-Allow-Origin` in an onSend hook.
+This is how `cors()` and `security()` work: because `onSend` runs on early hook returns as well as normal replies, CORS and security headers are guaranteed on 401, 403, 404, 405, and 429 responses too.
 
 `reply.statusCode` holds the status that will be sent, however the response was built: a reply helper, a `Response` the handler returned, an error, or a 404/405.
 
@@ -235,7 +235,7 @@ app.addHook('onRequest', async (req, reply) => {
 });
 ```
 
-A short-circuited response still runs `onSend` (so response-level plugins like `cors()` and `security()` apply headers consistently to 401, 403, and 429 responses) and `onResponse` (with `reply.statusCode` set to its status).
+A short-circuited response from `onRequest`, `preParsing`, `preValidation`, `preHandler`, or a route-miss hook still runs `onSend` (guaranteeing response-level plugins like `cors()` and `security()` attach their headers to 401, 403, 404, 405, and 429 responses) and `onResponse` (with `reply.statusCode` set to its status).
 
 ## Execution Order with Plugins
 

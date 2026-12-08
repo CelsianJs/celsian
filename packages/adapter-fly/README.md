@@ -39,7 +39,10 @@ node --experimental-strip-types scripts/generate-fly-config.ts
 ```
 
 That writes `fly.toml`, `Dockerfile` and `.dockerignore` into `outDir`; deploy
-with `fly deploy`. Because Fly runs a long-lived server, `app.task()` workers and
+with `fly deploy`. `buildEnd()` honors the `serverEntry` path you pass (defaulting
+to `dist/index.js`), copies its directory into a multi-stage Dockerfile with
+production-only dependencies, and runs as the non-root `celsian` user with
+`--chown=celsian:celsian`. Because Fly runs a long-lived server, `app.task()` workers and
 `app.cron()` schedulers run normally here.
 
 > This adapter is **not** wired into `celsian.config.ts`. `CelsianConfig` has no

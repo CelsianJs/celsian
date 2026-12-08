@@ -259,7 +259,7 @@ await app.register(cors({
 }), { encapsulate: false });
 ```
 
-The CORS plugin registers a catch-all `OPTIONS` route for preflight requests and adds CORS headers via an `onSend` hook.
+The CORS plugin registers a catch-all `OPTIONS` route for preflight requests and adds CORS headers via an `onSend` hook. Because `onSend` also runs when an earlier hook short-circuits, CORS headers are preserved on 401, 403, 404, 405, and 429 responses.
 
 ### Security Headers
 
@@ -273,7 +273,14 @@ await app.register(security({
 }), { encapsulate: false });
 ```
 
-Sets X-Content-Type-Options, X-Frame-Options, X-XSS-Protection, Strict-Transport-Security, Referrer-Policy, and more.
+Sets `X-Content-Type-Options`, `X-Frame-Options`, `X-XSS-Protection`, `Strict-Transport-Security`, `Referrer-Policy`, and more via `onSend`, so security headers are consistently present even on early rejections from auth guards or rate limiters.
+
+### CSRF, Cookies, and ETags
+
+- **`csrf()`** uses double-submit cookies signed with HMAC-SHA256 (`secret` is required when `NODE_ENV` or `CELSIAN_ENV` is `"production"` unless `allowEphemeralSecret: true`). It rejects `Origin: null` (such as sandboxed iframes) and cross-origin mutating requests not listed in `trustedOrigins`.
+- **`parseCookies()`** enforces RFC 6265 first-wins semantics when duplicate cookie names appear in a `Cookie` header.
+- **`withETag()`** hashes responses with SHA-256 and evaluates `If-None-Match` per RFC 9110 (comma-separated entity-tag lists, `*` wildcards, and weak ETag comparison).
+- **`@celsian/jwt`** rejects empty HMAC secrets up front instead of signing with an empty key.
 
 ### Database
 

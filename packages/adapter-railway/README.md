@@ -33,9 +33,12 @@ await adapter.buildEnd({
 node --experimental-strip-types scripts/generate-railway-config.ts
 ```
 
-That writes `Procfile`, `railway.json` and `.env.example` into `outDir`. Because
-Railway runs a long-lived server, `app.task()` workers and `app.cron()`
-schedulers run normally here. Make sure the server binds `0.0.0.0` (the default
+That writes `Procfile`, `railway.json`, `.env.example`, and optionally a non-root
+`Dockerfile` (`dockerfile: true`) into `outDir`. `buildEnd()` honors `serverEntry`
+across `Procfile`, `railway.json` `startCommand`, and the optional Dockerfile
+(which installs production-only dependencies and runs as the non-root `celsian` user
+with `--chown=celsian:celsian`). Because Railway runs a long-lived server, `app.task()` workers and
+`app.cron()` schedulers run normally here. Make sure the server binds `0.0.0.0` (the default
 in production) so Railway's proxy can reach it.
 
 > This adapter is **not** wired into `celsian.config.ts`. `CelsianConfig` has no

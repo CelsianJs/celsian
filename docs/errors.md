@@ -14,11 +14,11 @@ A caught error is serialized to JSON with a consistent shape:
 }
 ```
 
-- `error`, a human-readable message. For 5xx errors in production, this is replaced with a generic message so internal details are not leaked.
+- `error`, a human-readable message. For 5xx errors, internal messages are replaced with a generic message unless `NODE_ENV` or `CELSIAN_ENV` is explicitly `"development"` or `"test"` (and neither is `"production"`). When the environment is unset or `process` is absent (such as on Cloudflare Workers or Vercel Edge), CelsianJS fails closed and sanitizes 5xx details automatically.
 - `statusCode`, the HTTP status, mirrored in the response status line.
 - `code`, a stable, machine-readable string (the focus of this page).
 
-Validation errors add an `issues` array, and in development a `stack` (and any `cause`) is included. See [Error Handling](../README.md#error-handling) for how to throw and customize errors.
+Validation errors add an `issues` array, and when `exposesErrorDetails()` is true (`NODE_ENV` or `CELSIAN_ENV` is `"development"` or `"test"`, and neither is `"production"`), a `stack` (and any `cause`) is included. See [Error Handling](../README.md#error-handling) for how to throw and customize errors.
 
 ```typescript
 import { HttpError } from '@celsian/core';
@@ -94,11 +94,11 @@ The convenience methods on `reply` set both the status and a fixed code:
 | `reply.internalServerError()` | 500 | `INTERNAL_SERVER_ERROR` |
 | `reply.serviceUnavailable()` | 503 | `SERVICE_UNAVAILABLE` |
 
-> `reply.internalServerError()` and `reply.serviceUnavailable()` replace the message with a generic one in production (`NODE_ENV=production`) so internal details are never leaked.
+> `reply.internalServerError()` and `reply.serviceUnavailable()` fail closed and replace the message with a generic one unless `NODE_ENV` or `CELSIAN_ENV` is `"development"` or `"test"` (and neither is `"production"`). Unset environments and edge runtimes without `process` always sanitize 5xx messages so internal details are never leaked.
 
 ## Unhandled errors
 
-If a handler throws something that is not an `HttpError` or `ValidationError` (a plain `Error`, or a thrown non-Error value), CelsianJS responds with status `500` and code `INTERNAL_SERVER_ERROR`, or the error's own `code` property when it has one: `CACHE_ERROR` from `@celsian/cache` (for example an empty session id), or a Node system error code such as `ECONNREFUSED`. Map those in `setErrorHandler` if clients should not see them. In production the message is `"Internal Server Error"`; in development the real message and stack are included to aid debugging.
+If a handler throws something that is not an `HttpError` or `ValidationError` (a plain `Error`, or a thrown non-Error value), CelsianJS responds with status `500` and code `INTERNAL_SERVER_ERROR`, or the error's own `code` property when it has one: `CACHE_ERROR` from `@celsian/cache` (for example an empty session id), or a Node system error code such as `ECONNREFUSED`. Map those in `setErrorHandler` if clients should not see them. Unless `exposesErrorDetails()` is true (`development` or `test` without `production`), the message is `"Internal Server Error"` and stack traces are omitted; when `exposesErrorDetails()` is true, the real message and stack are included to aid debugging.
 
 A thrown error that is answered with a `5xx` is always recorded on the server. With a logger (`createApp({ logger: true })`) it goes through the request log as `request error`. Without one, CelsianJS writes it to `console.error` with the method, path and full error, so a production `500` is never left without a trace. `4xx` errors are not written to `console.error`, and neither is a `5xx` response your handler returns itself (for example `reply.internalServerError()`). If your own `setErrorHandler` or `onError` hook returns the response, logging it is up to you.
 

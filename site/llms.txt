@@ -9,6 +9,9 @@ Facts that are easy to get wrong:
 - Schemas go in `schema: { body, querystring, params, response }` on the route. Invalid input is a 400 before the handler runs.
 - A plugin registered with a `prefix` is encapsulated: its hooks and decorations apply only to routes inside that prefix. A plugin registered without a prefix is app-wide: its hooks apply to every route in the scope it was registered into, including routes added later. Only a prefix scopes a plugin; `{ encapsulate: true }` does not. `{ encapsulate: false }` cannot be combined with `prefix`.
 - `serve()` starts the background task worker and cron. Without `serve()` (tests, serverless) call `app.startWorker()` yourself.
+- Error details and RPC introspection (`/_rpc/openapi.json`, `/_rpc/manifest.json`) fail closed: hidden when `NODE_ENV`/`CELSIAN_ENV` is unset, `"production"`, or `process` is absent on edge runtimes; opt into RPC introspection explicitly with `introspection: true`.
+- `onSend` runs on early hook short-circuits (`onRequest`, `preParsing`, `preValidation`, `preHandler`, 404/405), preserving `cors()` and `security()` headers on 401/403/429 responses.
+- `transactionLifecycle()` commits on 1xx-3xx replies and rolls back on 4xx/5xx replies, thrown errors, commit failures, or aborted responses.
 - Scaffolded projects (`npm create celsian@latest`) ship an `AGENTS.md`. `npx celsian routes --json`, `npx celsian openapi` and `npx celsian validate <method> <path> --body <json>` execute the entry and plugin registration of a trusted app. OpenAPI inspection can also run the document handler and request hooks. `@celsian/mcp` exposes the same operations to MCP clients.
 
 ## Docs
@@ -20,7 +23,8 @@ Facts that are easy to get wrong:
 - [Migrating from Fastify](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/migration-from-fastify.md): side-by-side conversion of routes, hooks, plugins and validation
 - [Server-sent events](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/sse.md): streams and broadcast hubs
 - [Database plugin](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/database.md): pooling, transactions, query analytics
-- [Deployment](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/deployment.md): entry points and adapters for every supported platform, body and time limits
+- [Deployment](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/deployment.md): entry points and adapters for every supported platform, fail-closed edge defaults, body and time limits
+- [Deploy to Vura](https://raw.githubusercontent.com/CelsianJs/celsian/main/docs/deploy-to-vura.md): zero-config deploys of a CelsianJS app on Vura
 
 ## Packages
 

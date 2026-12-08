@@ -51,7 +51,7 @@ Starts your entry file under [tsx](https://tsx.is) and restarts it when any `.ts
 
 `.env` is loaded automatically when it exists (via Node's `--env-file`), so `celsian dev` matches the `npm run dev` script in the scaffolded templates. **Real environment variables win over the file** and are never overwritten. If `.env` is absent, the command runs without it rather than failing. Passing `--env-file` explicitly makes the file required.
 
-Changes to TypeScript and JavaScript files under `src/` stop the current app before starting its replacement. When the app exits on its own, the command returns its exit status. Ctrl+C and SIGTERM stop the watcher and give the app time to shut down.
+Changes to TypeScript and JavaScript files under `src/` are debounced (50 ms) and stop the current app before starting its replacement, recovering cleanly even if the child process already exited. When the app exits on its own, the command returns its exit status. Ctrl+C and SIGTERM stop the watcher and give the app time to shut down before falling back to `SIGKILL`.
 
 ```bash
 npx celsian dev
@@ -268,7 +268,7 @@ await app.ready();
 export default createVercelHandler(app);
 ```
 
-If your entry uses `export default app`, the generated import is a default import instead. The serverless targets also warn when your entry calls `serve()` at module scope, because the handler imports that file and would otherwise start a listening server on every cold start.
+If your entry uses `export default app`, the generated import is a default import instead. The serverless targets also warn when your entry calls `serve()` at module scope, because the handler imports that file and would otherwise start a listening server on every cold start. Generated Dockerfiles for `fly`, `railway`, and `docker` install production-only dependencies (`--prod` / `--omit=dev`) and copy artifacts with `--chown=celsian:celsian` for the non-root `celsian` user.
 
 ## Worked example
 

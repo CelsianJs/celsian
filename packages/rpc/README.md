@@ -109,13 +109,18 @@ new RPCHandler(appRouter, {
 Set `allowedOrigins` when you sit behind a reverse proxy: the check compares
 against `request.url`'s origin, which may not be your public origin.
 
-### 3. Introspection is off in production
+### 3. Introspection fails closed by default
 
 `/_rpc/openapi.json` and `/_rpc/manifest.json` list every procedure path
 (including `admin.*` and `internal.*`) with full input/output JSON Schemas. They
 are served before procedure lookup, so per-procedure `middlewares` never applied
-to them. They now default to development-only and `404` otherwise, 
-indistinguishable from an unknown procedure.
+to them. The default `introspection: "development"` mode delegates to
+`exposesErrorDetails()`: both endpoints are served **only** when `NODE_ENV` or
+`CELSIAN_ENV` is `"development"` or `"test"` (and neither is `"production"`).
+When `NODE_ENV` is unset, in production, or on edge runtimes where `process` is
+absent, they return `404` indistinguishable from an unknown procedure. To expose
+them in production or edge runtimes, opt in explicitly with `introspection: true`
+paired with `introspectionMiddlewares`:
 
 ```typescript
 new RPCHandler(appRouter, {
