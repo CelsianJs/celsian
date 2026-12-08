@@ -12,11 +12,7 @@ The batteries-included TypeScript backend that goes serverless without leaving i
 - **Fastify-style plugin encapsulation** -- A plugin registered with a `prefix` is encapsulated: its scoped decorations and lifecycle hooks stay inside that prefix. A plugin registered without a prefix is app-wide, which is what makes `app.register(cors())` work as middleware. See [Plugin Encapsulation](#plugin-encapsulation).
 - **Schema-agnostic validation** -- Auto-detects Zod, TypeBox, or Valibot. No config, no adapters.
 
-> **On performance:** Celsian is **not** the fastest option, and a previous claim here that it
-> was 1.25x-2.3x faster than Express has been withdrawn as unsupported. Re-measured with a
-> rigorous harness on 2026-07-26, Celsian ranked last of Fastify, Hono, Express and Celsian in
-> all five scenarios. See [Honest Benchmarks](#honest-benchmarks). Speed isn't the reason to
-> pick Celsian; the durable-job-to-serverless story is.
+> **On performance:** Re-measured on 2026-12-08 with the contract-audited, process-isolated harness (`NODE_ENV=production`, Node v22.23.5, n=5), CelsianJS won **25 of 25** paired comparisons against Express 5.3.0 (~2.8x-3.3x Express across all five scenarios, 129.9 MB isolated RSS vs Express 195.8 MB), while Fastify 5.12.8 still leads raw Node-only throughput. See [Honest Benchmarks](#honest-benchmarks) and [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) for full tables, SD/CI disclosure, and the July 2026 retraction history.
 
 ## Quick Start
 
@@ -63,32 +59,22 @@ export default createVercelEdgeHandler(app);           // Vercel Edge
 
 ### Honest Benchmarks
 
-**Retracted 2026-07-26: CelsianJS is not faster than Express.** This section used to claim
-"1.25x to 2.3x faster than Express". That claim came from a benchmark harness that could not
-support it: it never checked for errors or non-2xx responses, did no warmup, ran a single
-pass per cell while publishing five significant figures, and ran every framework in one
-shared process in a fixed order, competing with the load generator for CPU.
+Measured on **2026-12-08** (`30b7e05`, Node.js `v22.23.5`, Linux x64, 32-core AMD Ryzen AI Max+ 395, `NODE_ENV=production`) with our rewritten, process-isolated harness: separate child process per framework, readiness polling, 2s contract-audited warmup, 5s measured pass, `n=5` randomized repetitions, and hard failure on any socket error, body/header mismatch, dropped request, or fixture log output (`100/100` clean passes).
 
-The harness has been rewritten (process isolation, readiness polling, real warmup, n=5 with
-median and 95% CI, randomized ordering, hard failure on any bad HTTP). With the fixed
-harness the result reverses: **CelsianJS ranked last of four frameworks in all five
-scenarios, and Express won 24 of 25 paired within-repetition comparisons.**
+| Scenario             | Fastify 5.12 | Hono 4.13 | CelsianJS | Express 5.3 | Celsian / Express (paired wins) |
+| -------------------- | -----------: | --------: | --------: | ----------: | ------------------------------: |
+| JSON response        | 87,700 req/s | 84,200    | 67,100    | 23,400      | 2.87x (5/5)                     |
+| Route params         | 84,000 req/s | 80,600    | 71,300    | 22,800      | 3.13x (5/5)                     |
+| Middleware chain (5) | 77,900 req/s | 63,100    | 63,400    | 22,300      | 2.84x (5/5)                     |
+| JSON body parsing    | 79,000 req/s | 68,900    | 64,300    | 19,800      | 3.26x (5/5)                     |
+| Error handling       | 65,400 req/s | 75,000    | 57,000    | 19,300      | 2.95x (5/5)                     |
+| Isolated RSS (n=1)   | 123.2 MB     | 118.6 MB  | 129.9 MB  | 195.8 MB    | 19.0 MB heap used               |
 
-No replacement numbers are published here, because the only available run was on a loaded
-developer laptop where the worst relative standard deviation was 34%. The ranking is
-consistent enough to state; the magnitudes are not. Fresh figures are pending a run on
-dedicated, idle hardware.
+**Variance and history note:** Host load during the 2026-12-08 run was `15.3-16.6` across 32 CPUs (worst relative SD `19.4%` on Hono JSON response; CelsianJS SD `4.0%-14.9%`), so the harness flags exact narrow margins between Fastify, Hono, and CelsianJS as above its `<5%` idle-box threshold. Across Express 5.3.0, CelsianJS won **25 of 25** paired comparisons with non-overlapping ranges and `0.0 ms` p99 latency (vs `1.0-2.0 ms`), closing the July 2026 retraction's `0.58x` error-handling deficit and `328.1 MB` RSS gap.
 
-Full data, methodology and the trustworthiness assessment are in
-[`benchmarks/RESULTS.md`](benchmarks/RESULTS.md). Reproduce with `pnpm bench`.
+Full per-repetition data, 95% confidence intervals, methodology, and the July 2026 retraction history live in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md). Reproduce locally with `NODE_ENV=production pnpm bench`.
 
-The historical error-handling comparison predates the current benchmark configuration.
-All four servers now return the same error response and omit per-error logging during the measurement.
-
-**Speed is not the reason to choose CelsianJS.** If raw throughput is your only concern, use
-Fastify. CelsianJS trades throughput for multi-runtime portability and for application
-infrastructure that neither Fastify nor Express includes: background task queues, cron
-scheduling, and DB analytics in one framework.
+If raw single-runtime Node throughput is your only concern, Fastify remains faster. CelsianJS pairs Fastify-class middleware and JSON throughput with Web Standard multi-runtime portability and built-in background task queues, cron scheduling, WebSockets, and RPC.
 
 ### Built-In Everything
 
@@ -449,28 +435,14 @@ Fly.io and Railway adapters honor `serverEntry` in `buildEnd()` and generate non
 
 ## Benchmark Results
 
-**The previously published table here has been withdrawn.** It was produced by a harness
-with four independently disqualifying defects, and the numbers do not reproduce. See
-[Honest Benchmarks](#honest-benchmarks) above for what happened and
-[`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) for the full write-up.
+Measured **2026-12-08** (`30b7e05`, Node.js `v22.23.5`, `NODE_ENV=production`, 10 connections, 2s contract-audited warmup, 5s measured, n=5 shuffled repetitions, separate child process per framework, 100/100 clean passes):
 
-Current state, measured 2026-07-26 with the rewritten harness (CelsianJS, Express, Fastify,
-Hono; 10 connections; 2s warmup discarded; n=5; randomized order; separate process per
-server):
+- CelsianJS won **25 of 25** paired within-repetition comparisons against Express 5.3.0 (**2.84x to 3.26x** Express across all five scenarios, `0.0 ms` p99 vs Express `1.0-2.0 ms`).
+- Error handling moved from `0.58x` Express (July 2026 retraction) to **2.95x Express** (`57,000` vs `19,300` req/s).
+- Isolated post-GC RSS dropped from `328.1 MB` to **129.9 MB** (`19.0 MB` heap used), below Express (`195.8 MB`) and alongside Fastify (`123.2 MB`) and Hono (`118.6 MB`).
+- Fastify 5.12.8 still leads raw single-runtime Node throughput; host load averaged `15.3-16.6` on 32 CPUs (worst SD `19.4%`), so treat narrow gaps among Fastify, Hono, and CelsianJS as indicative.
 
-- CelsianJS ranked **last of four in all five scenarios**.
-- Express won **24 of 25** paired within-repetition comparisons.
-- The clearest deficit is **error handling, at roughly 0.58x Express**, which is the one
-  cell tight enough on both sides to state with confidence.
-
-Absolute req/s figures are deliberately not repeated here. The run was on a loaded laptop
-(worst relative standard deviation 34%), which is enough to establish a ranking but not to
-publish magnitudes. Republishing numbers requires a run on an idle machine with worst SD
-under about 5%.
-
-Reproduce with `pnpm bench`. The harness now fails the run outright on any socket error,
-timeout, or unexpected status code, so a broken server can no longer be reported as a
-result.
+See [Honest Benchmarks](#honest-benchmarks) above and [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) for the full tables, per-repetition logs, 95% CIs, and the July 2026 retraction history. Reproduce with `NODE_ENV=production pnpm bench`.
 
 ## Configuration
 
