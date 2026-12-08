@@ -296,7 +296,7 @@ describe("CelsianApp", () => {
     );
     await app.ready();
 
-    expect((app as any).myService).toEqual({ active: true });
+    expect((app as unknown as Record<string, unknown>).myService).toEqual({ active: true });
     expect(app.getDecoration("myService")).toEqual({ active: true });
   });
 
@@ -312,7 +312,7 @@ describe("CelsianApp", () => {
 
     // Decorations from encapsulated plugins are accessible on the app instance
     // so plugins like JWT work without requiring { encapsulate: false }
-    expect((app as any).secret).toBe(42);
+    expect((app as unknown as Record<string, unknown>).secret).toBe(42);
     expect(app.getDecoration("secret")).toBe(42);
   });
 

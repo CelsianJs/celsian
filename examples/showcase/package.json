@@ -16,7 +16,7 @@
   },
   "devDependencies": {
     "tsx": "^4.23.15",
-    "vitest": "^3.2.7",
+    "vitest": "^4.1.12",
     "zod": "^4.6.7"
   }
 }

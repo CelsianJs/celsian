@@ -128,4 +128,15 @@ describe("@celsian/adapter-lambda with a Content-Encoding", () => {
     expect(result.isBase64Encoded).toBe(false);
     expect(JSON.parse(result.body ?? "")).toEqual(payload);
   });
+
+  it("base64-encodes a binary type whose parameter mentions a text type", async () => {
+    const app = createApp();
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0x00, 0x80]);
+    app.get("/img", () => new Response(png, { headers: { "content-type": "image/png; name=a+json" } }));
+
+    const result = await createLambdaHandler(app)(v2Event("/img"));
+
+    expect(result.isBase64Encoded).toBe(true);
+    expect(bodyBytes(result)).toEqual(png);
+  });
 });

@@ -135,7 +135,7 @@ describe.each(variants)("hook status %s", (_label, options) => {
     expect(seen).toEqual({ onSend: [410], onResponse: [410] });
   });
 
-  it("an onRequest hook that answers early is seen by onResponse with its status", async () => {
+  it("an onRequest hook that answers early is seen by onSend and onResponse with its status", async () => {
     const { app, seen } = observedApp(options);
     app.addHook("onRequest", () => new Response(null, { status: 401 }));
     app.get("/private", () => ({ secret: true }));
@@ -144,10 +144,10 @@ describe.each(variants)("hook status %s", (_label, options) => {
     await settle();
 
     expect(res.status).toBe(401);
-    expect(seen.onResponse).toEqual([401]);
+    expect(seen).toEqual({ onSend: [401], onResponse: [401] });
   });
 
-  it("a preHandler hook that answers early through the reply is seen by onResponse", async () => {
+  it("a preHandler hook that answers early through the reply is seen by onSend and onResponse", async () => {
     const { app, seen } = observedApp(options);
     app.addHook("preHandler", (_req, reply) => reply.status(403).json({ error: "Forbidden" }));
     app.get("/admin", () => ({ admin: true }));
@@ -156,10 +156,10 @@ describe.each(variants)("hook status %s", (_label, options) => {
     await settle();
 
     expect(res.status).toBe(403);
-    expect(seen.onResponse).toEqual([403]);
+    expect(seen).toEqual({ onSend: [403], onResponse: [403] });
   });
 
-  it("an onRequest hook that answers early on an unrouted path is seen by onResponse", async () => {
+  it("an onRequest hook that answers early on an unrouted path is seen by onSend and onResponse", async () => {
     const { app, seen } = observedApp(options);
     app.addHook("onRequest", () => new Response(null, { status: 401 }));
 
@@ -167,7 +167,7 @@ describe.each(variants)("hook status %s", (_label, options) => {
     await settle();
 
     expect(res.status).toBe(401);
-    expect(seen.onResponse).toEqual([401]);
+    expect(seen).toEqual({ onSend: [401], onResponse: [401] });
   });
 
   it("a request timeout is seen as 504, and onResponse runs once even after the handler finishes", async () => {
@@ -218,7 +218,6 @@ describe("hook status over a real socket", () => {
 
     expect(wire).toEqual([429, 500, 404, 401]);
     expect(seen.onResponse).toEqual(wire);
-    // An early return still skips onSend, so it contributes no entry there.
-    expect(seen.onSend).toEqual([429, 500, 404]);
+    expect(seen.onSend).toEqual(wire);
   });
 });

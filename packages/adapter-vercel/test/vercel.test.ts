@@ -1,11 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { IncomingMessage, ServerResponse } from "node:http";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cors, createApp } from "@celsian/core";
 import { build } from "esbuild";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { createVercelCronHandler, createVercelEdgeHandler } from "../src/index.js";
+import { createVercelCronHandler, createVercelEdgeHandler, createVercelHandler } from "../src/index.js";
 
 function makeRequest(path: string, init?: RequestInit) {
   return new Request(`http://localhost${path}`, init);
@@ -266,6 +268,24 @@ describe("@celsian/adapter-vercel (Cron Handler)", () => {
     expect(calls).toEqual(["hourly"]);
   });
 
+  it("runs nothing when the schedule matches no job, unless every job is asked for", async () => {
+    const app = createApp();
+    const calls: string[] = [];
+    app.cron("nightly", "0 3 * * *", async () => {
+      calls.push("nightly");
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const strict = createVercelCronHandler(app, "s", { schedule: "*/5 * * * *" });
+    expect(await (await strict(makeCronRequest("/api/cron", "s"))).json()).toEqual({ ran: [], failed: [] });
+    expect(calls).toEqual([]);
+    expect(String(warn.mock.calls[0]?.[0])).toContain("matches no app.cron() job");
+
+    const all = createVercelCronHandler(app, "s", { schedule: "*/5 * * * *", runAllOnUnmatched: true });
+    expect(await (await all(makeCronRequest("/api/cron", "s"))).json()).toEqual({ ran: ["nightly"], failed: [] });
+    warn.mockRestore();
+  });
+
   it("reports a failing job as a 500 so Vercel marks the invocation failed", async () => {
     const app = createApp();
     app.cron("ok-job", "0 3 * * *", async () => {});
@@ -356,6 +376,238 @@ describe("@celsian/adapter-vercel (Cron Handler)", () => {
       delete process.env.CRON_SECRET;
     }
   });
+
+  it("works safely on edge runtimes where globalThis.process is undefined", async () => {
+    const app = createApp();
+    app.cron("edge-job", "0 * * * *", async () => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    let missingStatus = 0;
+    let explicitStatus = 0;
+    let explicitBody: unknown;
+
+    vi.stubGlobal("process", undefined);
+    try {
+      const noSecret = createVercelCronHandler(app);
+      missingStatus = (await noSecret(makeCronRequest("/api/cron"))).status;
+
+      const withSecret = createVercelCronHandler(app, "explicit-edge-secret");
+      const res = await withSecret(makeCronRequest("/api/cron", "explicit-edge-secret"));
+      explicitStatus = res.status;
+      explicitBody = await res.json();
+    } finally {
+      vi.unstubAllGlobals();
+      errorSpy.mockRestore();
+    }
+
+    expect(missingStatus).toBe(503);
+    expect(explicitStatus).toBe(200);
+    expect(explicitBody).toEqual({ ran: ["edge-job"], failed: [] });
+  });
+});
+
+describe("@celsian/adapter-vercel (Node Serverless Handler)", () => {
+  async function invokeNodeHandler(
+    handler: ReturnType<typeof createVercelHandler>,
+    options: { url?: string; headers?: Record<string, string | string[]>; remoteAddress?: string },
+  ): Promise<{ status: number; body: string }> {
+    const socket = new Socket();
+    if (options.remoteAddress) {
+      Object.defineProperty(socket, "remoteAddress", { value: options.remoteAddress, configurable: true });
+    }
+    const req = new IncomingMessage(socket);
+    req.method = "GET";
+    req.url = options.url ?? "/whoami";
+    req.headers = options.headers ?? {};
+    req.push(null);
+
+    const res = new ServerResponse(req);
+    const chunks: Buffer[] = [];
+    const origWrite = res.write.bind(res);
+    res.write = ((chunk: unknown) => {
+      if (chunk !== undefined && chunk !== null) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      }
+      return true;
+    }) as typeof res.write;
+    const origEnd = res.end.bind(res);
+    res.end = ((chunk?: unknown) => {
+      if (chunk !== undefined && chunk !== null && typeof chunk !== "function") {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      }
+      return origEnd();
+    }) as typeof res.end;
+    void origWrite;
+
+    await handler(req, res);
+    socket.destroy();
+    return { status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") };
+  }
+
+  it("ignores spoofed x-forwarded-host and x-forwarded-proto by default", async () => {
+    const app = createApp();
+    app.get("/whoami", (req) => ({ url: req.url, ip: req.ip }));
+    await app.ready();
+
+    const handler = createVercelHandler(app);
+    const result = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: {
+        host: "app.example.com",
+        "x-forwarded-host": "evil.attacker.com",
+        "x-forwarded-proto": "http",
+      },
+      remoteAddress: "203.0.113.10",
+    });
+
+    expect(result.status).toBe(200);
+    expect(JSON.parse(result.body)).toEqual({
+      url: "https://app.example.com/whoami",
+      ip: "203.0.113.10",
+    });
+  });
+
+  it("ignores x-forwarded-host when trustProxy is true without trustedHosts while honoring valid x-forwarded-proto", async () => {
+    const app = createApp();
+    app.get("/whoami", (req) => ({ url: req.url }));
+    await app.ready();
+
+    const handler = createVercelHandler(app, { trustProxy: true });
+    const result = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: {
+        host: "app.example.com",
+        "x-forwarded-host": "evil.attacker.com, proxy.internal",
+        "x-forwarded-proto": "http, https",
+      },
+    });
+
+    expect(result.status).toBe(200);
+    expect(JSON.parse(result.body)).toEqual({ url: "http://app.example.com/whoami" });
+  });
+
+  it("honors x-forwarded-host only when trustProxy is true and host is in trustedHosts", async () => {
+    const app = createApp();
+    app.get("/whoami", (req) => ({ url: req.url, host: req.headers.get("host") }));
+    await app.ready();
+
+    const handler = createVercelHandler(app, {
+      trustProxy: true,
+      trustedHosts: ["public.example.com"],
+    });
+
+    const allowed = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: {
+        host: "internal.local",
+        "x-forwarded-host": ["PUBLIC.EXAMPLE.COM, proxy.internal"],
+        "x-forwarded-proto": ["http, https"],
+      },
+    });
+    expect(allowed.status).toBe(200);
+    expect(JSON.parse(allowed.body)).toEqual({
+      url: "http://PUBLIC.EXAMPLE.COM/whoami",
+      host: "PUBLIC.EXAMPLE.COM",
+    });
+
+    const disallowed = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: {
+        host: "internal.local",
+        "x-forwarded-host": "untrusted.example.com",
+        "x-forwarded-proto": "javascript",
+      },
+    });
+    expect(disallowed.status).toBe(200);
+    expect(JSON.parse(disallowed.body)).toEqual({
+      url: "https://internal.local/whoami",
+      host: "internal.local",
+    });
+  });
+
+  it("falls back to localhost and https on empty or invalid forwarded headers", async () => {
+    const app = createApp();
+    app.get("/whoami", (req) => ({ url: req.url }));
+    await app.ready();
+
+    const handler = createVercelHandler(app, { trustProxy: true, trustedHosts: ["allowed.example.com"] });
+    const res = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: {
+        "x-forwarded-proto": "ftp",
+        "x-forwarded-host": "   ",
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body)).toEqual({ url: "https://localhost/whoami" });
+  });
+
+  it("returns 400 on malformed host, control chars, or target with fragment/backslash instead of 500", async () => {
+    const app = createApp();
+    app.get("/whoami", () => ({ ok: true }));
+    await app.ready();
+
+    const handler = createVercelHandler(app, { trustProxy: true, trustedHosts: ["evil.com/path@user"] });
+    const badHost = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: { "x-forwarded-host": "evil.com/path@user" },
+    });
+    expect(badHost.status).toBe(400);
+
+    const ctrlHost = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: { host: "bad\u0007host.example" },
+    });
+    expect(ctrlHost.status).toBe(400);
+
+    const invalidPortHost = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: { host: "app.example.com:99999" },
+    });
+    expect(invalidPortHost.status).toBe(400);
+
+    const badTarget = await invokeNodeHandler(handler, {
+      url: "/whoami\\evil",
+      headers: { host: "app.example.com" },
+    });
+    expect(badTarget.status).toBe(400);
+
+    const fragmentTarget = await invokeNodeHandler(handler, {
+      url: "/whoami#frag",
+      headers: { host: "app.example.com" },
+    });
+    expect(fragmentTarget.status).toBe(400);
+  });
+
+  it("returns 500 when app.handle throws unexpectedly in Node, Edge, and Cron fallthrough handlers", async () => {
+    const app = createApp();
+    await app.ready();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(app, "handle").mockRejectedValue(new Error("boom"));
+
+    try {
+      const nodeRes = await invokeNodeHandler(createVercelHandler(app), {
+        url: "/crash",
+        headers: { host: "app.example.com" },
+      });
+      expect(nodeRes.status).toBe(500);
+
+      const edgeRes = await createVercelEdgeHandler(app)(new Request("https://app.example.com/crash"));
+      expect(edgeRes.status).toBe(500);
+
+      const cronRes = await createVercelCronHandler(
+        app,
+        "s",
+      )(new Request("https://app.example.com/api/cron", { headers: { authorization: "Bearer s" } }));
+      expect(cronRes.status).toBe(500);
+    } finally {
+      errorSpy.mockRestore();
+      warnSpy.mockRestore();
+      vi.restoreAllMocks();
+    }
+  });
 });
 
 describe("@celsian/adapter-vercel (Edge bundling smoke)", () => {
@@ -390,7 +642,7 @@ describe("@celsian/adapter-vercel (Edge bundling smoke)", () => {
     });
 
     expect(result.errors).toHaveLength(0);
-    const output = result.outputFiles[0]!.text;
+    const output = result.outputFiles[0]?.text ?? "";
 
     // No static top-level imports of node builtins in the bundled edge entry
     const staticNodeImport = /^\s*import\s[^\n]*["']node:/m;

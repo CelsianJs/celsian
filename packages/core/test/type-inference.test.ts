@@ -1,9 +1,17 @@
 import type { InferOutput, StandardSchema } from "@celsian/schema";
+import { Type } from "@sinclair/typebox";
 import * as v from "valibot";
-import { describe, expectTypeOf, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/app.js";
-import type { CelsianRequest, ExtractRouteParams, InferQuery, TypedCelsianRequest } from "../src/types.js";
+import type { UploadedFile } from "../src/plugins/upload.js";
+import type {
+  CelsianReply,
+  CelsianRequest,
+  ExtractRouteParams,
+  InferQuery,
+  TypedCelsianRequest,
+} from "../src/types.js";
 
 // ─── ExtractRouteParams utility type tests ───
 
@@ -21,11 +29,11 @@ describe("ExtractRouteParams", () => {
   });
 
   it("should return empty object for no params", () => {
-    expectTypeOf<ExtractRouteParams<"/no-params">>().toEqualTypeOf<{}>();
+    expectTypeOf<ExtractRouteParams<"/no-params">>().toEqualTypeOf<Record<never, never>>();
   });
 
   it("should handle root path", () => {
-    expectTypeOf<ExtractRouteParams<"/">>().toEqualTypeOf<{}>();
+    expectTypeOf<ExtractRouteParams<"/">>().toEqualTypeOf<Record<never, never>>();
   });
 
   it("should handle three params", () => {
@@ -81,7 +89,7 @@ describe("Route handler type inference", () => {
   it("should infer empty params for parameterless routes", () => {
     const app = createApp();
     app.get("/no-params", (req, reply) => {
-      expectTypeOf(req.params).toEqualTypeOf<{}>();
+      expectTypeOf(req.params).toEqualTypeOf<Record<never, never>>();
       return reply.json({ ok: true });
     });
   });
@@ -133,7 +141,7 @@ describe("Route handler type inference", () => {
 describe("Backwards compatibility", () => {
   it("should allow untyped CelsianRequest (default generic)", () => {
     // Simulate existing code that uses CelsianRequest without generics
-    const handler = (req: CelsianRequest, _reply: any) => {
+    const handler = (req: CelsianRequest, _reply: CelsianReply) => {
       // With default generic, params is Record<string, string>
       // Any string key access should work
       const _id: string = req.params.anything;
@@ -278,7 +286,7 @@ describe("Schema-based route type inference", () => {
         schema: {},
       },
       (req, reply) => {
-        expectTypeOf(req.params).toEqualTypeOf<{}>();
+        expectTypeOf(req.params).toEqualTypeOf<Record<never, never>>();
         return reply.json({ ok: true });
       },
     );
@@ -680,7 +688,7 @@ describe("app.route() params inference", () => {
       method: "GET",
       url: "/health",
       handler(req, reply) {
-        expectTypeOf(req.params).toEqualTypeOf<{}>();
+        expectTypeOf(req.params).toEqualTypeOf<Record<never, never>>();
         return reply.json({ ok: true });
       },
     });
@@ -713,5 +721,104 @@ describe("RouteHandler return types", () => {
     app.get("/void", () => {});
     app.get("/async-object", async () => ({ message: "world" }));
     expectTypeOf(app.get).toBeFunction();
+  });
+});
+
+// ─── The documented forms infer parsedBody without a cast ───
+// README.md and docs/quickstart.md (zod through app.route) and the rest-api
+// template (TypeBox through app.post's options) used to cast
+// `req.parsedBody as {...}`. These are the same calls, without the cast.
+
+describe("documented examples infer parsedBody", () => {
+  it("app.route with a zod body schema (README, quickstart)", () => {
+    const app = createApp();
+    app.route({
+      method: "POST",
+      url: "/users",
+      schema: { body: z.object({ name: z.string().min(1), email: z.string().email() }) },
+      handler(req, reply) {
+        expectTypeOf(req.parsedBody).toEqualTypeOf<{ name: string; email: string }>();
+        const { name, email } = req.parsedBody;
+        return reply.status(201).json({ id: "1", name, email });
+      },
+    });
+  });
+
+  it("app.post options with a TypeBox body schema (rest-api template)", () => {
+    const app = createApp();
+    const CreateUserSchema = Type.Object({ name: Type.String(), email: Type.String() });
+    app.post("/users", { schema: { body: CreateUserSchema } }, (req, reply) => {
+      expectTypeOf(req.parsedBody).toEqualTypeOf<{ name: string; email: string }>();
+      const { name, email } = req.parsedBody;
+      return reply.status(201).json({ name, email });
+    });
+  });
+});
+
+// ─── upload() fields on the request ───
+
+describe("upload() request fields", () => {
+  it("types req.files and req.fields without a cast", () => {
+    expectTypeOf<CelsianRequest["files"]>().toEqualTypeOf<UploadedFile[] | undefined>();
+    expectTypeOf<CelsianRequest["fields"]>().toEqualTypeOf<Record<string, string> | undefined>();
+  });
+});
+
+describe("validated handler params", () => {
+  it("preserves callers that explicitly supply the original route type arguments", () => {
+    const app = createApp();
+    const schema = { params: Type.Object({ id: Type.String() }) };
+    app.get<"/numbers/:id", unknown, unknown>("/numbers/:id", { schema }, (req) => {
+      expectTypeOf(req.params).toEqualTypeOf<{ id: string }>();
+      return req.params;
+    });
+    app.route<unknown, unknown, "/other/:id">({
+      method: "GET",
+      url: "/other/:id",
+      schema,
+      handler(req) {
+        expectTypeOf(req.params).toEqualTypeOf<{ id: string }>();
+        return req.params;
+      },
+    });
+  });
+
+  it("uses TypeBox output across shorthand routes and transforms in route()", async () => {
+    const app = createApp();
+    const schema = { params: Type.Object({ id: Type.Integer() }) };
+    app.get("/numbers/:id", { schema }, (req) => {
+      expectTypeOf(req.params).toEqualTypeOf<{ id: number }>();
+      return { id: req.params.id.toFixed(1) };
+    });
+    await app.register(
+      (ctx) => {
+        ctx.get("/numbers/:id", {
+          schema,
+          handler(req) {
+            expectTypeOf(req.params).toEqualTypeOf<{ id: number }>();
+            return { id: req.params.id.toFixed(1) };
+          },
+        });
+        ctx.route({
+          method: "GET",
+          url: "/transformed/:id",
+          schema: { params: z.object({ id: z.coerce.number() }).transform(({ id }) => ({ serial: id })) },
+          handler(req) {
+            expectTypeOf(req.params).toEqualTypeOf<{ serial: number }>();
+            return req.params;
+          },
+        });
+      },
+      { prefix: "/plugin" },
+    );
+
+    for (const url of ["/numbers/4", "/plugin/numbers/4"]) {
+      const response = await app.inject({ url });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ id: "4.0" });
+    }
+    const response = await app.inject({ url: "/plugin/transformed/4" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ serial: 4 });
   });
 });

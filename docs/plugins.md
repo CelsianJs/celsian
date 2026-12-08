@@ -103,9 +103,14 @@ The `onRequest` hook in `protectedRoutes` does not affect `publicRoutes`.
 ### Breaking Out of Encapsulation
 
 A plugin registered without a prefix is already app-wide, so `{ encapsulate: false }` is
-not required for the calls below. It remains useful in two cases: to state the intent
-explicitly, and to make a plugin app-wide from *inside* a prefixed parent, where the
-prefix would otherwise scope it.
+not required for the calls below. It states the intent explicitly. Only a prefix scopes a
+plugin; `{ encapsulate: true }` without a prefix is still app-wide.
+
+`{ encapsulate: false }` runs the plugin directly in the scope it is registered from.
+Inside a prefixed parent that is the parent's scope, so the plugin's hooks reach the
+parent's routes and nothing outside its prefix. It cannot be combined with `prefix`:
+`register(plugin, { prefix: '/api', encapsulate: false })` throws, because the prefix
+would otherwise be ignored.
 
 ```typescript
 // CORS headers should apply to every route
@@ -118,7 +123,7 @@ await app.register(database({ createPool: () => pool }), { encapsulate: false })
 await app.register(security(), { encapsulate: false });
 ```
 
-When `encapsulate: false` is set, hooks and decorations propagate to the parent scope and affect all routes.
+When `encapsulate: false` is set, hooks and decorations go to the scope the plugin was registered from and affect every route in it.
 
 ## Nested Plugins
 
@@ -174,7 +179,8 @@ async function userPlugin(app) {
   // Default value -- will be on every request
   app.decorateRequest('user', null);
 
-  app.addHook('preHandler', async (req) => {
+  // onRequest: identify the caller before the body is parsed and validated.
+  app.addHook('onRequest', async (req) => {
     const token = req.headers.get('authorization');
     if (token) {
       (req as any).user = await verifyToken(token);
@@ -253,7 +259,7 @@ await app.register(cors({
 }), { encapsulate: false });
 ```
 
-The CORS plugin registers a catch-all `OPTIONS` route for preflight requests and adds CORS headers via an `onSend` hook.
+The CORS plugin registers a catch-all `OPTIONS` route for preflight requests and adds CORS headers via an `onSend` hook. Because `onSend` also runs when an earlier hook short-circuits, CORS headers are preserved on 401, 403, 404, 405, and 429 responses.
 
 ### Security Headers
 
@@ -267,7 +273,14 @@ await app.register(security({
 }), { encapsulate: false });
 ```
 
-Sets X-Content-Type-Options, X-Frame-Options, X-XSS-Protection, Strict-Transport-Security, Referrer-Policy, and more.
+Sets `X-Content-Type-Options`, `X-Frame-Options`, `X-XSS-Protection`, `Strict-Transport-Security`, `Referrer-Policy`, and more via `onSend`, so security headers are consistently present even on early rejections from auth guards or rate limiters.
+
+### CSRF, Cookies, and ETags
+
+- **`csrf()`** uses double-submit cookies signed with HMAC-SHA256 (`secret` is required when `NODE_ENV` or `CELSIAN_ENV` is `"production"` unless `allowEphemeralSecret: true`). It rejects `Origin: null` (such as sandboxed iframes) and cross-origin mutating requests not listed in `trustedOrigins`.
+- **`parseCookies()`** enforces RFC 6265 first-wins semantics when duplicate cookie names appear in a `Cookie` header.
+- **`withETag()`** hashes responses with SHA-256 and evaluates `If-None-Match` per RFC 9110 (comma-separated entity-tag lists, `*` wildcards, and weak ETag comparison).
+- **`@celsian/jwt`** rejects empty HMAC secrets up front instead of signing with an empty key.
 
 ### Database
 
@@ -293,7 +306,7 @@ Serves an OpenAPI 3.1 JSON spec at `/docs/openapi.json` and a Swagger UI at `/do
 | Package | Global Registration | Scoped Registration (inside a feature plugin) |
 | ------- | ------------------- | ------------------- |
 | `@celsian/jwt` | `app.register(jwt({ secret }))` | N/A |
-| `@celsian/rate-limit` | `app.register(rateLimit({ max: 100, window: 60_000, trustProxy: true }), { encapsulate: false })` | `app.register(rateLimit({ max: 50, window: 60_000, trustProxy: true }), { encapsulate: false })` |
+| `@celsian/rate-limit` | `app.register(rateLimit({ max: 100, window: 60_000, trustedProxies: ['10.0.0.0/8'] }), { encapsulate: false })` | `app.register(rateLimit({ max: 50, window: 60_000, trustedProxies: ['10.0.0.0/8'] }), { encapsulate: false })` |
 | `@celsian/compress` | `app.register(compress({ threshold: 1024 }), { encapsulate: false })` | `app.register(compress(), { encapsulate: false })` |
 
 **How scope works:** rate-limit and compress install their logic as an `onRequest`
@@ -323,9 +336,10 @@ A common pattern is to group routes, hooks, and services into a feature plugin:
 ```typescript
 async function usersFeature(app) {
   // Scoped rate limit: use { encapsulate: false } so the onRequest hook
-  // applies to routes registered in this plugin context. trustProxy reads the
-  // client IP from X-Forwarded-For (or pass a keyGenerator); one is required.
-  await app.register(rateLimit({ max: 50, window: 60_000, trustProxy: true }), { encapsulate: false });
+  // applies to routes registered in this plugin context. trustedProxies (the
+  // CIDRs of your own proxies) says whose X-Forwarded-For to believe; a
+  // keyGenerator works too, and one of them is required.
+  await app.register(rateLimit({ max: 50, window: 60_000, trustedProxies: ['10.0.0.0/8'] }), { encapsulate: false });
 
   // Routes
   app.get('/users', listUsers);
@@ -337,7 +351,7 @@ async function usersFeature(app) {
 
 async function ordersFeature(app) {
   // Different rate limit for orders
-  await app.register(rateLimit({ max: 20, window: 60_000, trustProxy: true }), { encapsulate: false });
+  await app.register(rateLimit({ max: 20, window: 60_000, trustedProxies: ['10.0.0.0/8'] }), { encapsulate: false });
 
   app.get('/orders', listOrders);
   app.post('/orders', createOrder);

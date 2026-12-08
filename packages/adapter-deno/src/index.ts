@@ -30,6 +30,17 @@ export interface DenoServeHandlerInfo {
 export type DenoFetchHandler = (request: Request, info?: DenoServeHandlerInfo) => Response | Promise<Response>;
 
 /**
+ * Minimal handle returned by `Deno.serve()` (subset of `Deno.HttpServer`).
+ */
+export interface DenoHttpServer {
+  readonly addr?: { hostname: string; port: number; transport?: string };
+  readonly finished: Promise<void>;
+  shutdown(): Promise<void>;
+  ref?(): void;
+  unref?(): void;
+}
+
+/**
  * Deno.serve options shape (subset of Deno's types, avoids depending on deno-types).
  */
 export interface DenoServeOptions {
@@ -61,10 +72,13 @@ export function createDenoHandler(app: CelsianApp): DenoFetchHandler {
       return await app.handle(setRemoteAddress(request, info?.remoteAddr?.hostname));
     } catch (error) {
       console.error("[celsian] Unhandled error in Deno handler:", error);
-      return new Response(JSON.stringify({ error: "Internal Server Error", statusCode: 500 }), {
-        status: 500,
-        headers: { "content-type": "application/json; charset=utf-8" },
-      });
+      return new Response(
+        JSON.stringify({ error: "Internal Server Error", statusCode: 500, code: "INTERNAL_SERVER_ERROR" }),
+        {
+          status: 500,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        },
+      );
     }
   };
 }
@@ -85,13 +99,16 @@ export function createDenoHandler(app: CelsianApp): DenoFetchHandler {
  * serveDeno(app, { port: 3000 });
  * ```
  */
-export function serveDeno(app: CelsianApp, options: DenoAdapterOptions = {}): void {
+export function serveDeno(app: CelsianApp, options: DenoAdapterOptions = {}): DenoHttpServer {
   // Read PORT via globalThis so the file type-checks under both Deno (no Node types)
   // and Node (`tsc`), without a bare `process` identifier.
   const proc = (globalThis as Record<string, unknown>).process as
     | { env?: Record<string, string | undefined> }
     | undefined;
-  const port = options.port ?? parseInt(proc?.env?.PORT ?? "3000", 10);
+  const rawPort = proc?.env?.PORT;
+  const parsedPort = rawPort ? Number.parseInt(rawPort, 10) : 3000;
+  const fallbackPort = Number.isNaN(parsedPort) || parsedPort < 0 || parsedPort > 65535 ? 3000 : parsedPort;
+  const port = options.port ?? fallbackPort;
   const hostname = options.hostname ?? "0.0.0.0";
 
   const handler = createDenoHandler(app);
@@ -99,7 +116,7 @@ export function serveDeno(app: CelsianApp, options: DenoAdapterOptions = {}): vo
   // Call Deno.serve, we use globalThis to avoid needing Deno types at compile time
   const Deno = (globalThis as Record<string, unknown>).Deno as
     | {
-        serve: (opts: DenoServeOptions, handler: DenoFetchHandler) => void;
+        serve: (opts: DenoServeOptions, handler: DenoFetchHandler) => DenoHttpServer;
       }
     | undefined;
 
@@ -110,7 +127,7 @@ export function serveDeno(app: CelsianApp, options: DenoAdapterOptions = {}): vo
     );
   }
 
-  Deno.serve(
+  return Deno.serve(
     {
       port,
       hostname,

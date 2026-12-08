@@ -18,7 +18,7 @@ Incoming Request
       |
   [Schema Validation]
       |
-  preHandler ------> Business logic guards, data loading
+  preHandler ------> Checks that need the validated input, data loading
       |
   [Route Handler]
       |
@@ -32,6 +32,27 @@ Incoming Request
       |
   onError ---------- Catches any error thrown during the lifecycle
 ```
+
+## Authentication
+
+Authenticate in `onRequest`, app-wide or per route. It runs before the body is parsed and validated, so an unauthenticated request is refused with 401 before any schema error can describe your API to it, and before its body is read at all.
+
+```typescript
+import { createJWTGuard } from '@celsian/jwt';
+
+const requireAuth = createJWTGuard();
+
+// Per route
+app.route({ method: 'POST', url: '/orders', onRequest: [requireAuth], schema: { body: orderSchema }, handler });
+
+// Every route in a scope
+await app.register(async (api) => {
+  api.addHook('onRequest', requireAuth);
+  api.post('/orders', handler);
+}, { prefix: '/api' });
+```
+
+Authorization that depends on the validated body or on loaded data (ownership, quotas) goes in `preHandler`, after `req.user` is set.
 
 ## Hook Reference
 
@@ -98,7 +119,9 @@ app.addHook('preValidation', async (req, reply) => {
 
 ### preHandler
 
-Runs after validation, right before the route handler. This is the best place for authorization checks, data loading, or any guard that needs validated input.
+Runs after validation, right before the route handler. Use it for data loading and for checks that need the validated input, such as "may this user edit the record named in the body".
+
+Authentication does not belong here. Validation runs before `preHandler`, so a `preHandler` guard lets an anonymous request with a bad body through to validation, and it gets a 400 that lists your schema's fields instead of a 401. Put the guard in `onRequest`, which runs before the body is read. See [Authentication](#authentication).
 
 ```typescript
 app.addHook('preHandler', async (req, reply) => {
@@ -117,7 +140,8 @@ app.addHook('preHandler', async (req, reply) => {
 app.route({
   method: 'DELETE',
   url: '/users/:id',
-  preHandler: [requireAdmin, loadUser],
+  onRequest: [requireAdmin],   // authentication first, before the body is read
+  preHandler: [loadUser],
   handler(req, reply) {
     return reply.status(204).send(null);
   },
@@ -126,12 +150,11 @@ app.route({
 
 ### preSerialization
 
-Runs after the handler returns but before the response body is serialized. Use this to transform response data.
+Runs after the handler returns, before `onSend`. It cannot change the body, which is already built, but headers and cookies it sets on `reply` are applied to the response.
 
 ```typescript
 app.addHook('preSerialization', async (req, reply) => {
-  // Add metadata to all responses
-  // (Note: this hook runs but doesn't currently alter serialization)
+  reply.header('x-served-by', 'api-1');
 });
 ```
 
@@ -139,7 +162,7 @@ app.addHook('preSerialization', async (req, reply) => {
 
 ### onSend
 
-Runs just before the response is sent to the client. This is the right place to modify response headers. Unlike other hooks, onSend does not short-circuit when `reply.sent` is true -- all registered onSend hooks always run.
+Runs just before the response is sent to the client. This is the right place to modify response headers. Unlike other hooks, `onSend` does not short-circuit when `reply.sent` is true, and it also runs when an earlier hook (`onRequest`, `preParsing`, `preValidation`, `preHandler`, or a route-miss 404/405 path) short-circuits the request by returning a `Response`. All registered `onSend` hooks always run.
 
 ```typescript
 app.addHook('onSend', async (req, reply) => {
@@ -148,7 +171,7 @@ app.addHook('onSend', async (req, reply) => {
 });
 ```
 
-This is how the CORS plugin works -- it adds `Access-Control-Allow-Origin` in an onSend hook.
+This is how `cors()` and `security()` work: because `onSend` runs on early hook returns as well as normal replies, CORS and security headers are guaranteed on 401, 403, 404, 405, and 429 responses too.
 
 `reply.statusCode` holds the status that will be sent, however the response was built: a reply helper, a `Response` the handler returned, an error, or a 404/405.
 
@@ -162,11 +185,13 @@ app.addHook('onSend', (req, reply) => {
 });
 ```
 
+An onSend hook that throws fails the request: the handler's response is not sent, because it would go out without the headers the chain was adding (a security or `cache-control` header, for example). The error goes to `setErrorHandler` and `onError` like any other, and the onSend chain runs once more on the error response. If a hook throws again there, that second error is logged (through the app's logger with the request id, or on stderr) and the error response is sent as it is.
+
 **Scope:** App-level and route-level.
 
 ### onResponse
 
-Runs once for every request, after the final response is known: a normal response, a thrown error, a 404/405, a timeout, or a hook that returned a response early. `reply.statusCode` is the status that was sent. This is fire-and-forget -- the hook does not block the response, and an exception it throws is logged rather than sent to the client.
+Runs once for every request, after the final response is known: a normal response, a thrown error, a 404/405, a timeout, or a hook that returned a response early. `reply.statusCode` is the status that was sent. This is fire-and-forget -- the hook does not block the response, and an exception it throws is logged rather than sent to the client: through the app's logger with the request id, or on stderr when the app has no logger.
 
 ```typescript
 app.addHook('onResponse', (req, reply) => {
@@ -210,11 +235,11 @@ app.addHook('onRequest', async (req, reply) => {
 });
 ```
 
-A short-circuited response skips `onSend`. `onResponse` still runs for it, with `reply.statusCode` set to its status.
+A short-circuited response from `onRequest`, `preParsing`, `preValidation`, `preHandler`, or a route-miss hook still runs `onSend` (guaranteeing response-level plugins like `cors()` and `security()` attach their headers to 401, 403, 404, 405, and 429 responses) and `onResponse` (with `reply.statusCode` set to its status).
 
 ## Execution Order with Plugins
 
-Hooks from encapsulated plugins only apply to routes registered within that plugin:
+Hooks from a plugin registered with a `prefix` only apply to routes registered within that plugin. Only a prefix scopes a plugin; `{ encapsulate: true }` does not:
 
 ```typescript
 async function adminPlugin(app) {
@@ -231,7 +256,7 @@ app.get('/health', healthHandler);
 await app.register(adminPlugin, { prefix: '/api' });
 ```
 
-Hooks from plugins registered with `{ encapsulate: false }` apply globally:
+Hooks from a plugin registered without a prefix apply to every route in the scope it was registered into. `{ encapsulate: false }` says so explicitly:
 
 ```typescript
 await app.register(cors(), { encapsulate: false });
@@ -287,12 +312,14 @@ import { rateLimit } from '@celsian/rate-limit';
 
 // Apply rate limiting only to auth routes
 async function authRoutes(app) {
-  // trustProxy: true reads the client IP from X-Forwarded-For (required behind a
-  // proxy, or pass a keyGenerator: without one of them rateLimit() throws).
+  // trustedProxies lists the CIDRs of the proxies you run, so X-Forwarded-For is
+  // read only when one of them sent the request. rateLimit() needs it, a
+  // keyGenerator or trustProxy, and throws without one. trustProxy: true trusts
+  // the header from anyone, so a client that reaches the app directly can
+  // rotate it and get a fresh bucket each time.
   // encapsulate: false states app-wide intent explicitly. It is NOT required for
-  // the limiter to run: since 0.6.0 an un-prefixed plugin is app-wide either way.
-  // Measured identical both ways: 200,200,200,200,200,429,429,429.
-  await app.register(rateLimit({ max: 5, window: 60_000, trustProxy: true }), { encapsulate: false });
+  // the limiter to run: an un-prefixed plugin is app-wide either way.
+  await app.register(rateLimit({ max: 5, window: 60_000, trustedProxies: ['10.0.0.0/8'] }), { encapsulate: false });
 
   app.post('/login', loginHandler);
   app.post('/register', registerHandler);

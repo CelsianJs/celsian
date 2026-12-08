@@ -1,6 +1,58 @@
-import { defineConfig } from "vitest/config";
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { defineConfig, type Plugin } from "vitest/config";
+
+const repoRoot = dirname(fileURLToPath(import.meta.url));
+
+// Resolve workspace `@celsian/*` packages and subpaths directly to source
+// so `pnpm test` always tests live source and never fails on missing or stale dist.
+// `published-surface.test.ts` is excluded because it explicitly verifies the built
+// `package.json#exports` surface in `dist/`.
+function workspaceSourcePlugin(): Plugin {
+  const staticAliases = new Map<string, string>([
+    ["celsian", resolve(repoRoot, "packages/celsian/src/index.ts")],
+    ["create-celsian", resolve(repoRoot, "packages/create-celsian/src/scaffold.ts")],
+    ["@celsian/core/fetch-representation", resolve(repoRoot, "packages/core/src/fetch-representation.ts")],
+    ["@celsian/rpc/client", resolve(repoRoot, "packages/rpc/src/client.ts")],
+    ["@celsian/edge-router", resolve(repoRoot, "packages/edge-router/src/router.ts")],
+  ]);
+
+  return {
+    name: "celsian-workspace-source",
+    enforce: "pre",
+    resolveId(source, importer) {
+      if (importer?.endsWith("published-surface.test.ts")) return null;
+      const direct = staticAliases.get(source);
+      if (direct) return direct;
+
+      if (source.startsWith("@celsian/core/internal/")) {
+        const sub = source.slice("@celsian/core/internal/".length);
+        const candidate = resolve(repoRoot, `packages/core/src/${sub}.ts`);
+        if (existsSync(candidate)) return candidate;
+      }
+
+      if (source.startsWith("@celsian/core/plugins/")) {
+        const sub = source.slice("@celsian/core/plugins/".length);
+        const candidate = resolve(repoRoot, `packages/core/src/plugins/${sub}.ts`);
+        if (existsSync(candidate)) return candidate;
+      }
+
+      if (source.startsWith("@celsian/")) {
+        const rest = source.slice("@celsian/".length);
+        if (!rest.includes("/")) {
+          const candidate = resolve(repoRoot, `packages/${rest}/src/index.ts`);
+          if (existsSync(candidate)) return candidate;
+        }
+      }
+
+      return null;
+    },
+  };
+}
 
 export default defineConfig({
+  plugins: [workspaceSourcePlugin()],
   test: {
     include: [
       "packages/*/test/**/*.test.ts",
@@ -40,7 +92,17 @@ export default defineConfig({
       // default include swept in `examples/` and `benchmarks/`, which diluted
       // the percentage and made the 55% gate meaningless.
       include: ["packages/*/src/**/*.ts"],
-      exclude: ["packages/*/src/**/*.d.ts", "packages/create-celsian/src/templates/**"],
+      exclude: [
+        "packages/*/src/**/*.d.ts",
+        "packages/create-celsian/src/templates/**",
+        // Vitest 4 counts unexecuted files in coverage totals. These four files
+        // are CLI/process entrypoints that tests exercise only by spawning a
+        // child Node process, which in-process v8 coverage cannot observe.
+        "packages/cli/src/index.ts",
+        "packages/create-celsian/src/index.ts",
+        "packages/mcp/src/index.ts",
+        "packages/cli/src/probe/loader.ts",
+      ],
       reporter: ["text", "json-summary"],
     },
   },

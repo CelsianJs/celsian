@@ -86,16 +86,17 @@ describe("full scaffold auth documentation matches HTTP enforcement", () => {
     const project = join(scratch, "app");
     const readme = readFileSync(join(project, "README.md"), "utf8");
     const section = readme.split(`### ${target}\n`)[1].split("\n### ")[0];
-    const command = section
-      .split("\n")
-      .find((line) => line.startsWith(target === "Docker" ? "docker run " : "fly secrets set "))!;
+    const command =
+      section.split("\n").find((line) => line.startsWith(target === "Docker" ? "docker run " : "fly secrets set ")) ??
+      "";
     expect(command).toContain("JWT_SECRET");
+    expect(command).toContain("CSRF_SECRET");
     expect(command).not.toContain("--env-file");
     expect(readFileSync(join(project, "Dockerfile"), "utf8")).toContain("ENV NODE_ENV=production");
     const proxyEnv = Object.fromEntries(
-      Array.from(command.matchAll(/\b(TRUST_PROXY|TRUSTED_PROXY_HOPS)=(\w+)/g), (m) => [m[1], m[2]]),
+      Array.from(command.matchAll(/\b(CLIENT_IP_HEADER)=([\w-]+)/g), (m) => [m[1], m[2]]),
     );
-    expect(proxyEnv.TRUSTED_PROXY_HOPS).toBe(target === "Docker" ? "1" : "2");
+    expect(proxyEnv.CLIENT_IP_HEADER).toBe(target === "Docker" ? "x-forwarded-for" : "fly-client-ip");
 
     execFileSync(
       process.execPath,
@@ -109,11 +110,27 @@ describe("full scaffold auth documentation matches HTTP enforcement", () => {
       import { app } from "./src/index.ts";
       assert.equal((await app.inject({ url: "/health" })).status, 200);
       assert.equal((await app.inject({ url: "/auth/token" })).status, 404);
+      // The documented header names the client, so two clients behind the
+      // proxy get separate rate-limit buckets.
+      const header = process.env.CLIENT_IP_HEADER;
+      const remaining = async (ip) =>
+        (await app.inject({ url: "/health", remoteAddress: "10.9.9.9", headers: { [header]: ip } }))
+          .headers.get("x-ratelimit-remaining");
+      assert.equal(await remaining("203.0.113.1"), "99");
+      assert.equal(await remaining("203.0.113.1"), "98");
+      assert.equal(await remaining("203.0.113.2"), "99");
     `,
       ],
       {
         cwd: project,
-        env: { ...process.env, NODE_ENV: "production", JWT_SECRET: "ab".repeat(32), TRUST_PROXY: "", ...proxyEnv },
+        env: {
+          ...process.env,
+          NODE_ENV: "production",
+          JWT_SECRET: "ab".repeat(32),
+          CSRF_SECRET: "cd".repeat(32),
+          CLIENT_IP_HEADER: "",
+          ...proxyEnv,
+        },
         stdio: "pipe",
         timeout: 10_000,
       },

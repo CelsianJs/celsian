@@ -1,11 +1,16 @@
 // @celsian/queue-redis, Redis-backed queue for CelsianJS task system
 
-import type { DeadLetterEntry, QueueBackend, QueueMessage, TaskFailure } from "@celsian/core";
+import {
+  CelsianError,
+  type DeadLetterEntry,
+  type QueueBackend,
+  type QueueMessage,
+  type TaskFailure,
+} from "@celsian/core";
 import Redis from "ioredis";
 
-// Re-exported so consumers of the Redis backend get the dead-letter types
-// without a second import. These used to be structural mirrors declared here
-// because core did not export them; core does now, so these are the real ones.
+// Re-exported from core so consumers of the Redis backend get the dead-letter
+// types without a second import.
 export type { DeadLetterEntry, QueueMessage, TaskFailure };
 
 export interface RedisQueueOptions {
@@ -20,9 +25,11 @@ export interface RedisQueueOptions {
   /** Maximum dead-letter entries retained; oldest are trimmed away (default: 10000) */
   maxDeadLetters?: number;
   /**
-   * Optional callback for connection-level errors emitted by an owned ioredis
-   * client. Defaults to logging via console.error. Ignored when an external
-   * `client` is supplied (the caller owns its own error handling).
+   * Called with errors the queue cannot hand to a caller: connection errors
+   * emitted by an owned ioredis client, and an unparseable entry the queue
+   * deletes (a dead letter being re-driven, or a message whose lease expired).
+   * Defaults to logging via console.error. Connection errors of an external
+   * `client` never reach it: the caller owns its own error handling.
    */
   onError?: (error: Error) => void;
 }
@@ -34,6 +41,82 @@ export interface RedisQueueOptions {
  * A UUID never contains this character, so the split is unambiguous.
  */
 const LEASE_SEP = "|";
+
+// Source reads establish the key types. Validate cleanup permissions before
+// writing: Lua isolates commands from other clients but does not roll them back.
+// Redis 6 has ACLs but no acl_check_cmd. Use no-op forms on the same keys there.
+// Queue entries and hash fields never contain a literal NUL.
+const REQUIRE_ALLOWED = `
+local function requireAllowed(command, ...)
+  if not redis.acl_check_cmd(command, ...) then
+    -- Let Redis report the command or key permission error.
+    redis.call(command, ...)
+  end
+end
+`;
+
+const CHECK_LREM = `
+local function checkLrem(key, count, entry)
+  if redis.acl_check_cmd then
+    requireAllowed('LREM', key, count, entry)
+  else
+    redis.call('LREM', key, count, '\\0')
+  end
+end
+`;
+
+const CHECK_HDEL = `
+local function checkHdel(key, entry)
+  if redis.acl_check_cmd then
+    requireAllowed('HDEL', key, entry)
+  else
+    redis.call('HDEL', key, '\\0')
+  end
+end
+`;
+
+const CHECK_LEASE_CLEANUP = `
+local function checkLeaseCleanup(list, leases, entry)
+  redis.call('HGET', leases, entry)
+  checkLrem(list, 1, entry)
+  checkHdel(leases, entry)
+end
+`;
+
+const CHECK_TRIM = `
+local function checkTrim(key, limit)
+  local n = tonumber(limit)
+  local last = n and n - 1
+  if not last or last ~= math.floor(last) or last < -2^63 or last >= 2^63 then
+    error('invalid dead-letter retention limit')
+  end
+  last = string.format('%.0f', last)
+  if redis.acl_check_cmd then
+    requireAllowed('LTRIM', key, 0, last)
+  else
+    redis.call('LTRIM', key, 0, -1)
+  end
+  return last
+end
+`;
+
+const LIST_CONTAINS = `
+local function listContains(key, value)
+  local offset = 0
+  while true do
+    local entries = redis.call('LRANGE', key, offset, offset + 31)
+    for i = 1, #entries do
+      if entries[i] == value then
+        return true
+      end
+    end
+    if #entries < 32 then
+      return false
+    end
+    offset = offset + 32
+  end
+end
+`;
 
 /**
  * Atomically pop the oldest pending message, push it onto the processing list
@@ -47,13 +130,51 @@ const LEASE_SEP = "|";
  * leave a message popped-but-untracked.
  */
 const POP_SCRIPT = `
-local raw = redis.call('RPOP', KEYS[1])
+${REQUIRE_ALLOWED}
+${CHECK_LREM}
+${CHECK_HDEL}
+local raw = redis.call('LINDEX', KEYS[1], -1)
 if not raw then
   return false
 end
 local entry = ARGV[2] .. '${LEASE_SEP}' .. raw
-redis.call('LPUSH', KEYS[2], entry)
+local legacyPop = false
+if redis.acl_check_cmd then
+  requireAllowed('RPOP', KEYS[1])
+else
+  local probe = redis.pcall('RPOP', KEYS[1], 0)
+  if type(probe) == 'table' and probe.err then
+    -- The count argument arrived in Redis 6.2. On older servers, ensure
+    -- we can undo the processing write if the single-argument pop fails.
+    if not string.find(probe.err, 'Wrong number of args', 1, true) then
+      return probe
+    end
+    -- Replicate the outcome, since a replica would run a verbatim script
+    -- without the caller's ACL and might take a different path.
+    if redis.replicate_commands then
+      redis.replicate_commands()
+    end
+    checkLrem(KEYS[2], 1, entry)
+    legacyPop = true
+  end
+end
+checkHdel(KEYS[3], entry)
 redis.call('HSET', KEYS[3], entry, ARGV[1])
+local pushed = redis.pcall('LPUSH', KEYS[2], entry)
+if type(pushed) == 'table' and pushed.err then
+  redis.call('HDEL', KEYS[3], entry)
+  return pushed
+end
+if legacyPop then
+  local popped = redis.pcall('RPOP', KEYS[1])
+  if type(popped) == 'table' and popped.err then
+    redis.call('LREM', KEYS[2], 1, entry)
+    redis.call('HDEL', KEYS[3], entry)
+    return popped
+  end
+else
+  redis.call('RPOP', KEYS[1])
+end
 return entry
 `;
 
@@ -68,11 +189,16 @@ return entry
  * away the delivery that another worker now owns.
  */
 const RELEASE_BY_LEASE_SCRIPT = `
+${REQUIRE_ALLOWED}
+${CHECK_LREM}
+${CHECK_HDEL}
+${CHECK_LEASE_CLEANUP}
 local entries = redis.call('LRANGE', KEYS[1], 0, -1)
 local prefix = ARGV[1]
 for i = 1, #entries do
   local entry = entries[i]
   if string.sub(entry, 1, #prefix) == prefix then
+    checkLeaseCleanup(KEYS[1], KEYS[2], entry)
     redis.call('LREM', KEYS[1], 1, entry)
     redis.call('HDEL', KEYS[2], entry)
     return entry
@@ -88,9 +214,16 @@ return false
  * Returns 1 when this call is the one that removed it, else 0.
  */
 const RELEASE_EXACT_SCRIPT = `
-if redis.call('LREM', KEYS[1], 1, ARGV[1]) == 0 then
+${REQUIRE_ALLOWED}
+${CHECK_LREM}
+${CHECK_HDEL}
+${CHECK_LEASE_CLEANUP}
+${LIST_CONTAINS}
+if not listContains(KEYS[1], ARGV[1]) then
   return 0
 end
+checkLeaseCleanup(KEYS[1], KEYS[2], ARGV[1])
+redis.call('LREM', KEYS[1], 1, ARGV[1])
 redis.call('HDEL', KEYS[2], ARGV[1])
 return 1
 `;
@@ -129,6 +262,9 @@ return 0
  * leaves entries parked in staging, and the next reap drains them, no loss.
  */
 const REAP_SCRIPT = `
+${REQUIRE_ALLOWED}
+${CHECK_LREM}
+${CHECK_HDEL}
 local entries = redis.call('LRANGE', KEYS[1], 0, -1)
 local now = tonumber(ARGV[1])
 local staged = 0
@@ -136,11 +272,12 @@ for i = 1, #entries do
   local entry = entries[i]
   local expiry = redis.call('HGET', KEYS[2], entry)
   if expiry == false or tonumber(expiry) <= now then
-    if redis.call('LREM', KEYS[1], 1, entry) > 0 then
-      redis.call('HDEL', KEYS[2], entry)
-      redis.call('LPUSH', KEYS[3], entry)
-      staged = staged + 1
-    end
+    checkLrem(KEYS[1], 1, entry)
+    checkHdel(KEYS[2], entry)
+    redis.call('LPUSH', KEYS[3], entry)
+    redis.call('LREM', KEYS[1], 1, entry)
+    redis.call('HDEL', KEYS[2], entry)
+    staged = staged + 1
   end
 end
 return staged
@@ -150,17 +287,30 @@ return staged
  * Take one staged entry and route it onward, atomically.
  *
  * KEYS[1] = reclaim list, KEYS[2] = destination list
- * ARGV[1] = staged entry, ARGV[2] = payload to push to the destination
+ * ARGV[1] = staged entry, ARGV[2] = payload to push to the destination,
+ * ARGV[3] = dead-letter retention limit, or an empty string for a retry
  *
- * The LREM guard makes this idempotent: only the caller that actually removed
- * the staged entry pushes the result, so two concurrent reapers can never
- * duplicate a reclaimed message.
+ * Concurrent reapers can read the same staging entry. The membership check and
+ * move run together, so only the first to move the entry writes a destination.
  */
 const DRAIN_RECLAIM_SCRIPT = `
-if redis.call('LREM', KEYS[1], 1, ARGV[1]) == 0 then
+${REQUIRE_ALLOWED}
+${CHECK_LREM}
+${CHECK_TRIM}
+${LIST_CONTAINS}
+if redis.call('LINDEX', KEYS[1], 0) ~= ARGV[1] and not listContains(KEYS[1], ARGV[1]) then
   return 0
 end
+checkLrem(KEYS[1], 1, ARGV[1])
+local last
+if ARGV[3] ~= '' then
+  last = checkTrim(KEYS[2], ARGV[3])
+end
 redis.call('LPUSH', KEYS[2], ARGV[2])
+if last then
+  redis.call('LTRIM', KEYS[2], 0, last)
+end
+redis.call('LREM', KEYS[1], 1, ARGV[1])
 return 1
 `;
 
@@ -170,22 +320,23 @@ return 1
  * KEYS[1] = delayed sorted set, KEYS[2] = pending list
  * ARGV[1] = now (epoch ms), ARGV[2] = batch limit
  *
- * A whole Lua script is one atomic Redis operation, unlike `pipeline()`, which
- * only batches. Promotion is gated on ZREM returning 1, so if two workers run
- * this concurrently exactly one of them moves each message. Removal is by
- * member rather than by score range, so a message pushed into the score window
- * while the script runs cannot be deleted without being promoted.
+ * Each pass pushes one bounded batch, then removes exactly those members.
+ * Workers cannot observe the batch between the two writes.
  */
 const PROMOTE_SCRIPT = `
+${REQUIRE_ALLOWED}
 local ready = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, tonumber(ARGV[2]))
-local moved = 0
-for i = 1, #ready do
-  if redis.call('ZREM', KEYS[1], ready[i]) == 1 then
-    redis.call('LPUSH', KEYS[2], ready[i])
-    moved = moved + 1
-  end
+if #ready == 0 then
+  return 0
 end
-return moved
+if redis.acl_check_cmd then
+  requireAllowed('ZREM', KEYS[1], unpack(ready))
+else
+  redis.call('ZREM', KEYS[1], '\\0')
+end
+redis.call('LPUSH', KEYS[2], unpack(ready))
+redis.call('ZREM', KEYS[1], unpack(ready))
+return #ready
 `;
 
 /**
@@ -196,20 +347,93 @@ return moved
  * ARGV[3] = max dead-letter entries to retain
  */
 const DEAD_LETTER_SCRIPT = `
+${REQUIRE_ALLOWED}
+${CHECK_LREM}
+${CHECK_HDEL}
+${CHECK_LEASE_CLEANUP}
+${CHECK_TRIM}
+local owned
 local prefix = ARGV[1]
 if #prefix > 0 then
   local entries = redis.call('LRANGE', KEYS[1], 0, -1)
   for i = 1, #entries do
     local entry = entries[i]
     if string.sub(entry, 1, #prefix) == prefix then
-      redis.call('LREM', KEYS[1], 1, entry)
-      redis.call('HDEL', KEYS[2], entry)
+      checkLeaseCleanup(KEYS[1], KEYS[2], entry)
+      owned = entry
       break
     end
   end
 end
+local last = checkTrim(KEYS[3], ARGV[3])
 redis.call('LPUSH', KEYS[3], ARGV[2])
-redis.call('LTRIM', KEYS[3], 0, tonumber(ARGV[3]) - 1)
+redis.call('LTRIM', KEYS[3], 0, last)
+if owned then
+  redis.call('LREM', KEYS[1], 1, owned)
+  redis.call('HDEL', KEYS[2], owned)
+end
+return 1
+`;
+
+/**
+ * Release one exact in-flight entry and re-queue its rewritten message, in one
+ * atomic step.
+ *
+ * KEYS[1] = processing list, KEYS[2] = leases hash, KEYS[3] = destination
+ * (the delayed sorted set, or the pending list)
+ * ARGV[1] = exact in-flight entry, ARGV[2] = message to queue,
+ * ARGV[3] = delayed score, or an empty string to LPUSH onto the pending list,
+ * ARGV[4] = position observed by the client, or an empty string on the legacy path
+ *
+ * Returns 1 when this call released the entry, 0 when it was already gone (a
+ * reaper or another worker took it). If Redis rejects the destination write,
+ * the entry is still in flight under its lease.
+ */
+const NACK_SCRIPT = `
+${REQUIRE_ALLOWED}
+${CHECK_LREM}
+${CHECK_HDEL}
+${CHECK_LEASE_CLEANUP}
+${LIST_CONTAINS}
+local index = ARGV[4]
+if (index == '' or redis.call('LRANGE', KEYS[1], index, index)[1] ~= ARGV[1])
+    and not listContains(KEYS[1], ARGV[1]) then
+  return 0
+end
+checkLeaseCleanup(KEYS[1], KEYS[2], ARGV[1])
+if ARGV[3] == '' then
+  redis.call('LPUSH', KEYS[3], ARGV[2])
+else
+  redis.call('ZADD', KEYS[3], ARGV[3], ARGV[2])
+end
+redis.call('LREM', KEYS[1], 1, ARGV[1])
+redis.call('HDEL', KEYS[2], ARGV[1])
+return 1
+`;
+
+/**
+ * Move one dead-letter entry back to the pending list, in one atomic step.
+ *
+ * KEYS[1] = dead list, KEYS[2] = pending list
+ * ARGV[1] = exact dead-letter entry, ARGV[2] = message to queue,
+ * ARGV[3] = LREM count (1 searches from the newest entry, -1 from the oldest)
+ *
+ * Returns 1 when this call removed the entry, 0 when another caller already
+ * had, so concurrent re-drives cannot duplicate a job. If Redis rejects the
+ * pending write, the entry is still dead-lettered.
+ */
+const REDRIVE_SCRIPT = `
+${REQUIRE_ALLOWED}
+${CHECK_LREM}
+${LIST_CONTAINS}
+local count = tonumber(ARGV[3])
+if redis.call('LINDEX', KEYS[1], count == -1 and -1 or 0) ~= ARGV[1]
+    and not listContains(KEYS[1], ARGV[1]) then
+  return 0
+end
+checkLrem(KEYS[1], count, ARGV[1])
+redis.call('LPUSH', KEYS[2], ARGV[2])
+redis.call('LREM', KEYS[1], count, ARGV[1])
 return 1
 `;
 
@@ -240,12 +464,18 @@ export class RedisQueue implements QueueBackend {
   private delayedKey: string; // SORTED SET, delayed messages (score = availableAt)
   private reclaimKey: string; // LIST, staging area for expired leases
   private deadKey: string; // LIST, dead-letter entries (newest first)
+  private readonly reportError: (error: Error) => void;
 
   constructor(options: RedisQueueOptions = {}) {
     const onError =
       options.onError ??
       ((error: Error) => {
         console.error("[celsian:queue-redis] redis client error:", error.message);
+      });
+    this.reportError =
+      options.onError ??
+      ((error: Error) => {
+        console.error("[celsian:queue-redis]", error.message);
       });
 
     if (options.client) {
@@ -330,7 +560,8 @@ export class RedisQueue implements QueueBackend {
       return;
     }
     // Legacy path: no lease token supplied, fall back to matching by id.
-    const entry = await this.findProcessingEntry(id);
+    const entries = await this.redis.lrange(this.processingKey, 0, -1);
+    const entry = this.findProcessingEntry(entries, id);
     if (!entry) return;
     await this.redis.eval(RELEASE_EXACT_SCRIPT, 2, this.processingKey, this.leasesKey, entry);
   }
@@ -338,7 +569,13 @@ export class RedisQueue implements QueueBackend {
   async nack(id: string, delay = 1000, leaseToken?: string, failure?: TaskFailure): Promise<void> {
     await this.connect();
 
-    const entry = leaseToken ? await this.releaseLease(leaseToken) : await this.releaseById(id);
+    // Read the entry first and rewrite the message here (Redis' cjson cannot
+    // round-trip arbitrary payloads), then release and re-queue it in one
+    // script, so no failure between two commands can drop the job.
+    const entries = await this.redis.lrange(this.processingKey, 0, -1);
+    const prefix = leaseToken ? `${leaseToken}${LEASE_SEP}` : "";
+    const index = prefix ? entries.findIndex((entry) => entry.startsWith(prefix)) : -1;
+    const entry = prefix ? entries[index] : this.findProcessingEntry(entries, id);
     if (!entry) return;
 
     const message: QueueMessage = JSON.parse(splitEntry(entry).raw);
@@ -350,12 +587,18 @@ export class RedisQueue implements QueueBackend {
     message.leaseToken = undefined;
     if (failure) message.failures = [...(message.failures ?? []), failure];
 
-    const serialized = JSON.stringify(message);
-    if (delay > 0) {
-      await this.redis.zadd(this.delayedKey, message.availableAt, serialized);
-    } else {
-      await this.redis.lpush(this.pendingKey, serialized);
-    }
+    const delayed = delay > 0;
+    await this.redis.eval(
+      NACK_SCRIPT,
+      3,
+      this.processingKey,
+      this.leasesKey,
+      delayed ? this.delayedKey : this.pendingKey,
+      entry,
+      JSON.stringify(message),
+      delayed ? message.availableAt.toString() : "",
+      prefix ? index.toString() : "",
+    );
   }
 
   /**
@@ -394,6 +637,7 @@ export class RedisQueue implements QueueBackend {
   }
 
   async listDeadLetters(limit = 100): Promise<DeadLetterEntry[]> {
+    if (limit <= 0) return [];
     await this.connect();
     const raws = await this.redis.lrange(this.deadKey, 0, limit - 1);
     const entries: DeadLetterEntry[] = [];
@@ -423,12 +667,7 @@ export class RedisQueue implements QueueBackend {
         continue;
       }
       if (entry.message?.id !== id) continue;
-      // Only the caller that actually removes the entry re-queues it, so
-      // concurrent re-drives cannot duplicate the job.
-      const removed = await this.redis.lrem(this.deadKey, 1, raw);
-      if (removed === 0) return false;
-      await this.redis.lpush(this.pendingKey, JSON.stringify(resetForRedrive(entry.message)));
-      return true;
+      return (await this.redrive(raw, entry, 1)) === 1;
     }
     return false;
   }
@@ -437,17 +676,37 @@ export class RedisQueue implements QueueBackend {
     await this.connect();
     let moved = 0;
     while (moved < limit) {
-      const raw = await this.redis.rpop(this.deadKey);
+      // Oldest first. The entry stays in the list until the script below moves
+      // it, so a failed write leaves it dead-lettered instead of dropping it.
+      const raw = await this.redis.lindex(this.deadKey, -1);
       if (raw === null) break;
+      let entry: DeadLetterEntry;
       try {
-        const entry: DeadLetterEntry = JSON.parse(raw);
-        await this.redis.lpush(this.pendingKey, JSON.stringify(resetForRedrive(entry.message)));
-        moved++;
+        entry = JSON.parse(raw);
       } catch {
-        // Unparseable entry, drop it rather than spinning on it forever.
+        // Unparseable entry: drop it rather than spinning on it forever, but say so.
+        await this.redis.lrem(this.deadKey, -1, raw);
+        this.reportError(
+          new CelsianError(`queue-redis dropped an unparseable dead-letter entry: ${raw.slice(0, 200)}`),
+        );
+        continue;
       }
+      moved += await this.redrive(raw, entry, -1);
     }
     return moved;
+  }
+
+  /** Re-queue one dead-letter entry atomically. Returns 1 when this call moved it, else 0. */
+  private async redrive(raw: string, entry: DeadLetterEntry, lremCount: 1 | -1): Promise<number> {
+    return (await this.redis.eval(
+      REDRIVE_SCRIPT,
+      2,
+      this.deadKey,
+      this.pendingKey,
+      raw,
+      JSON.stringify(resetForRedrive(entry.message)),
+      lremCount.toString(),
+    )) as number;
   }
 
   async purgeDeadLetters(): Promise<number> {
@@ -479,8 +738,8 @@ export class RedisQueue implements QueueBackend {
    */
   async reap(): Promise<number> {
     await this.connect();
-    // Stage expired leases atomically, then drain staging. Draining first also
-    // picks up anything a previously crashed process left parked there.
+    // Stage expired leases, then drain staging, including anything a previous
+    // reaper left parked there.
     await this.redis.eval(REAP_SCRIPT, 3, this.processingKey, this.leasesKey, this.reclaimKey, Date.now().toString());
     return this.drainReclaimed();
   }
@@ -501,8 +760,9 @@ export class RedisQueue implements QueueBackend {
       try {
         message = JSON.parse(raw);
       } catch {
-        // Unparseable payload: drop it from staging rather than blocking the queue.
+        // Unparseable payload: drop it from staging rather than blocking the queue, but say so.
         await this.redis.lrem(this.reclaimKey, 1, entry);
+        this.reportError(new CelsianError(`queue-redis dropped an unparseable expired message: ${raw.slice(0, 200)}`));
         continue;
       }
 
@@ -527,11 +787,11 @@ export class RedisQueue implements QueueBackend {
         destination,
         entry,
         payload,
+        exhausted ? this.maxDeadLetters.toString() : "",
       )) as number;
       if (drained === 1) handled++;
     }
 
-    if (handled > 0) await this.redis.ltrim(this.deadKey, 0, this.maxDeadLetters - 1);
     return handled;
   }
 
@@ -547,23 +807,8 @@ export class RedisQueue implements QueueBackend {
     return entry ?? null;
   }
 
-  /** Legacy token-less release: match the in-flight entry by message id. */
-  private async releaseById(id: string): Promise<string | null> {
-    const entry = await this.findProcessingEntry(id);
-    if (!entry) return null;
-    const removed = (await this.redis.eval(
-      RELEASE_EXACT_SCRIPT,
-      2,
-      this.processingKey,
-      this.leasesKey,
-      entry,
-    )) as number;
-    return removed === 1 ? entry : null;
-  }
-
   /** Find the in-flight entry for a message id (scans the processing list). */
-  private async findProcessingEntry(id: string): Promise<string | null> {
-    const entries = await this.redis.lrange(this.processingKey, 0, -1);
+  private findProcessingEntry(entries: string[], id: string): string | null {
     for (const entry of entries) {
       try {
         const parsed: QueueMessage = JSON.parse(splitEntry(entry).raw);

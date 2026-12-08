@@ -26,8 +26,10 @@ export function createRPCClient<TRouter>(options: RPCClientOptions = {}): RPCCli
 
   function createProxy(path: string[] = []): unknown {
     return new Proxy(() => {}, {
-      get(_target, prop: string) {
-        if (prop === "then") return undefined;
+      get(_target, prop: string | symbol) {
+        if (typeof prop === "symbol" || prop === "then" || prop === "toJSON") return undefined;
+        if (prop === "toString") return () => (path.length ? `[RPCClient ${path.join(".")}]` : "[RPCClient]");
+        if (prop === "valueOf") return () => undefined;
 
         if (prop === "query") {
           return async (input?: unknown) => {
@@ -39,9 +41,7 @@ export function createRPCClient<TRouter>(options: RPCClientOptions = {}): RPCCli
             const res = await fetchFn(url.toString(), {
               headers: { ...defaultHeaders },
             });
-            const data: any = await res.json();
-            if (data.error) throw new RPCError(data.error);
-            return decode(data.result);
+            return readResult(res);
           };
         }
 
@@ -57,9 +57,7 @@ export function createRPCClient<TRouter>(options: RPCClientOptions = {}): RPCCli
               },
               body: JSON.stringify(encode(input)),
             });
-            const data: any = await res.json();
-            if (data.error) throw new RPCError(data.error);
-            return decode(data.result);
+            return readResult(res);
           };
         }
 
@@ -78,11 +76,7 @@ export function createRPCClient<TRouter>(options: RPCClientOptions = {}): RPCCli
             ...defaultHeaders,
           },
           body: JSON.stringify(encode(input)),
-        }).then(async (res) => {
-          const data: any = await res.json();
-          if (data.error) throw new RPCError(data.error);
-          return decode(data.result);
-        });
+        }).then(readResult);
       },
     });
   }
@@ -90,19 +84,77 @@ export function createRPCClient<TRouter>(options: RPCClientOptions = {}): RPCCli
   return createProxy() as RPCClientProxy<TRouter>;
 }
 
-/** Error thrown by the RPC client when the server returns an error response. */
-export class RPCError extends Error {
+/** The `error` member of an RPC error response. */
+interface RPCErrorBody {
+  message: string;
   code: string;
   issues?: Array<{ message: string; path?: (string | number)[] }>;
+}
 
-  constructor(error: {
-    message: string;
-    code: string;
-    issues?: Array<{ message: string; path?: (string | number)[] }>;
-  }) {
+/** Parse a response body as JSON, or `undefined` when it is not JSON. */
+async function readJson(res: Response): Promise<unknown> {
+  const text = await res.text();
+  if (text === "") return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function isRPCErrorBody(value: unknown): value is RPCErrorBody {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as RPCErrorBody).message === "string" &&
+    typeof (value as RPCErrorBody).code === "string"
+  );
+}
+
+/**
+ * An RPC response's decoded `result`. Throws {@link RPCError} for an RPC error
+ * body (with the procedure's code), and for any response that is not an RPC
+ * result at all, such as a proxy's 502 page or a 404 from a wrong `baseUrl`
+ * (code `HTTP_ERROR`, or `INVALID_RESPONSE` for a 2xx without a result).
+ */
+async function readResult(res: Response): Promise<unknown> {
+  const data = await readJson(res);
+  const body = typeof data === "object" && data !== null ? (data as { result?: unknown; error?: unknown }) : undefined;
+  if (body !== undefined && isRPCErrorBody(body.error)) throw new RPCError(body.error, res.status);
+  if (!res.ok) {
+    throw new RPCError(
+      {
+        message: `RPC request failed with HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`,
+        code: "HTTP_ERROR",
+      },
+      res.status,
+    );
+  }
+  if (body === undefined || !("result" in body)) {
+    throw new RPCError(
+      {
+        message: `RPC response (HTTP ${res.status}) is not an RPC result. Check the client's baseUrl.`,
+        code: "INVALID_RESPONSE",
+      },
+      res.status,
+    );
+  }
+  return decode(body.result);
+}
+
+/** Error thrown by the RPC client when a call does not return a result. */
+export class RPCError extends Error {
+  /** The procedure's error code, or `HTTP_ERROR` / `INVALID_RESPONSE` when the server did not answer as RPC. */
+  code: string;
+  /** The HTTP status of the response, when there was one. */
+  status?: number;
+  issues?: Array<{ message: string; path?: (string | number)[] }>;
+
+  constructor(error: RPCErrorBody, status?: number) {
     super(error.message);
     this.name = "RPCError";
     this.code = error.code;
+    this.status = status;
     this.issues = error.issues;
   }
 }

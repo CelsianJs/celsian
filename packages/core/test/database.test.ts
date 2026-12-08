@@ -96,18 +96,19 @@ describe("Database Plugin", () => {
   });
 
   it("should support async pool creation", async () => {
+    const mockPool = createMockPool();
     const app = createApp();
     await app.register(
       database({
         createPool: async () => {
           await new Promise((r) => setTimeout(r, 10));
-          return createMockPool();
+          return mockPool;
         },
       }),
       { encapsulate: false },
     );
 
-    expect(app.getDecoration("db")).toBeDefined();
+    expect(app.getDecoration("db")).toBe(mockPool);
   });
 
   it("should support health check via isHealthy", async () => {
@@ -198,5 +199,115 @@ describe("Transaction Middleware", () => {
 
     const response = await app.inject({ url: "/no-tx" });
     expect(response.status).toBe(200);
+  });
+
+  it("rolls back and returns 500 when tx.commit() throws instead of swallowing into 200", async () => {
+    const txLog: string[] = [];
+    const failingCommitPool: TransactionCapablePool = {
+      async query() {
+        return [];
+      },
+      async close() {},
+      async beginTransaction(): Promise<TransactionClient> {
+        txLog.push("BEGIN");
+        return {
+          async query(sql: string) {
+            txLog.push(`tx:${sql}`);
+            return [];
+          },
+          async commit() {
+            txLog.push("COMMIT_ATTEMPT");
+            throw new Error("serialization failure");
+          },
+          async rollback() {
+            txLog.push("ROLLBACK");
+          },
+        };
+      },
+    };
+
+    const app = createApp({ logger: false });
+    await app.register(database({ createPool: () => failingCommitPool }), { encapsulate: false });
+    await app.register(transactionLifecycle(), { encapsulate: false });
+    app.route({
+      method: "POST",
+      url: "/commit-fail",
+      preHandler: withTransaction(),
+      handler: async (req, reply) => {
+        const tx = (req as Record<string, unknown>).tx as TransactionClient;
+        await tx.query("INSERT INTO orders VALUES (1)");
+        return reply.json({ ok: true });
+      },
+    });
+
+    const response = await app.inject({ method: "POST", url: "/commit-fail" });
+    expect(response.status).toBe(500);
+    expect(txLog).toEqual(["BEGIN", "tx:INSERT INTO orders VALUES (1)", "COMMIT_ATTEMPT", "ROLLBACK"]);
+  });
+
+  it("rolls back instead of committing when handler returns a 4xx or 5xx response without throwing", async () => {
+    for (const status of [400, 422, 500, 503]) {
+      const txPool = createMockTxPool();
+      const app = createApp();
+      await app.register(database({ createPool: () => txPool }), { encapsulate: false });
+      await app.register(transactionLifecycle(), { encapsulate: false });
+
+      app.route({
+        method: "POST",
+        url: "/status",
+        preHandler: withTransaction(),
+        handler: async (req, reply) => {
+          const tx = (req as Record<string, unknown>).tx as TransactionClient;
+          await tx.query("INSERT INTO audit VALUES (1)");
+          return reply.status(status).json({ error: "failed" });
+        },
+      });
+
+      const response = await app.inject({ method: "POST", url: "/status" });
+      expect(response.status).toBe(status);
+      expect(txPool.txLog, `status ${status}`).toEqual(["BEGIN", "tx:INSERT INTO audit VALUES (1)", "ROLLBACK"]);
+    }
+  });
+
+  it("rolls back and does not leak the transaction when a later preHandler short-circuits", async () => {
+    const txPool = createMockTxPool();
+    const app = createApp();
+    await app.register(database({ createPool: () => txPool }), { encapsulate: false });
+    await app.register(transactionLifecycle(), { encapsulate: false });
+
+    app.route({
+      method: "POST",
+      url: "/guarded",
+      preHandler: [withTransaction(), (_req, reply) => reply.forbidden("Denied")],
+      handler: () => ({ ok: true }),
+    });
+
+    const response = await app.inject({ method: "POST", url: "/guarded" });
+    expect(response.status).toBe(403);
+    expect(txPool.txLog).toEqual(["BEGIN", "ROLLBACK"]);
+  });
+
+  it("rolls back an open transaction when a request times out", async () => {
+    const txPool = createMockTxPool();
+    const app = createApp({ requestTimeout: 25 });
+    await app.register(database({ createPool: () => txPool }), { encapsulate: false });
+    await app.register(transactionLifecycle(), { encapsulate: false });
+
+    app.route({
+      method: "POST",
+      url: "/slow-tx",
+      preHandler: withTransaction(),
+      handler: async (req) => {
+        const tx = (req as Record<string, unknown>).tx as TransactionClient;
+        await tx.query("SELECT pg_sleep(1)");
+        await new Promise((r) => setTimeout(r, 80));
+        return { ok: true };
+      },
+    });
+
+    const response = await app.inject({ method: "POST", url: "/slow-tx" });
+    expect(response.status).toBe(504);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(txPool.txLog).toEqual(["BEGIN", "tx:SELECT pg_sleep(1)", "ROLLBACK"]);
   });
 });

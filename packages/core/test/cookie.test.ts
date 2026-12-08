@@ -31,6 +31,11 @@ describe("Cookie parsing", () => {
     expect(cookies.good).toBe("ok");
     expect(cookies.bad).toBe("%ZZ");
   });
+
+  it("uses RFC 6265 first-wins semantics for duplicate cookie names", () => {
+    const cookies = parseCookies("session=specific-path-token; session=shadow-root-token");
+    expect(cookies.session).toBe("specific-path-token");
+  });
 });
 
 describe("Cookie serialization", () => {
@@ -111,12 +116,33 @@ describe("Cookie secure defaults", () => {
     expect(cookie).toContain("SameSite=None");
     expect(cookie).toContain("Secure");
   });
+
+  it("SameSite=None is always Secure, even over plain HTTP to a local host", () => {
+    // Browsers drop SameSite=None without Secure, so the default the request
+    // context would pick (no Secure on http://localhost) does not apply.
+    const local = { url: "http://localhost:3000/", headers: new Headers({ host: "localhost:3000" }) };
+    expect(serializeCookie("a", "1", { sameSite: "lax" }, local)).not.toContain("Secure");
+    expect(serializeCookie("a", "1", { sameSite: "none" }, local)).toBe("a=1; HttpOnly; SameSite=None; Secure");
+  });
+
+  it("refuses SameSite=None with secure: false", () => {
+    expect(() => serializeCookie("a", "1", { sameSite: "none", secure: false })).toThrow(/SameSite=None/);
+  });
+});
+
+describe("reply.cookie with SameSite=None", () => {
+  it("sends Secure over plain HTTP", async () => {
+    const app = createApp({ logger: false });
+    app.get("/embed", (_req, reply) => reply.cookie("embed", "1", { sameSite: "none" }).json({ ok: true }));
+    const res = await app.inject({ url: "/embed", headers: { host: "localhost" } });
+    expect(res.headers.get("set-cookie")).toBe("embed=1; HttpOnly; SameSite=None; Secure");
+  });
 });
 
 describe("Cookie integration with app", () => {
   it("should read cookies from request", async () => {
     const app = createApp();
-    app.get("/check", (req: any, reply) => {
+    app.get("/check", (req, reply) => {
       return reply.json({ session: req.cookies.session });
     });
 
@@ -156,7 +182,7 @@ describe("Cookie integration with app", () => {
   it("should lazily parse cookies (only on access)", async () => {
     const app = createApp();
     let accessed = false;
-    app.get("/lazy", (req: any, reply) => {
+    app.get("/lazy", (req, reply) => {
       // Just accessing the property should trigger parsing
       const cookies = req.cookies;
       accessed = true;

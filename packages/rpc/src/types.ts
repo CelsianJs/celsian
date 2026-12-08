@@ -42,9 +42,19 @@ export type MiddlewareFunction = (opts: { ctx: RPCContext; next: () => Promise<u
 
 // ─── Router Types ───
 
+/** Existential procedure shape accepted in nested router definitions without `any`. */
+export interface AnyProcedureDefinition {
+  type: ProcedureType;
+  inputSchema?: StandardSchema<unknown>;
+  outputSchema?: StandardSchema<unknown>;
+  handler: (opts: { input: never; ctx: RPCContext }) => Promise<unknown>;
+  middlewares: MiddlewareFunction[];
+  allowFormData?: boolean;
+}
+
 /** Nested object of procedures and sub-routers. */
 export interface RouterDefinition {
-  [key: string]: ProcedureDefinition<any, any> | RouterDefinition;
+  [key: string]: AnyProcedureDefinition | RouterDefinition;
 }
 
 /** JSON-serializable manifest listing all procedures with their types and schemas. */

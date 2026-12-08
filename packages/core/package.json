@@ -45,18 +45,44 @@
       "import": "./dist/plugins/analytics.js",
       "default": "./dist/plugins/analytics.js"
     },
+    "./plugins/upload": {
+      "types": "./dist/plugins/upload.d.ts",
+      "import": "./dist/plugins/upload.js",
+      "default": "./dist/plugins/upload.js"
+    },
     "./package.json": "./package.json",
     "./fetch-representation": {
       "types": "./dist/fetch-representation.d.ts",
       "import": "./dist/fetch-representation.js",
       "default": "./dist/fetch-representation.js"
+    },
+    "./internal/fetch-representation": {
+      "types": "./dist/fetch-representation.d.ts",
+      "import": "./dist/fetch-representation.js",
+      "default": "./dist/fetch-representation.js"
+    },
+    "./internal/node-http": {
+      "types": "./dist/node-http.d.ts",
+      "import": "./dist/node-http.js",
+      "default": "./dist/node-http.js"
+    },
+    "./internal/platform": {
+      "types": "./dist/platform.d.ts",
+      "import": "./dist/platform.js",
+      "default": "./dist/platform.js"
+    },
+    "./internal/node-request": {
+      "types": "./dist/node-request.d.ts",
+      "import": "./dist/node-request.js",
+      "default": "./dist/node-request.js"
     }
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsc -b"
+    "build": "tsc -b",
+    "prepublishOnly": "tsc -b"
   },
   "dependencies": {
     "@celsian/schema": "workspace:*"

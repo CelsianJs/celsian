@@ -40,17 +40,24 @@ await app.register(rateLimit({
 }));
 ```
 
-The client IP is the **rightmost `X-Forwarded-For` entry that is not one of your
-proxies**. Everything to the left of that is client-supplied and ignored, so
-rotating a forged prefix cannot mint a fresh bucket. IPv4 and IPv6 CIDR blocks
-are both supported, as are bare addresses.
+The walk starts at the transport peer address:
 
-If no untrusted entry exists (or the header is absent), the key is the request's
-`request.ip`: the address that opened the connection, which the client cannot
-choose (or the header named by the app's `clientIp` option). Only when that is
-unknown too, as with `inject()` or an adapter that has no peer address, do such
-requests share one bucket. The same applies when the entry is not an address at
-all: unparseable text is client-chosen, so it is never used as a key.
+1. If that peer is **not** one of your proxies, it is the client. Its
+   `X-Forwarded-For` is ignored, so a client that reaches the app directly cannot
+   name another address, mint a fresh bucket, or burn someone else's.
+2. If the peer is one of your proxies, the client IP is the **rightmost
+   `X-Forwarded-For` entry that is not one of your proxies**. Everything to the
+   left of that is client-supplied and ignored, so rotating a forged prefix
+   cannot mint a fresh bucket.
+
+IPv4 and IPv6 CIDR blocks are both supported, as are bare addresses.
+
+If the peer is a proxy and the chain provides no client address, the limiter
+keys on the peer. `trustedProxies` always uses the transport peer even when the
+app configures `clientIp`. If the runtime supplies no peer, requests share one
+bucket. In an environment such as AWS Lambda behind an ALB, use an
+application-specific `keyGenerator` or key on `request.ip` with `clientIp`
+configured for the trusted infrastructure.
 
 To key on `request.ip` directly, without declaring proxies to the limiter, pass
 it as the key. Behind a proxy, set `clientIp` on the app so it is the client's

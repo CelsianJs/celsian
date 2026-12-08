@@ -52,7 +52,8 @@ describe("H-7: decode() must not perform a prototype assignment from client inpu
     const decoded = decode(JSON.parse('{"a":{"b":[{"__proto__":{"isAdmin":true},"id":1}]}}')) as {
       a: { b: Array<Record<string, unknown>> };
     };
-    const leaf = decoded.a.b[0]!;
+    const leaf = decoded.a.b[0];
+    if (!leaf) throw new Error("Expected decoded leaf");
     expect(Object.keys(leaf)).toEqual(["id"]);
     expect((leaf as { isAdmin?: boolean }).isAdmin).toBeUndefined();
   });
@@ -127,7 +128,8 @@ describe("H-7: decode() must not perform a prototype assignment from client inpu
         string,
         Record<string, unknown>
       >;
-      const leaf = decoded.a!;
+      const leaf = decoded.a;
+      if (!leaf) throw new Error("Expected decoded leaf");
 
       expect((leaf as { isAdmin?: boolean }).isAdmin).toBeUndefined();
       expect(Object.keys(leaf)).toEqual(["__t", "v", "id"]);
@@ -427,6 +429,70 @@ describe("M-12: introspection endpoints must be gated", () => {
     }
   });
 
+  it("hides introspection by default when NODE_ENV and CELSIAN_ENV are unset (fail-closed)", async () => {
+    const savedNodeEnv = process.env.NODE_ENV;
+    const savedCelsianEnv = process.env.CELSIAN_ENV;
+    delete process.env.NODE_ENV;
+    delete process.env.CELSIAN_ENV;
+    try {
+      const handler = new RPCHandler(routes);
+      for (const path of ["manifest.json", "openapi.json"]) {
+        const res = await handler.handle(new Request(`http://localhost/_rpc/${path}`));
+        expect(res.status).toBe(404);
+        expect((await json<RpcError>(res)).error.code).toBe("NOT_FOUND");
+      }
+    } finally {
+      if (savedNodeEnv !== undefined) process.env.NODE_ENV = savedNodeEnv;
+      if (savedCelsianEnv !== undefined) process.env.CELSIAN_ENV = savedCelsianEnv;
+    }
+  });
+
+  it("hides introspection and masks 5xx errors on edge runtimes without process", async () => {
+    const failing = router({
+      boom: procedure.query(async () => {
+        throw new Error("postgres://admin:supersecret@db.internal/prod");
+      }),
+    });
+    const handler = new RPCHandler(failing, { logger: { error() {} } });
+
+    const introspectionStatuses: number[] = [];
+    let errStatus = 0;
+    let errBody: RpcError | undefined;
+    vi.stubGlobal("process", undefined);
+    try {
+      for (const path of ["manifest.json", "openapi.json"]) {
+        const res = await handler.handle(new Request(`http://localhost/_rpc/${path}`));
+        introspectionStatuses.push(res.status);
+      }
+
+      const errRes = await handler.handle(new Request("http://localhost/_rpc/boom"));
+      errStatus = errRes.status;
+      errBody = await json<RpcError>(errRes);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(introspectionStatuses).toEqual([404, 404]);
+    expect(errStatus).toBe(500);
+    expect(errBody?.error.message).toBe("Internal error");
+    expect(errBody?.error.code).toBe("INTERNAL_ERROR");
+    expect(JSON.stringify(errBody)).not.toContain("supersecret");
+  });
+
+  it("maps a throwing contextFactory inside serveIntrospection to a response", async () => {
+    const handler = new RPCHandler(routes, {
+      introspection: true,
+      contextFactory: () => {
+        throw new HttpError(401, "missing session");
+      },
+      introspectionMiddlewares: [async ({ next }) => next()],
+    });
+
+    const res = await handler.handle(new Request("http://localhost/_rpc/manifest.json"));
+    expect(res.status).toBe(401);
+    expect((await json<RpcError>(res)).error.code).toBe("UNAUTHORIZED");
+  });
+
   it("can be disabled outright with introspection: false", async () => {
     const handler = new RPCHandler(routes, { introspection: false });
     const res = await handler.handle(new Request("http://localhost/_rpc/manifest.json"));
@@ -467,7 +533,7 @@ describe("M-12: introspection endpoints must be gated", () => {
       new Request("http://localhost/_rpc/openapi.json", { headers: { authorization: "Bearer t" } }),
     );
     expect(allowed.status).toBe(200);
-    expect((await json<OpenApiPaths>(allowed)).paths["/_rpc/admin.deleteEverything"]).toBeDefined();
+    expect((await json<OpenApiPaths>(allowed)).paths["/_rpc/admin.deleteEverything"]).toHaveProperty("post");
     expect(seen).toEqual(["guard", "guard"]);
   });
 
@@ -512,8 +578,8 @@ describe("RPCHandler logger option", () => {
 
       expect(res.status).toBe(500);
       expect(logged).toHaveLength(1);
-      expect(logged[0]!.msg).toContain('procedure "boom" error');
-      expect((logged[0]!.data!.err as { message: string }).message).toBe("kaboom");
+      expect(logged[0]?.msg).toContain('procedure "boom" error');
+      expect((logged[0]?.data?.err as { message: string } | undefined)?.message).toBe("kaboom");
       // The raw console must be left alone once a logger is configured.
       expect(consoleSpy).not.toHaveBeenCalled();
     } finally {

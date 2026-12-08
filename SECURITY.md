@@ -4,9 +4,9 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
+| 0.7.x   | Yes                |
 | 0.6.x   | Yes                |
-| 0.5.x   | Yes                |
-| < 0.5   | No                 |
+| < 0.6   | No                 |
 
 ## Reporting a Vulnerability
 
@@ -43,7 +43,7 @@ This policy covers the public `celsian` and `create-celsian` packages and all pu
 ## Security Best Practices for Users
 
 - Keep CelsianJS and its dependencies up to date
-- Use the built-in `security()` plugin for HTTP security headers. Hooks that return a response early skip `onSend`, so set the required headers on those responses as well.
+- Use the built-in `security()` plugin for HTTP security headers (`onSend` runs across normal, error, and early-returned hook responses, including 401/403/429 rejections).
 - For cookie-authenticated apps, enable CSRF protection on state-changing routes. Bind tokens to the session with `getSessionId` and configure the same CSRF secret across production instances.
 - Never expose `.env` files or secrets in client bundles
 - Use the `cors()` plugin with explicit origin allowlists in production

@@ -37,7 +37,7 @@ For production, use a process manager:
 pm2 start dist/server.js --name my-api
 
 # Or Docker
-FROM node:20-alpine
+FROM node:24-alpine
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --production
@@ -45,6 +45,36 @@ COPY dist/ ./dist/
 EXPOSE 3000
 CMD ["node", "dist/server.js"]
 ```
+
+### Limits and timeouts
+
+| Setting | Set in | Default | What it limits |
+| ------- | ------ | ------- | -------------- |
+| `bodyLimit` | `createApp()` | 1 MB | Bytes of a body Celsian parses (JSON, form, multipart, text, custom parsers). Over it is a 413. `0` disables it. |
+| `requestTimeout` | `createApp()` | 30 s | Time for the route's hooks, body parsing and handler to produce a response. Past it is a 504, and `req.signal` aborts. `0` or `Infinity` disables it. A stream the handler returned in time (SSE, `reply.stream()`) is not cut. |
+| `requestTimeout` | `serve()` | 60 s | Node only: time for the client to send the whole request (`http.Server.requestTimeout`, slowloris protection). `0` disables it. |
+| `headersTimeout` | `serve()` | 30 s | Node only: time for the client to send the request headers (`http.Server.headersTimeout`). `0` disables it. |
+
+`req.signal` also aborts when the client disconnects before the response is written.
+
+### `@celsian/adapter-node`
+
+`serve()` from `@celsian/adapter-node` runs the same app on `node:http`, with the same lazy request object, response writing, and `staticDir` handling as `serve()` from `@celsian/core` (including `cache-control: no-cache` for `.html`/`.htm` files and 1-year immutable caching for non-HTML assets, plus `PORT` validation against `NaN` or out-of-range values).
+
+It is the minimal Node runner: it has no built-in signal handlers, task worker, cron scheduler, WebSocket upgrades, or socket timeouts beyond Node's defaults. Instead, it returns the listening `http.Server` so you can wire graceful shutdown directly when you own the process lifecycle:
+
+```typescript
+import { serve } from '@celsian/adapter-node';
+
+const server = serve(app, { port: 3000, staticDir: './public' });
+
+process.on('SIGTERM', () => {
+  server.close(() => process.exit(0)); // stop accepting and drain in-flight requests
+  server.closeIdleConnections();       // close idle keep-alive sockets immediately
+});
+```
+
+For a turnkey production process with built-in signal handling, draining, task workers, cron, and WebSockets, use `serve()` from `@celsian/core`.
 
 ## Bun
 
@@ -186,7 +216,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       Handler: dist/handler.handler
-      Runtime: nodejs20.x
+      Runtime: nodejs24.x
       MemorySize: 256
       Timeout: 30
       Events:
@@ -223,6 +253,17 @@ app.get('/api/hello', (req, reply) => reply.json({ hello: 'world' }));
 
 export default createVercelHandler(app);
 ```
+
+By default, `createVercelHandler` sets `trustProxy: false` so spoofed `x-forwarded-proto` and `x-forwarded-host` headers cannot poison the request origin. To opt in behind a trusted proxy, pass `trustProxy: true` (optionally paired with a `trustedHosts` allowlist):
+
+```typescript
+export default createVercelHandler(app, {
+  trustProxy: true,
+  trustedHosts: ['api.example.com'],
+});
+```
+
+Malformed `Host` values or request targets containing `#` or `\` are rejected with `400 BAD_REQUEST`. For scheduled jobs, `createVercelCronHandler(app, cronSecret?, options?)` guards `process.env.CRON_SECRET` safely when `process` is absent (returning `503` if unset) and uses timing-safe bearer validation before running matching `app.cron()` jobs.
 
 ### Edge Function
 
@@ -309,7 +350,7 @@ flyctl launch    # First time
 flyctl deploy    # Subsequent deploys
 ```
 
-The generated fly.toml includes health checks, concurrency limits, and machine sizing. The Dockerfile is a multi-stage build with non-root user.
+The generated `fly.toml` includes health checks, concurrency limits, and machine sizing. `buildEnd()` honors the `serverEntry` path you pass (defaulting to `dist/index.js`), validates all interpolated config and Dockerfile values, copies that entry directory into a multi-stage Dockerfile with production-only dependencies, and runs as a non-root `celsian` user with `--chown=celsian:celsian` and `CMD ["node", "<serverEntry>"]`.
 
 ## Railway
 
@@ -319,15 +360,25 @@ Install the adapter:
 npm install @celsian/adapter-railway
 ```
 
-The Railway adapter generates `railway.json`, `Procfile`, and `.env.example`:
+The Railway adapter generates `railway.json`, `Procfile`, `.env.example`, and optionally a non-root multi-stage `Dockerfile` (`dockerfile: true`):
 
 ```typescript
 import { railwayAdapter } from '@celsian/adapter-railway';
 
 const adapter = railwayAdapter({
   healthCheckPath: '/health',
+  dockerfile: false, // set true to emit a non-root Dockerfile instead of Nixpacks
+});
+
+await adapter.buildEnd({
+  serverEntry: 'dist/index.js',
+  clientDir: '',
+  staticDir: '',
+  outDir: '.',
 });
 ```
+
+`buildEnd()` honors `serverEntry` across `Procfile` (`web: node <serverEntry>`), `railway.json` (`deploy.startCommand`), and the optional `Dockerfile` (which installs production-only dependencies and runs as the non-root `celsian` user with `--chown=celsian:celsian`), validating all interpolated values.
 
 Deploy:
 
@@ -336,7 +387,7 @@ Deploy:
 git push origin main
 ```
 
-Railway auto-detects Node.js via Nixpacks. The generated `railway.json` configures the start command, health check, and restart policy.
+Railway auto-detects Node.js via Nixpacks unless `dockerfile: true` is set. The generated `railway.json` configures the start command, health check, and restart policy.
 
 ## Client IP (`request.ip`)
 
@@ -366,14 +417,30 @@ For a list header, `hops` counts entries from the right, the end each proxy appe
 
 ## Environment Variables
 
-CelsianJS reads these environment variables automatically:
+CelsianJS reads these environment variables automatically (guarding `process.env`, `process.cwd()`, and `process.on` whenever `process` is absent on edge runtimes):
 
 | Variable | Default | Description |
 | -------- | ------- | ----------- |
-| `PORT` | `3000` | Server port |
+| `PORT` | `3000` | Server port (invalid or out-of-range values fall back to `3000`) |
 | `HOST` | `0.0.0.0` in production, `127.0.0.1` otherwise | Bind address. The dev default is the IPv4 loopback address rather than the name `localhost`, so both `http://127.0.0.1:3000` and `http://localhost:3000` reach the server. |
-| `NODE_ENV` | - | When `production`, stack traces are stripped from error responses |
-| `CELSIAN_ENV` | - | Alternative to `NODE_ENV` for CelsianJS-specific behavior |
+| `NODE_ENV` | unset (fail-closed) | Error details and RPC introspection are hidden unless `NODE_ENV` or `CELSIAN_ENV` is `"development"` or `"test"` (and neither is `"production"`). |
+| `CELSIAN_ENV` | unset (fail-closed) | Alternative to `NODE_ENV` for CelsianJS-specific behavior. |
+
+### Edge-Safe Fail-Closed Defaults
+
+All environment-sensitive security checks go through `isProduction()` and `exposesErrorDetails()` in `@celsian/core`, both of which safely handle edge runtimes where `process` does not exist:
+
+- **Error responses fail closed:** 5xx error messages, stack traces, and causes are sanitized whenever `NODE_ENV`/`CELSIAN_ENV` is unset, `"production"`, or when `process` is absent (Cloudflare Workers, Vercel Edge). They are exposed only when `NODE_ENV` or `CELSIAN_ENV` is explicitly `"development"` or `"test"` (and neither is `"production"`).
+- **RPC introspection requires explicit opt-in outside dev/test:** `/_rpc/openapi.json` and `/_rpc/manifest.json` default to `introspection: "development"`, which checks `exposesErrorDetails()`. When `NODE_ENV` is unset, in production, or on edge runtimes without `process`, both endpoints return `404`. To expose them intentionally, pass `introspection: true` along with `introspectionMiddlewares` to require authentication:
+
+```typescript
+const rpc = new RPCHandler(appRouter, {
+  introspection: true,
+  introspectionMiddlewares: [requireAdminMiddleware],
+});
+```
+
+- **Edge-safe config and server helpers:** `loadConfig()`, `defaultHost()`, `serve()`, and `createVercelCronHandler()` guard every `process` access so importing and running them in edge bundles never throws `ReferenceError: process is not defined`.
 
 ## Serverless Limitations
 
@@ -384,9 +451,10 @@ When deploying to serverless platforms (Vercel, AWS Lambda, Cloudflare Workers),
 `app.task()` and `app.enqueue()` define and dispatch background tasks, but they require a running task worker (`app.startWorker()` or `serve()`) to process them. **Serverless functions cannot run task workers** because they're short-lived.
 
 **Solutions:**
-- Use a separate long-running server or container for task processing
-- Use platform-native queues: AWS SQS + Lambda triggers, Vercel Serverless Functions with queues
-- Keep the task definitions in your app, but run `app.startWorker()` only in your worker deployment
+- Use `@celsian/queue-redis` with a separate long-running worker process so serverless routes enqueue into Redis and the worker processes them. `@celsian/queue-redis` runs `nack()` and `redriveDeadLetters()` via atomic Redis Lua scripts, preserving lease tokens and preventing partial moves or duplicate deliveries when Redis rejects a write or cleanup.
+- For multi-instance WebSocket fan-out, `@celsian/ws-redis` records channel subscriptions only after `subscribe()` resolves so transient Redis failures can be retried cleanly.
+- Use platform-native queues: AWS SQS + Lambda triggers, Vercel Serverless Functions with queues.
+- Keep the task definitions in your app, but run `app.startWorker()` only in your worker deployment.
 
 ### Cron Jobs
 
@@ -415,42 +483,46 @@ const manifest = app.getRouteManifest();
 // { serverless: [...], hot: [...], task: [...] }
 ```
 
-## Deploy CLI
+## CLI: `dev`, `generate`, and `deploy`
 
-The `celsian deploy` command generates platform-specific deployment files:
+The `@celsian/cli` package covers local development, scaffolding, and deployment config generation:
+
+- **`celsian dev`**: runs your entry under `tsx`, auto-loads `.env` when present (real env vars win), validates the entry path up front, uses `-H`/`--host` for host (`-h` is help on every command), debounces `src/` `.ts`/`.js` watcher reloads (50 ms) without deadlocking when the child has already exited, and stops the child cleanly on `SIGINT`/`SIGTERM` (with a `SIGKILL` fallback after 25 s).
+- **`celsian generate <route|rpc> <name>`** (alias `celsian g`): writes `src/routes/<name>.ts` without overwriting existing files, imports from `celsian` or `@celsian/core` based on `package.json`, and for `rpc` verifies via ESM resolution from the real target directory that `@celsian/rpc` is installed before creating the file (exiting with `RPC_DEPENDENCY_MISSING` if absent).
+- **`celsian deploy`**: probes your real app entry to import its default or named `app` export, warns if a serverless target's entry calls `serve()` at module scope, accepts `--json` for machine output, and generates platform configs without overwriting existing files.
 
 ```bash
-# Generate Vercel deployment files
-celsian deploy --target vercel
+# Generate Vercel deployment files (--target / -t is accepted as an alias for --platform)
+celsian deploy --platform vercel
 
 # Generate AWS Lambda (SAM) files
-celsian deploy --target lambda
+celsian deploy --platform lambda
 
 # Generate Cloudflare Workers files
-celsian deploy --target cloudflare
+celsian deploy --platform cloudflare
 
 # Generate Fly.io deployment files
-celsian deploy --target fly
+celsian deploy --platform fly
 
 # Generate Railway deployment files
-celsian deploy --target railway
+celsian deploy --platform railway
 
 # Generate Docker files only
-celsian deploy --target docker
+celsian deploy --platform docker
 ```
 
-The command creates entry points and config files but does NOT deploy. After generation, use the platform's native CLI to deploy:
+By default `celsian deploy` only writes config and entrypoint files; pass `--deploy` to also invoke the platform's native CLI (`vercel deploy`, `wrangler deploy`, `flyctl deploy`, `sam build && sam deploy`). Generated Dockerfiles for `fly`, `railway`, and `docker` use a multi-stage build that installs production-only dependencies (`--prod` / `--omit=dev`) and runs as a non-root `celsian` user with `--chown=celsian:celsian`.
 
-| Target | Files Generated | Deploy Command |
-|--------|----------------|---------------|
+| Platform | Files Generated | Deploy Command |
+|----------|-----------------|----------------|
 | vercel | `api/index.ts`, `vercel.json` | `vercel deploy` |
 | lambda | `lambda.ts`, `template.yaml` | `sam build && sam deploy` |
 | cloudflare | `worker.ts`, `wrangler.toml` | `npx wrangler deploy` |
-| fly | `Dockerfile`, `fly.toml` | `flyctl deploy` |
+| fly | `Dockerfile`, `fly.toml`, `.dockerignore` | `flyctl deploy` |
 | railway | `Dockerfile`, `railway.json`, `Procfile` | `git push` or `railway up` |
 | docker | `Dockerfile`, `.dockerignore` | `docker build && docker run` |
 
-Existing files are never overwritten. Run the command again safely to see what's missing.
+Existing files are never overwritten. Run the command again safely to see what is missing.
 
 ## Graceful Shutdown
 
@@ -467,13 +539,17 @@ serve(app, {
 });
 ```
 
-On SIGTERM or SIGINT:
+On Node.js, SIGTERM, SIGINT and `close()` follow this sequence:
 
 1. Stop accepting new connections
 2. Wait for in-flight requests to complete (up to `shutdownTimeout`)
 3. Stop the task worker
 4. Stop the cron scheduler
 5. Run your `onShutdown` hook
+
+On Bun 1.4 and later, the listener stops accepting connections first. While responses drain, `serve()` stops the worker and cron scheduler, then runs `onShutdown`. The server closes lingering connections when the deadline expires. On Node.js and Bun, the connection deadline defaults to 10 seconds. Set `shutdownTimeout: 0` to skip the drain.
+
+On Deno, `serve()` aborts the HTTP listener before stopping the worker and cron scheduler and calling `onShutdown`.
 
 ## Health Checks
 
@@ -494,13 +570,18 @@ app.health({
 
 ## Static Files
 
-For Node.js deployments, `serve()` can serve static files:
+For Node.js deployments, both `@celsian/core` `serve()` and `@celsian/adapter-node` `serve()` can serve static files from a confined directory (symlinks pointing outside `staticDir` are ignored and fall through to your routes):
 
 ```typescript
 serve(app, {
   port: 3000,
-  staticDir: './public',  // Serves files from ./public with immutable cache headers
+  staticDir: './public',
 });
 ```
+
+Cache headers follow deployment-safe defaults:
+
+- `.html` and `.htm` files are served with `cache-control: no-cache` (never immutable) so new deployments take effect immediately without stale HTML entrypoints.
+- All other static assets (hashed JS/CSS bundles, images, fonts) are served with `cache-control: public, max-age=31536000, immutable`.
 
 For edge deployments (Workers, Vercel Edge), serve static assets via the platform's built-in mechanisms (Cloudflare Sites, Vercel static).

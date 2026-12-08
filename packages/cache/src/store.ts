@@ -242,7 +242,7 @@ type GlobToken = { kind: "literal"; char: string } | { kind: "single" } | { kind
 function parseGlob(pattern: string): GlobToken[] {
   const tokens: GlobToken[] = [];
   for (let i = 0; i < pattern.length; i++) {
-    const char = pattern[i]!;
+    const char = pattern.charAt(i);
     if (char === "*") {
       let stars = 0;
       while (pattern[i] === "*") {
@@ -264,14 +264,6 @@ function parseGlob(pattern: string): GlobToken[] {
 
 /**
  * Match a compiled glob against a key in O(pattern x key) time.
- *
- * This used to compile the glob to a RegExp in which every `*` became an
- * unanchored `[^:]*`. That is the classic nested-quantifier shape, so a pattern
- * with a handful of stars backtracked catastrophically: measured against a
- * single 60-character key, 4 stars took 2ms, 6 stars 176ms and 8 stars 9.7
- * SECONDS, blocking the whole event loop. `keys()` is a public method on an
- * exported class, so any route forwarding a user-supplied filter into it was a
- * one-request denial of service.
  *
  * The dynamic-programming matcher below never backtracks: `row[i]` records
  * whether the first `i` characters of the key can be consumed by the tokens

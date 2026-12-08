@@ -13,6 +13,7 @@ export {
 } from "./cookie.js";
 export type { CronJob, ServerlessCronRuntime } from "./cron.js";
 export { CronScheduler, detectServerlessCronRuntime, parseCronExpression, shouldRun } from "./cron.js";
+export { exposesErrorDetails, isProduction } from "./env.js";
 export {
   assertDecorationUnique,
   assertPlugin,
@@ -27,6 +28,7 @@ export type { InjectOptions } from "./inject.js";
 export { createInject } from "./inject.js";
 export type { Logger, LoggerOptions, LogLevel } from "./logger.js";
 export { createLogger, generateRequestId } from "./logger.js";
+export { isFormMediaType, isJsonMediaType, mediaTypeEssence } from "./media-type.js";
 export { accepts, acceptsEncoding, acceptsLanguage } from "./negotiate.js";
 export type { QueryMetric, RequestMetrics } from "./plugins/analytics.js";
 export { dbAnalytics, dbTimingHeader, slowQueryLogger, trackedPool } from "./plugins/analytics.js";
@@ -38,8 +40,8 @@ export type { DatabaseOptions, DatabasePool, TransactionCapablePool, Transaction
 export { database, transactionLifecycle, withTransaction } from "./plugins/database.js";
 export type { ETagOptions } from "./plugins/etag.js";
 export { withETag } from "./plugins/etag.js";
-export type { OpenAPIOptions, OpenAPISecurityScheme } from "./plugins/openapi.js";
-export { openapi } from "./plugins/openapi.js";
+export type { OpenAPIDocument, OpenAPIOptions, OpenAPISecurityScheme } from "./plugins/openapi.js";
+export { generateOpenAPISpec, openapi } from "./plugins/openapi.js";
 export type { SecurityOptions } from "./plugins/security.js";
 export { security } from "./plugins/security.js";
 export type { UploadedFile, UploadOptions } from "./plugins/upload.js";
@@ -54,8 +56,9 @@ export type {
 export { DEFAULT_VISIBILITY_TIMEOUT, generateQueueId, MemoryQueue } from "./queue.js";
 export type { ConfinedRead, SendFileOptions } from "./reply.js";
 export { createReply, readConfinedFile } from "./reply.js";
-export { buildRequest, resolveClientIp, setRemoteAddress } from "./request.js";
+export { buildRequest, getRemoteAddress, resolveClientIp, setRemoteAddress } from "./request.js";
 export { isStatusKeyedResponseMap, resolveResponseSchema } from "./response-schema.js";
+export type { RouterOptions } from "./router.js";
 export { Router } from "./router.js";
 export type { ServeOptions, ServeResult } from "./serve.js";
 export { nodeToWebRequest, ServeListenError, serve, writeWebResponse } from "./serve.js";

@@ -38,13 +38,24 @@ describe("Body Size Limits", () => {
     const app = createApp();
     app.post("/data", (_req, reply) => reply.json({ received: true }));
 
-    // Small body should work
-    const response = await app.inject({
+    // Exactly 1 MiB of JSON is accepted, one byte more is a 413. It used to
+    // send a tiny body and check for 200, which any default would pass.
+    const atLimit = `"${"x".repeat(1_048_576 - 2)}"`;
+    const accepted = await app.inject({
       method: "POST",
       url: "/data",
-      payload: { message: "hello" },
+      headers: { "content-type": "application/json" },
+      payload: atLimit,
     });
-    expect(response.status).toBe(200);
+    expect(accepted.status).toBe(200);
+
+    const rejected = await app.inject({
+      method: "POST",
+      url: "/data",
+      headers: { "content-type": "application/json" },
+      payload: `"${"x".repeat(1_048_576 - 1)}"`,
+    });
+    expect(rejected.status).toBe(413);
   });
 
   it("should allow disabling body limit with 0", async () => {

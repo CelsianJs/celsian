@@ -482,10 +482,10 @@ export class TaskWorker {
 /** Create an enqueue function bound to a queue backend and task registry. */
 export function createEnqueue(queue: QueueBackend, registry: TaskRegistry) {
   return async function enqueue(taskName: string, input: unknown): Promise<string> {
-    if (!registry.has(taskName)) {
+    const definition = registry.get(taskName);
+    if (!definition) {
       throw new CelsianError(`Unknown task: "${taskName}". Register it with taskRegistry.register() before enqueuing.`);
     }
-    const definition = registry.get(taskName)!;
     const id = generateQueueId();
     const message: QueueMessage = {
       id,

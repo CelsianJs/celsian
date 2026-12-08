@@ -39,6 +39,42 @@ describe("issuer / audience / subject verification", () => {
     expect((await inject(foreignToken)).status).toBe(401);
   });
 
+  it("rejects a token whose issuer alone differs, and one whose audience alone differs", async () => {
+    // The test above changes both claims at once, so removing either check
+    // alone still passed it. Each check has to hold on its own.
+    const sign = (issuer: string, audience: string) =>
+      new jose.SignJWT({ sub: "user-1" })
+        .setProtectedHeader({ alg: "HS256" })
+        .setIssuedAt()
+        .setExpirationTime("1h")
+        .setIssuer(issuer)
+        .setAudience(audience)
+        .sign(new TextEncoder().encode(SECRET));
+
+    const inject = protectedApp(createJWTGuard({ secret: SECRET, issuer: "https://api.example.com", audience: "api" }));
+    expect((await inject(await sign("https://api.example.com", "api"))).status).toBe(200);
+    expect((await inject(await sign("https://other.example", "api"))).status).toBe(401);
+    expect((await inject(await sign("https://api.example.com", "other"))).status).toBe(401);
+  });
+
+  it("accepts only the Bearer scheme, not another scheme carrying a valid token", async () => {
+    const token = await jwt({ secret: SECRET }).sign({ sub: "user-1" });
+    const app = createApp();
+    app.route({
+      method: "GET",
+      url: "/protected",
+      preHandler: createJWTGuard({ secret: SECRET }),
+      handler: () => ({ ok: true }),
+    });
+    const withHeader = (authorization: string) => app.inject({ url: "/protected", headers: { authorization } });
+
+    expect((await withHeader(`Bearer ${token}`)).status).toBe(200);
+    // "Digest " is as long as "Bearer ", so a check that only stripped seven
+    // characters would accept it.
+    expect((await withHeader(`Digest ${token}`)).status).toBe(401);
+    expect((await withHeader(token)).status).toBe(401);
+  });
+
   it("accepts a token whose iss/aud match, and sign() sets them from the same config", async () => {
     const realm = jwt({ secret: SECRET, issuer: "https://api.example.com", audience: "api" });
     const token = await realm.sign({ sub: "user-1" });
@@ -82,9 +118,9 @@ describe("expiration policy", () => {
   it("gives sign() a default expiry instead of minting a permanent credential", async () => {
     const payload = await jwt({ secret: SECRET }).verify(await jwt({ secret: SECRET }).sign({ sub: "user-1" }));
     expect(typeof payload.exp).toBe("number");
-    expect(payload.exp!).toBeGreaterThan(Math.floor(Date.now() / 1000));
+    expect(payload.exp).toBeGreaterThan(Math.floor(Date.now() / 1000));
     // The default is 15 minutes, not hours or days.
-    expect(payload.exp! - payload.iat!).toBe(15 * 60);
+    expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBe(15 * 60);
   });
 
   it("rejects a token with no exp claim by default", async () => {
@@ -140,7 +176,7 @@ describe("forgery and malformed tokens fail closed", () => {
     const valid = await jwt({ secret: SECRET }).sign({ sub: "user-1" });
     const [h, p, s] = valid.split(".");
     let token = variant;
-    if (variant === "REPLACED") token = `${h}.${p}.${"A".repeat(s!.length)}`;
+    if (variant === "REPLACED") token = `${h}.${p}.${"A".repeat((s ?? "").length)}`;
     if (variant === "REPLACED_PAYLOAD") token = `${h}.${base64url(JSON.stringify({ sub: "admin" }))}.${s}`;
 
     expect((await protectedApp(createJWTGuard({ secret: SECRET }))(token)).status).toBe(401);
@@ -224,6 +260,10 @@ describe("configuration guards", () => {
 
   it("rejects an empty algorithm list rather than leaving the algorithm unpinned", () => {
     expect(() => jwt({ secret: SECRET, algorithms: [] })).toThrow(/non-empty/);
+  });
+
+  it("rejects an empty HMAC secret string in all environments", () => {
+    expect(() => jwt({ secret: "" })).toThrow(/cannot be empty/);
   });
 });
 

@@ -1,5 +1,5 @@
 import { cors, createApp } from "@celsian/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   type CloudflareEnv,
   createCloudflareHandler,
@@ -124,7 +124,7 @@ describe("@celsian/adapter-cloudflare", () => {
   it("should pass env bindings on request", async () => {
     const app = createApp();
     app.get("/config", (req, reply) => {
-      const env = (req as any).env;
+      const env = (req as { env?: Record<string, string> }).env;
       return reply.json({ db: env?.DATABASE_URL });
     });
 
@@ -141,7 +141,7 @@ describe("@celsian/adapter-cloudflare", () => {
     const app = createApp();
     let hasCtx = false;
     app.get("/ctx", (req, reply) => {
-      hasCtx = typeof (req as any).ctx?.waitUntil === "function";
+      hasCtx = typeof (req as { ctx?: { waitUntil?: unknown } }).ctx?.waitUntil === "function";
       return reply.json({ ok: true });
     });
 
@@ -256,7 +256,7 @@ describe("@celsian/adapter-cloudflare (scheduled / Cron Triggers)", () => {
     expect(ran).toBe(1);
   });
 
-  it("should run all jobs when the trigger matches no specific schedule", async () => {
+  it("runs nothing on a trigger no job has, unless every job is asked for", async () => {
     const app = createApp();
     const runs: string[] = [];
     app.cron("a", "0 1 * * *", () => {
@@ -266,11 +266,17 @@ describe("@celsian/adapter-cloudflare (scheduled / Cron Triggers)", () => {
       runs.push("b");
     });
 
-    const handler = createCloudflareHandler(app);
-    // Single wrangler trigger driving all app.cron jobs
-    await handler.scheduled(createController("* * * * *"), createMockEnv(), createMockCtx());
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // A trigger no job has: nothing runs, and the warning names the schedules.
+    await createCloudflareHandler(app).scheduled(createController("* * * * *"), createMockEnv(), createMockCtx());
+    expect(runs).toEqual([]);
+    expect(String(warn.mock.calls[0]?.[0])).toContain("matches no app.cron() job (registered: 0 1 * * *, 0 2 * * *)");
 
+    // One trigger deliberately driving every job is an explicit opt-in.
+    const all = createCloudflareHandler(app, { runAllCronJobsOnUnmatchedTrigger: true });
+    await all.scheduled(createController("* * * * *"), createMockEnv(), createMockCtx());
     expect(runs.sort()).toEqual(["a", "b"]);
+    warn.mockRestore();
   });
 
   it("should not throw when no cron jobs are registered", async () => {

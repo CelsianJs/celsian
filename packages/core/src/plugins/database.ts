@@ -78,23 +78,49 @@ export function withTransaction(options?: { poolName?: string }): HookHandler {
  */
 export function transactionLifecycle(): PluginFunction {
   return function transactionLifecyclePlugin(app) {
-    // On successful response, commit
-    app.addHook("onSend", async (request) => {
-      const tx = (request as Record<string, unknown>).tx as TransactionClient | undefined;
-      const pending = (request as Record<string, unknown>)._txPending;
-      if (tx && pending) {
+    // Commit on 1xx-3xx responses, rollback on 4xx-5xx responses.
+    // If commit throws, roll back and rethrow so the client gets 500 instead of 200.
+    app.addHook("onSend", async (request, reply) => {
+      const state = request as Record<string, unknown>;
+      const tx = state.tx as TransactionClient | undefined;
+      if (!tx || !state._txPending) return;
+
+      state._txPending = false;
+      if (reply.statusCode >= 400) {
+        await tx.rollback();
+        return;
+      }
+
+      try {
         await tx.commit();
-        (request as Record<string, unknown>)._txPending = false;
+      } catch (commitError) {
+        try {
+          await tx.rollback();
+        } catch {
+          // Preserve the original commit error so the caller sees why commit failed.
+        }
+        throw commitError;
       }
     });
 
-    // On error, rollback
+    // On error, rollback immediately.
     app.addHook("onError", async (_error, request) => {
-      const tx = (request as Record<string, unknown>).tx as TransactionClient | undefined;
-      const pending = (request as Record<string, unknown>)._txPending;
-      if (tx && pending) {
+      const state = request as Record<string, unknown>;
+      const tx = state.tx as TransactionClient | undefined;
+      if (tx && state._txPending) {
+        state._txPending = false;
         await tx.rollback();
-        (request as Record<string, unknown>)._txPending = false;
+      }
+    });
+
+    // Safety net: ensure any transaction still pending when the response finishes
+    // (for example after an aborted or timed-out lifecycle) is rolled back.
+    app.addHook("onResponse", async (request) => {
+      const state = request as Record<string, unknown>;
+      const tx = state.tx as TransactionClient | undefined;
+      if (tx && state._txPending) {
+        state._txPending = false;
+        await tx.rollback();
       }
     });
   };

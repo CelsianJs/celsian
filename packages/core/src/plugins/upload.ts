@@ -2,6 +2,7 @@
 
 import { BLOCKED_KEYS } from "../body-parser.js";
 import { HttpError } from "../errors.js";
+import { mediaTypeEssence } from "../media-type.js";
 import type { CelsianReply, CelsianRequest, PluginFunction } from "../types.js";
 
 const DEFAULT_MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
@@ -99,12 +100,26 @@ function sanitizeFileName(name: string): string {
 }
 
 export interface UploadOptions {
-  /** Maximum file size in bytes (default: 10MB) */
+  /**
+   * Maximum file size in bytes (default: 10MB). The app's `bodyLimit` (1 MB by
+   * default) caps the whole request first, so a file above `bodyLimit` gets the
+   * body-limit 413 whatever this says. Raise `createApp({ bodyLimit })` to accept
+   * larger files.
+   */
   maxFileSize?: number;
   /** Maximum number of files (default: 10) */
   maxFiles?: number;
   /** Allowed MIME types (e.g. ['image/png', 'image/jpeg']). If unset, all types allowed. */
   allowedMimeTypes?: string[];
+}
+
+declare module "../types.js" {
+  interface CelsianRequest {
+    /** Files from a multipart body. Set by `upload()`, and `undefined` on routes outside its scope. */
+    files?: UploadedFile[];
+    /** The non-file fields of a multipart body. Set by `upload()`, like `files`. */
+    fields?: Record<string, string>;
+  }
 }
 
 export interface UploadedFile {
@@ -133,14 +148,14 @@ export interface UploadedFile {
  * File upload plugin that parses multipart/form-data requests.
  *
  * Populates `request.files` (array of UploadedFile) and `request.fields`
- * (record of string values) on requests with multipart content type.
+ * (record of string values) on requests with multipart content type, and
+ * sets both empty on every other request the plugin's scope sees.
  *
  * @example
  * ```ts
  * app.register(upload({ maxFileSize: 5 * 1024 * 1024 }));
  * app.post('/upload', (req) => {
- *   const files = (req as any).files as UploadedFile[];
- *   return { uploaded: files.length };
+ *   return { uploaded: req.files?.length ?? 0 };
  * });
  * ```
  */
@@ -151,11 +166,10 @@ export function upload(options: UploadOptions = {}): PluginFunction {
 
   return function uploadPlugin(app) {
     app.addHook("preHandler", async (request: CelsianRequest, _reply: CelsianReply) => {
-      const contentType = request.headers.get("content-type") ?? "";
-      if (!contentType.includes("multipart/form-data")) {
+      if (mediaTypeEssence(request.headers.get("content-type")) !== "multipart/form-data") {
         // Not a multipart request, initialize empty arrays/objects so consumers can safely check
-        (request as Record<string, unknown>).files = [];
-        (request as Record<string, unknown>).fields = Object.create(null);
+        request.files = [];
+        request.fields = Object.create(null);
         return;
       }
 
@@ -176,16 +190,16 @@ export function upload(options: UploadOptions = {}): PluginFunction {
           formData = await request.formData();
         } catch {
           // Could not parse, treat as empty
-          (request as Record<string, unknown>).files = files;
-          (request as Record<string, unknown>).fields = fields;
+          request.files = files;
+          request.fields = fields;
           return;
         }
       }
 
-      // Count and size-check every part BEFORE reading any of them into memory.
-      // Both limits used to be applied after the bytes were already buffered,
-      // so neither bounded memory. (The overall payload is still bounded by the
-      // app's bodyLimit, which is what caps the multipart body itself.)
+      // Count and size-check every part BEFORE reading any of them into memory:
+      // a limit checked after buffering would not bound memory at all. (The
+      // overall payload is bounded by the app's bodyLimit, which caps the
+      // multipart body itself.)
       let declaredFiles = 0;
       for (const [, value] of formData.entries()) {
         if (typeof value === "string") continue;
@@ -272,8 +286,8 @@ export function upload(options: UploadOptions = {}): PluginFunction {
         });
       }
 
-      (request as Record<string, unknown>).files = files;
-      (request as Record<string, unknown>).fields = fields;
+      request.files = files;
+      request.fields = fields;
     });
   };
 }

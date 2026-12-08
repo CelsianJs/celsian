@@ -1,5 +1,6 @@
 // @celsian/rpc, Router + handler execution
 
+import { exposesErrorDetails, isFormMediaType, isJsonMediaType, mediaTypeEssence } from "@celsian/core";
 import { generateOpenAPI } from "./openapi.js";
 import type {
   ContextFactory,
@@ -39,7 +40,7 @@ export interface RPCLogger {
 /**
  * When to serve `/_rpc/openapi.json` and `/_rpc/manifest.json`.
  *
- * - `"development"` (default), served unless `NODE_ENV`/`CELSIAN_ENV` is `production`
+ * - `"development"` (default), served only when `NODE_ENV`/`CELSIAN_ENV` is `"development"` or `"test"` (and neither is `"production"`); hidden when unset or on edge runtimes without `process`
  * - `true`, always served (pair with `introspectionMiddlewares`)
  * - `false`, never served
  */
@@ -92,34 +93,6 @@ export interface RPCHandlerOptions {
   logger?: RPCLogger;
 }
 
-/** Content types that are CORS-"simple" and therefore reachable by a cross-origin `<form>`. */
-const FORM_CONTENT_TYPES = ["multipart/form-data", "application/x-www-form-urlencoded"];
-
-/**
- * The MIME "essence": type/subtype, lowercased, with parameters and whitespace
- * stripped.
- *
- * A substring test is not a media-type test. `Content-Type: text/plain;
- * charset=application/json` contains the string "application/json" but is a
- * CORS-simple type a cross-origin form can send without a preflight, which is
- * the exact property the JSON requirement exists to guarantee.
- */
-function mimeEssence(contentType: string): string {
-  return (contentType.split(";", 1)[0] ?? "").trim().toLowerCase();
-}
-
-/** True for `application/json` and any structured-suffix `+json` type. */
-function isJsonEssence(essence: string): boolean {
-  return essence === "application/json" || essence.endsWith("+json");
-}
-
-function isProductionEnv(): boolean {
-  return (
-    typeof process !== "undefined" &&
-    (process.env.NODE_ENV === "production" || process.env.CELSIAN_ENV === "production")
-  );
-}
-
 /** Brand `@celsian/core` puts on `HttpError` and `ValidationError` (0.6.8+). */
 const INTENTIONAL_ERROR = Symbol.for("celsian.httpError");
 
@@ -133,11 +106,11 @@ const INTENTIONAL_ERROR = Symbol.for("celsian.httpError");
  * downgraded a 500 to their status and skipped production sanitization, so a
  * driver error went to the client with its full message (connection string
  * included). This is the rule `@celsian/core`'s error handler applies with
- * `instanceof`; this package does not depend on core, so it reads the brand
- * core sets on those two classes instead.
+ * `instanceof`; this reads the brand core sets on those two classes instead,
+ * so an error from a second copy of core still counts.
  *
  * A status outside 400-599 is rejected as well: `new Response()` throws a
- * RangeError below 200, which used to escape `handle()` as a rejection.
+ * RangeError below 200, which would escape `handle()` as a rejection.
  */
 function intentionalStatus(error: unknown): number | undefined {
   if (!(error instanceof Error) || !isCelsianHttpError(error)) return undefined;
@@ -146,7 +119,7 @@ function intentionalStatus(error: unknown): number | undefined {
 }
 
 function isCelsianHttpError(error: Error): boolean {
-  if ((error as unknown as Record<symbol, unknown>)[INTENTIONAL_ERROR] === true) return true;
+  if (Reflect.get(error, INTENTIONAL_ERROR) === true) return true;
   // `@celsian/core` before 0.6.8 sets no brand. Nothing ties this package's
   // version to core's, so recognise the older classes by their chain (an
   // `HttpError` or `ValidationError` that extends `CelsianError`) rather than
@@ -250,7 +223,7 @@ export class RPCHandler {
 
   /** Whether the introspection endpoints may be served in this process. */
   private introspectionEnabled(): boolean {
-    if (this.introspection === "development") return !isProductionEnv();
+    if (this.introspection === "development") return exposesErrorDetails();
     return this.introspection;
   }
 
@@ -294,10 +267,12 @@ export class RPCHandler {
    */
   private async parseBody(request: Request, proc: ProcedureDefinition): Promise<Response | { input: unknown }> {
     // Prefer pre-parsed body from CelsianApp (body stream already consumed)
-    const preParsed = (request as unknown as Record<string, unknown>).parsedBody;
+    const preParsed: unknown = Reflect.get(request, "parsedBody");
     const contentType = request.headers.get("content-type") ?? "";
-    const essence = mimeEssence(contentType);
-    const isForm = FORM_CONTENT_TYPES.includes(essence);
+    // The essence, never a substring: `text/plain; charset=application/json` is
+    // text/plain, which a cross-origin page can send without a preflight.
+    const essence = mediaTypeEssence(contentType);
+    const isForm = isFormMediaType(essence);
 
     if (isForm) {
       if (!proc.allowFormData) {
@@ -312,7 +287,7 @@ export class RPCHandler {
 
     // text/plain is CORS-simple too, and an empty content-type would otherwise
     // reach a no-input mutation. Anything that is not JSON is refused.
-    if (!isJsonEssence(essence)) {
+    if (!isJsonMediaType(essence)) {
       return this.errorResponse(
         415,
         "UNSUPPORTED_MEDIA_TYPE",
@@ -424,8 +399,8 @@ export class RPCHandler {
     }
 
     if (this.introspectionMiddlewares.length > 0) {
-      const ctx = await this.contextFactory(request);
       try {
+        const ctx = await this.contextFactory(request);
         await this.runChain(this.introspectionMiddlewares, ctx, async () => undefined);
       } catch (error) {
         return this.handleError(error, rpcPath);
@@ -459,7 +434,7 @@ export class RPCHandler {
     // messages/codes can disclose stack details, file paths, connection
     // strings or query fragments. Mirrors @celsian/core's error-handler
     // sanitization. Intentional HttpErrors below 500 pass through unchanged.
-    if (isProductionEnv() && status >= 500) {
+    if (!exposesErrorDetails() && status >= 500) {
       return this.errorResponse(status, "INTERNAL_ERROR", "Internal error");
     }
 
@@ -481,8 +456,8 @@ export class RPCHandler {
     let index = 0;
 
     const next = async (): Promise<unknown> => {
-      if (index < middlewares.length) {
-        const mw = middlewares[index++]!;
+      const mw = middlewares[index++];
+      if (mw !== undefined) {
         return mw({ ctx, next });
       }
       return terminal();

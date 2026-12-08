@@ -1,38 +1,35 @@
 // @celsian/cli -- celsian routes command
 
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
-import { AppProbeError, probeApp } from "../utils/app-entry.js";
+import { relative } from "node:path";
+import { probeApp, type RouteInfo } from "../utils/app-entry.js";
+import { printJson, probeError, resolveEntry } from "../utils/cli-error.js";
 import { logger } from "../utils/logger.js";
 
-export async function routesCommand(entry?: string): Promise<void> {
-  const entryPath = entry ?? "src/index.ts";
-  const cwd = process.cwd();
-  const fullEntry = resolve(cwd, entryPath);
+export interface RoutesOptions {
+  /** Print `{ ok, entry, export, routes }` as JSON instead of a table. */
+  json?: boolean;
+}
 
-  if (!existsSync(fullEntry)) {
-    logger.error(`Entry file not found: ${entryPath}`);
-    logger.dim("Usage: celsian routes [entry] (default: src/index.ts)");
-    return;
+/**
+ * Print the route table of the app exported by `entry` (default: the first of
+ * src/index.ts, src/app.ts, src/server.ts, index.ts that exists).
+ * Throws CliError when the entry is missing or exports no app.
+ */
+export async function routesCommand(entry?: string, options: RoutesOptions = {}): Promise<void> {
+  const cwd = process.cwd();
+  const entryPath = resolveEntry(cwd, entry);
+
+  let routes: RouteInfo[];
+  let exportName: string;
+  try {
+    ({ routes, exportName } = await probeApp(entryPath, cwd));
+  } catch (error) {
+    throw probeError(error, cwd, entryPath);
   }
 
-  let routes: Array<{ method: string; url: string; kind: string }>;
-  try {
-    routes = probeApp(fullEntry, cwd).routes;
-  } catch (error) {
-    if (!(error instanceof AppProbeError)) throw error;
-    switch (error.failure.reason) {
-      case "no-app":
-        logger.error('Could not find a CelsianApp export. Export your app as default or named "app".');
-        return;
-      case "bad-output":
-        logger.error("Failed to parse route data from app. Make sure your app exports routes via getRoutes().");
-        return;
-      default:
-        logger.error(`Failed to load app from ${entryPath}:`);
-        console.error(error.failure.detail);
-        return;
-    }
+  if (options.json) {
+    printJson({ ok: true, entry: relative(cwd, entryPath), export: exportName, routes });
+    return;
   }
 
   if (routes.length === 0) {
@@ -40,16 +37,19 @@ export async function routesCommand(entry?: string): Promise<void> {
     return;
   }
 
-  // Print as table
   const methodWidth = 7;
   const urlWidth = Math.max(4, ...routes.map((r) => r.url.length));
+  const kindWidth = Math.max(4, ...routes.map((r) => r.kind.length));
 
   console.log("");
-  console.log(`  ${"METHOD".padEnd(methodWidth)}  ${"URL".padEnd(urlWidth)}  KIND`);
-  console.log(`  ${"─".repeat(methodWidth)}  ${"─".repeat(urlWidth)}  ${"─".repeat(10)}`);
+  console.log(`  ${"METHOD".padEnd(methodWidth)}  ${"URL".padEnd(urlWidth)}  ${"KIND".padEnd(kindWidth)}  SCHEMAS`);
+  console.log(`  ${"─".repeat(methodWidth)}  ${"─".repeat(urlWidth)}  ${"─".repeat(kindWidth)}  ${"─".repeat(7)}`);
 
   for (const route of routes) {
-    console.log(`  ${route.method.padEnd(methodWidth)}  ${route.url.padEnd(urlWidth)}  ${route.kind}`);
+    const schemas = route.schemas.length > 0 ? route.schemas.join(", ") : "-";
+    console.log(
+      `  ${route.method.padEnd(methodWidth)}  ${route.url.padEnd(urlWidth)}  ${route.kind.padEnd(kindWidth)}  ${schemas}`,
+    );
   }
 
   console.log("");

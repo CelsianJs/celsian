@@ -42,7 +42,10 @@
     "http"
   ],
   "sideEffects": false,
-  "dependencies": {
+  "peerDependencies": {
+    "@celsian/core": "workspace:^"
+  },
+  "devDependencies": {
     "@celsian/core": "workspace:*"
   }
 }

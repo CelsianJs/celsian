@@ -653,15 +653,17 @@ describe("Realism Audit — Adapter Compatibility", () => {
 
 describe("Realism Audit — Live Server", () => {
   let closeServer: () => Promise<void>;
-  const PORT = 49152 + Math.floor(Math.random() * 10000);
-  const BASE = `http://127.0.0.1:${PORT}`;
+  // Port 0: the OS picks a free port, so a busy machine cannot fail the bind.
+  let BASE = "";
 
   beforeAll(async () => {
     const { app } = buildApp();
     const result = await serve(app, {
-      port: PORT,
+      port: 0,
       host: "127.0.0.1",
-      onReady: () => {},
+      onReady: ({ port }) => {
+        BASE = `http://127.0.0.1:${port}`;
+      },
     });
     closeServer = result.close;
   });

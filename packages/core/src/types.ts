@@ -10,16 +10,19 @@ import type { InferOutput } from "@celsian/schema";
  * Examples:
  *   ExtractRouteParams<'/users/:id'>           → { id: string }
  *   ExtractRouteParams<'/users/:id/posts/:pid'> → { id: string; pid: string }
- *   ExtractRouteParams<'/static/*'>             → { '*': string }
+ *   ExtractRouteParams<'/static/*'>            → { '*': string }
+ *   ExtractRouteParams<'/static/*path'>        → { path: string }
  *   ExtractRouteParams<'/no-params'>            → {}
  */
 export type ExtractRouteParams<T extends string> = T extends `${string}:${infer Param}/${infer Rest}`
   ? { [K in Param | keyof ExtractRouteParams<`/${Rest}`>]: string }
   : T extends `${string}:${infer Param}`
     ? { [K in Param]: string }
-    : T extends `${string}*`
-      ? { "*": string }
-      : {};
+    : T extends `${string}/*${infer Name}`
+      ? { [K in Name extends "" ? "*" : Name]: string }
+      : T extends "*"
+        ? { "*": string }
+        : Record<never, never>;
 
 // ─── Hook Types ───
 
@@ -112,6 +115,12 @@ export interface CelsianReply {
   /** Allow plugin-added properties */
   [key: string]: unknown;
   status(code: number): CelsianReply;
+  /**
+   * Set a response header. CR and LF are removed from the value, and spaces and
+   * tabs at either end are trimmed. A value with any other control character
+   * (HTAB aside), DEL, or a character above U+00FF throws, so the request
+   * fails with the app's 500 instead of sending a header no runtime accepts.
+   */
   header(key: string, value: string): CelsianReply;
   headers: Record<string, string>;
   statusCode: number;
@@ -188,8 +197,13 @@ export type ResponseSchemaMap = Record<number, unknown> & { default?: unknown };
  */
 export type RouteResponseSchema = ResponseSchemaMap | object;
 
+/** Identifies a registered OpenAPI document handler across copies of core. */
+export const OPENAPI_DOCUMENT = Symbol.for("@celsian/core/openapi-document");
+
 /** Declarative documentation only; authentication still requires runtime hooks. */
 export interface RouteOpenAPIOptions {
+  /** Leave this route out of generated OpenAPI documents. The CORS preflight routes set it. */
+  hidden?: boolean;
   description?: string;
   /** Named schemes declared in openapi({ securitySchemes }). [] means no auth. */
   security?: Array<Record<string, string[]>>;
@@ -218,13 +232,27 @@ export interface RouteOpenAPIOptions {
  */
 export type InferQuery<TQuery> = unknown extends TQuery ? Record<string, string | string[]> : InferOutput<TQuery>;
 
+/** Infer validated params from their schema, or raw params from the URL. */
+export type InferParams<TUrl extends string, TParamsSchema> = TParamsSchema extends undefined | null
+  ? ExtractRouteParams<TUrl>
+  : InferOutput<TParamsSchema>;
+
+// The direct T reference infers the supplied schema. The default preserves
+// callers that explicitly pass only the older body/query type arguments.
+type ParamsSchemaOption<T> = T | ([T] extends [undefined] ? unknown : never);
+
 /** Schema options for route registration with type inference */
-export interface RouteSchemaOptions<TBody = unknown, TQuery = unknown, TParams = Record<string, string>> {
+export interface RouteSchemaOptions<
+  TBody = unknown,
+  TQuery = unknown,
+  TParams = Record<string, string>,
+  TParamsSchema = unknown,
+> {
   openapi?: RouteOpenAPIOptions;
   schema?: {
     body?: TBody;
     querystring?: TQuery;
-    params?: unknown;
+    params?: ParamsSchemaOption<TParamsSchema>;
     response?: RouteResponseSchema;
   };
   /**
@@ -293,6 +321,7 @@ export interface TypedRouteOptions<
   TQuery = unknown,
   TUrl extends string = string,
   TParams = ExtractRouteParams<TUrl>,
+  TParamsSchema = unknown,
 > {
   openapi?: RouteOpenAPIOptions;
   method: RouteMethod | RouteMethod[];
@@ -304,7 +333,7 @@ export interface TypedRouteOptions<
   schema?: {
     body?: TBody;
     querystring?: TQuery;
-    params?: unknown;
+    params?: ParamsSchemaOption<TParamsSchema>;
     response?: RouteResponseSchema;
   };
   /** Route-specific hooks */
@@ -343,8 +372,19 @@ export interface RouteHooks {
 export type PluginFunction = (app: PluginContext, options: Record<string, unknown>) => void | Promise<void>;
 
 export interface PluginOptions {
+  /**
+   * Mount the plugin under this path. A prefixed plugin is encapsulated: its
+   * hooks and decorations apply only to routes inside the prefix. Only a prefix
+   * scopes a plugin.
+   */
   prefix?: string;
-  /** If false, plugin hooks/decorations affect parent scope (default: true) */
+  /**
+   * Without a prefix a plugin is app-wide either way: its hooks apply to every
+   * route in the scope it was registered into, including routes added later.
+   * `false` runs the plugin directly in that scope and says so explicitly; it
+   * cannot be combined with `prefix` (register() throws). `true`, the default,
+   * does not scope an unprefixed plugin.
+   */
   encapsulate?: boolean;
 }
 
@@ -352,72 +392,74 @@ export interface PluginContext {
   register(plugin: PluginFunction, options?: PluginOptions): Promise<void>;
   // Typed overload first: overload resolution picks the first match, and the
   // untyped RouteOptions signature would otherwise erase schema inference.
-  route<TBody, TQuery, TUrl extends string>(options: TypedRouteOptions<TBody, TQuery, TUrl>): void;
+  route<TBody, TQuery, TUrl extends string, TParamsSchema = undefined>(
+    options: TypedRouteOptions<TBody, TQuery, TUrl, InferParams<TUrl, TParamsSchema>, TParamsSchema>,
+  ): void;
   route(options: RouteOptions): void;
 
   // Overloaded: (path, handler) for backwards compat, (path, options, handler) for typed schemas
   get<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  get<T extends string, TBody, TQuery>(
+  get<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  get<T extends string, TBody, TQuery>(
+  get<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
 
   post<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  post<T extends string, TBody, TQuery>(
+  post<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  post<T extends string, TBody, TQuery>(
+  post<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
 
   put<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  put<T extends string, TBody, TQuery>(
+  put<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  put<T extends string, TBody, TQuery>(
+  put<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
 
   patch<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  patch<T extends string, TBody, TQuery>(
+  patch<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  patch<T extends string, TBody, TQuery>(
+  patch<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
 
   delete<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  delete<T extends string, TBody, TQuery>(
+  delete<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  delete<T extends string, TBody, TQuery>(
+  delete<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
 
@@ -507,9 +549,22 @@ export interface CelsianAppOptions {
    * always honored when `trustProxy` is enabled.
    */
   trustedHosts?: string[];
+  /**
+   * How the router treats request paths: `ignoreTrailingSlash` (default
+   * `true`, `/users/` matches `/users`) and `strictParams` (default `false`;
+   * `true` answers 400 `INVALID_PATH_PARAM` for a param that decodes to a
+   * value containing `/`, `\` or NUL).
+   *
+   * @example
+   * createApp({ router: { ignoreTrailingSlash: false, strictParams: true } })
+   */
+  router?: import("./router.js").RouterOptions;
   /** Enable structured logging. true = default logger, or pass Logger instance */
   logger?: boolean | import("./logger.js").Logger;
-  /** Max request body size in bytes (default: 1MB). Set to 0 to disable. */
+  /**
+   * Max bytes read by built-in and registered body parsers (default: 1 MiB).
+   * Set to 0 to disable. Application code reading other media types must enforce its own limit.
+   */
   bodyLimit?: number;
   /** Per-request timeout in ms (default: 30000). Set to 0 to disable. */
   requestTimeout?: number;

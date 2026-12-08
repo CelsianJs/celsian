@@ -6,9 +6,8 @@
 // Locally they fall back to redis://127.0.0.1:6379 and skip with a loud notice.
 
 import Redis from "ioredis";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { QueueMessage } from "../src/index.js";
-import { RedisQueue } from "../src/index.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type QueueMessage, RedisQueue, type RedisQueueOptions } from "../src/index.js";
 
 const REDIS_URL = process.env.REDIS_URL ?? "redis://127.0.0.1:6379";
 const IN_CI = Boolean(process.env.CI);
@@ -58,13 +57,59 @@ const describeRedis = reachable ? describe : describe.skip;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** The ioredis commands RedisQueue sends. */
+const QUEUE_COMMANDS = new Set([
+  "eval",
+  "lpush",
+  "rpush",
+  "rpop",
+  "lrem",
+  "lrange",
+  "lindex",
+  "llen",
+  "zadd",
+  "zcard",
+  "hset",
+  "hdel",
+  "ltrim",
+  "del",
+]);
+
+/**
+ * A real Redis client whose N-th queue command, counted from failCall(N),
+ * rejects as a dropped connection would. failCall(0) disarms it.
+ */
+function flakyClient(): { client: Redis; failCall: (n: number) => void } {
+  const real = new Redis(REDIS_URL);
+  let failAt = 0;
+  let calls = 0;
+  const client = new Proxy(real, {
+    get(target, key) {
+      const value = Reflect.get(target, key);
+      if (typeof value !== "function") return value;
+      if (typeof key !== "string" || !QUEUE_COMMANDS.has(key)) return value.bind(target);
+      return async (...args: unknown[]) => {
+        if (failAt > 0 && ++calls === failAt) throw new Error("simulated connection reset");
+        return Reflect.apply(value, target, args);
+      };
+    },
+  });
+  return {
+    client,
+    failCall(n: number) {
+      failAt = n;
+      calls = 0;
+    },
+  };
+}
+
 let prefixCounter = 0;
 
 describeRedis("RedisQueue (real Redis)", () => {
   let prefix: string;
   let queues: RedisQueue[];
 
-  const makeQueue = (options: { visibilityTimeout?: number } = {}): RedisQueue => {
+  const makeQueue = (options: Pick<RedisQueueOptions, "maxDeadLetters" | "visibilityTimeout"> = {}): RedisQueue => {
     const q = new RedisQueue({ url: REDIS_URL, prefix, ...options });
     queues.push(q);
     return q;
@@ -136,6 +181,34 @@ describeRedis("RedisQueue (real Redis)", () => {
       expect(retried?.attempt).toBe(1);
     });
 
+    it.each([
+      [1, 0],
+      [2, 0],
+      [3, 0],
+      [1, 1000],
+      [2, 1000],
+      [3, 1000],
+    ])("a nack whose Redis command %i fails (delay %i) loses nothing", async (failAt, delay) => {
+      makeQueue(); // flushed and closed by afterEach
+      const flaky = flakyClient();
+      const queue = new RedisQueue({ client: flaky.client, prefix, visibilityTimeout: 100 });
+      await queue.push(message("nack-fault"));
+      const job = await queue.pop();
+      expect(job?.id).toBe("nack-fault");
+
+      flaky.failCall(failAt);
+      await queue.nack("nack-fault", delay, job?.leaseToken).catch(() => undefined);
+      flaky.failCall(0);
+
+      // A failed nack leaves the delivery in flight under its lease, and the
+      // reaper hands it out again once the lease expires.
+      await sleep(150);
+      await queue.reap();
+      expect(await queue.inFlightSize()).toBe(0);
+      expect(await queue.size()).toBe(1);
+      await flaky.client.quit();
+    });
+
     it("records failure history across nacks", async () => {
       const queue = makeQueue();
       await queue.push(message("msg-hist"));
@@ -181,7 +254,7 @@ describeRedis("RedisQueue (real Redis)", () => {
       const requeued = await queue.pop();
 
       expect(requeued?.input).toEqual(input);
-      expect(Array.isArray((requeued!.input as { emptyArray: unknown }).emptyArray)).toBe(true);
+      expect(Array.isArray((requeued?.input as { emptyArray: unknown } | undefined)?.emptyArray)).toBe(true);
     });
   });
 
@@ -373,6 +446,413 @@ describeRedis("RedisQueue (real Redis)", () => {
     });
   });
 
+  describe("destination write recovery", () => {
+    let fixture: Redis;
+
+    beforeEach(() => {
+      fixture = new Redis(REDIS_URL);
+    });
+
+    afterEach(() => {
+      fixture.disconnect();
+    });
+
+    function key(suffix: string): string {
+      return `${prefix}:${suffix}`;
+    }
+
+    function deadLetter(job: QueueMessage) {
+      return { message: job, error: "failed", failures: [], deadLetteredAt: Date.now() };
+    }
+
+    it.each([true, false])("keeps an unacknowledged job when lease cleanup is rejected (token: %s)", async (leased) => {
+      const queue = makeQueue();
+      await queue.push(message("ack"));
+      const job = await queue.pop();
+      const token = leased ? job?.leaseToken : undefined;
+      const expiry = await fixture.hgetall(key("leases"));
+      await fixture.set(key("leases"), "incompatible fixture data");
+
+      await expect(queue.ack("ack", token)).rejects.toThrow("WRONGTYPE");
+      expect(await queue.inFlightSize()).toBe(1);
+
+      await fixture.del(key("leases"));
+      await fixture.hset(key("leases"), expiry);
+      await queue.ack("ack", token);
+      expect(await queue.inFlightSize()).toBe(0);
+      expect(await queue.pop()).toBeNull();
+    });
+
+    it("keeps the oldest job pending when the lease metadata write is rejected", async () => {
+      const queue = makeQueue();
+      await queue.push(message("first"));
+      await queue.push(message("second"));
+      await fixture.set(key("leases"), "incompatible fixture data");
+
+      await expect(queue.pop()).rejects.toThrow("WRONGTYPE");
+      expect(await queue.size()).toBe(2);
+      expect(await queue.inFlightSize()).toBe(0);
+
+      await fixture.del(key("leases"));
+      expect(await queue.pop()).toMatchObject({ id: "first", attempt: 0, deliveries: 1 });
+      expect(await queue.pop()).toMatchObject({ id: "second", attempt: 0, deliveries: 1 });
+      expect(await queue.pop()).toBeNull();
+    });
+
+    it.each([
+      ["pending", 0],
+      ["delayed", 100],
+    ])("keeps the same lease when a nack write to %s is rejected", async (destination, delay) => {
+      const queue = makeQueue();
+      await queue.push(message("retry", { input: { values: [] } }));
+      const job = await queue.pop();
+      const token = job?.leaseToken;
+      expect(token).toBeTruthy();
+      await fixture.set(key(destination), "incompatible fixture data");
+
+      await expect(queue.nack("retry", delay, token)).rejects.toThrow("WRONGTYPE");
+      expect(await queue.inFlightSize()).toBe(1);
+      expect(await queue.extend("retry", token as string)).toBe(true);
+
+      await fixture.del(key(destination));
+      const failure = { attempt: 0, error: "failed", failedAt: Date.now() };
+      await Promise.all([queue.nack("retry", delay, token, failure), queue.nack("retry", delay, token, failure)]);
+      expect(await queue.size()).toBe(1);
+      expect(await queue.inFlightSize()).toBe(0);
+      if (delay > 0) await sleep(delay + 20);
+      expect(await queue.pop()).toMatchObject({
+        id: "retry",
+        input: { values: [] },
+        attempt: 1,
+        deliveries: 2,
+        failures: [failure],
+      });
+      expect(await queue.pop()).toBeNull();
+    });
+
+    it("keeps a due job scheduled when promotion to pending is rejected", async () => {
+      const queue = makeQueue();
+      await queue.push(message("scheduled", { availableAt: Date.now() + 100 }));
+      await fixture.set(key("pending"), "incompatible fixture data");
+      await sleep(120);
+
+      await expect(queue.pop()).rejects.toThrow("WRONGTYPE");
+      expect(await fixture.zcard(key("delayed"))).toBe(1);
+
+      await fixture.del(key("pending"));
+      expect(await queue.pop()).toMatchObject({ id: "scheduled", attempt: 0, deliveries: 1 });
+      expect(await queue.pop()).toBeNull();
+    });
+
+    it("keeps the lease until staging succeeds", async () => {
+      const queue = makeQueue();
+      await queue.push(message("expired"));
+      const job = await queue.pop();
+      const token = job?.leaseToken as string;
+      expect(await queue.extend("expired", token, 0)).toBe(true);
+      await fixture.set(key("reclaim"), "incompatible fixture data");
+
+      await expect(queue.reap()).rejects.toThrow("WRONGTYPE");
+      expect(await queue.inFlightSize()).toBe(1);
+      expect(await queue.extend("expired", token, 0)).toBe(true);
+
+      await fixture.del(key("reclaim"));
+      expect(await queue.reap()).toBe(1);
+      expect(await queue.pop()).toMatchObject({ id: "expired", attempt: 1, deliveries: 2 });
+      expect(await queue.pop()).toBeNull();
+    });
+
+    it.each([
+      ["pending", 3],
+      ["dead", 0],
+    ])("keeps an expired job staged when its write to %s is rejected", async (destination, maxRetries) => {
+      const queue = makeQueue({ maxDeadLetters: 1 });
+      await queue.push(message("expired", { maxRetries }));
+      const job = await queue.pop();
+      expect(await queue.extend("expired", job?.leaseToken as string, 0)).toBe(true);
+      await fixture.set(key(destination), "incompatible fixture data");
+
+      await expect(queue.reap()).rejects.toThrow("WRONGTYPE");
+      expect(await queue.inFlightSize()).toBe(0);
+      expect(await fixture.llen(key("reclaim"))).toBe(1);
+
+      await fixture.del(key(destination));
+      if (maxRetries === 0) await queue.deadLetter(deadLetter(message("older")));
+      expect(await queue.reap()).toBe(1);
+      expect(await queue.reap()).toBe(0);
+      if (maxRetries === 0) {
+        expect(await queue.listDeadLetters()).toMatchObject([
+          { message: { id: "expired", attempt: 1, deliveries: 1 }, failures: [{ attempt: 0 }] },
+        ]);
+        expect(await queue.pop()).toBeNull();
+      } else {
+        expect(await queue.pop()).toMatchObject({ id: "expired", attempt: 1, deliveries: 2 });
+        expect(await queue.pop()).toBeNull();
+      }
+    });
+
+    it("keeps the current lease when dead-letter insertion is rejected", async () => {
+      const queue = makeQueue();
+      await queue.push(message("failed"));
+      const job = await queue.pop();
+      const entry = deadLetter(job as QueueMessage);
+      await fixture.set(key("dead"), "incompatible fixture data");
+
+      await expect(queue.deadLetter(entry, job?.leaseToken)).rejects.toThrow("WRONGTYPE");
+      expect(await queue.inFlightSize()).toBe(1);
+      expect(await queue.extend("failed", job?.leaseToken as string)).toBe(true);
+
+      await fixture.del(key("dead"));
+      await queue.deadLetter(entry, job?.leaseToken);
+      expect(await queue.inFlightSize()).toBe(0);
+      expect(await queue.listDeadLetters()).toEqual([entry]);
+    });
+
+    it.each(["single", "bulk"])("keeps dead letters when a %s redrive write is rejected", async (mode) => {
+      const queue = makeQueue();
+      const oldest = deadLetter(message("oldest", { attempt: 4, deliveries: 5 }));
+      const newest = deadLetter(message("newest"));
+      await queue.deadLetter(oldest);
+      await queue.deadLetter(newest);
+      await fixture.set(key("pending"), "incompatible fixture data");
+      const redrive = () => (mode === "single" ? queue.redriveDeadLetter("oldest") : queue.redriveDeadLetters(1));
+
+      await expect(redrive()).rejects.toThrow("WRONGTYPE");
+      expect(await queue.listDeadLetters()).toEqual([newest, oldest]);
+
+      await fixture.del(key("pending"));
+      expect(await redrive()).toBe(mode === "single" ? true : 1);
+      expect(await queue.listDeadLetters()).toEqual([newest]);
+      expect(await queue.pop()).toMatchObject({ id: "oldest", attempt: 0, deliveries: 1 });
+      expect(await queue.pop()).toBeNull();
+    });
+  });
+
+  // Use only on a disposable server. The worker user has queue commands
+  // and its test prefix, while the fixture controls which command is denied.
+  describe.skipIf(!IN_CI && !process.env.CELSIAN_TEST_REDIS_ACL)("rejected cleanup commands", () => {
+    let admin: Redis;
+    let worker: Redis;
+    let queue: RedisQueue;
+    let user: string;
+
+    const key = (suffix: string) => `${prefix}:${suffix}`;
+    const rejectCleanup = async (command: string, move: () => Promise<unknown>) => {
+      await admin.acl("SETUSER", user, `-${command}`);
+      await expect(move()).rejects.toThrow(/ACL failure|NOPERM|can't (call|run) this command/i);
+      await admin.acl("SETUSER", user, `+${command}`);
+    };
+    const consumeOnce = async (id: string, attempt = 0) => {
+      const competitor = makeQueue();
+      const deliveries = await Promise.all([queue.pop(), competitor.pop(), queue.pop(), competitor.pop()]);
+      expect(deliveries.filter(Boolean)).toEqual([expect.objectContaining({ id, attempt })]);
+      await Promise.all(deliveries.map((job) => (job ? queue.ack(job.id, job.leaseToken) : undefined)));
+      expect(await queue.size()).toBe(0);
+      expect(await queue.inFlightSize()).toBe(0);
+      expect(await competitor.pop()).toBeNull();
+    };
+    const dead = (job: QueueMessage) => ({ message: job, error: "failed", failures: [], deadLetteredAt: 1 });
+
+    beforeEach(async () => {
+      admin = new Redis(REDIS_URL);
+      user = prefix;
+      await admin.acl(
+        "SETUSER",
+        user,
+        "reset",
+        "on",
+        "nopass",
+        `~${prefix}:*`,
+        "-@all",
+        "+ping",
+        "+eval",
+        "+lrange",
+        "+lindex",
+        "+lpush",
+        "+rpop",
+        "+lrem",
+        "+llen",
+        "+ltrim",
+        "+hget",
+        "+hset",
+        "+hdel",
+        "+zadd",
+        "+zcard",
+        "+zrangebyscore",
+        "+zrem",
+      );
+      worker = new Redis(REDIS_URL, { username: user, enableReadyCheck: false });
+      queue = new RedisQueue({ client: worker, prefix, maxDeadLetters: 1 });
+      makeQueue(); // flush via the fixture's unrestricted connection
+    });
+
+    afterEach(async () => {
+      worker?.disconnect();
+      if (admin) {
+        try {
+          await admin.acl("DELUSER", user);
+        } finally {
+          admin.disconnect();
+        }
+      }
+    });
+
+    it("promotes a scheduled job once after delayed cleanup is restored", async () => {
+      await queue.push(message("scheduled", { availableAt: Date.now() + 60_000 }));
+      const [scheduled] = await admin.zrange(key("delayed"), 0, -1);
+      await admin.zadd(key("delayed"), 0, scheduled as string);
+
+      await rejectCleanup("zrem", () => queue.pop());
+      expect(await queue.size()).toBe(1);
+      expect(await admin.zcard(key("delayed"))).toBe(1);
+      await consumeOnce("scheduled");
+    });
+
+    it("keeps a pending job and leaves no unowned lease when its pop is rejected", async () => {
+      await queue.push(message("pending"));
+      await rejectCleanup("rpop", () => queue.pop());
+      expect(await queue.size()).toBe(1);
+      expect(await queue.inFlightSize()).toBe(0);
+      expect(await admin.hlen(key("leases"))).toBe(0);
+      await consumeOnce("pending");
+    });
+
+    it.each(["lrem", "hdel"])("keeps ownership when %s is rejected during ack and nack", async (command) => {
+      await queue.push(message("active"));
+      const job = await queue.pop();
+      const token = job?.leaseToken as string;
+      const leases = await admin.hgetall(key("leases"));
+
+      await rejectCleanup(command, () => queue.ack("active", token));
+      await rejectCleanup(command, () => queue.nack("active", 0, token));
+      expect(await queue.size()).toBe(0);
+      expect(await queue.inFlightSize()).toBe(1);
+      expect(await admin.hgetall(key("leases"))).toEqual(leases);
+      await queue.nack("active", 0, token);
+      await consumeOnce("active", 1);
+    });
+
+    it("keeps an expired lease in processing until staging can release it", async () => {
+      await queue.push(message("expired"));
+      const job = await queue.pop();
+      expect(await queue.extend("expired", job?.leaseToken as string, 0)).toBe(true);
+      const leases = await admin.hgetall(key("leases"));
+
+      await rejectCleanup("hdel", () => queue.reap());
+      expect(await queue.inFlightSize()).toBe(1);
+      expect(await admin.hgetall(key("leases"))).toEqual(leases);
+      expect(await admin.llen(key("reclaim"))).toBe(0);
+      await consumeOnce("expired", 1);
+    });
+
+    it("keeps a retry staged when reclaim cleanup is rejected", async () => {
+      await queue.push(message("staged"));
+      const job = await queue.pop();
+      expect(await queue.extend("staged", job?.leaseToken as string, 0)).toBe(true);
+      await admin.set(key("pending"), "incompatible fixture data");
+      await expect(queue.reap()).rejects.toThrow("WRONGTYPE");
+      await admin.del(key("pending"));
+
+      await rejectCleanup("lrem", () => queue.reap());
+      expect(await queue.size()).toBe(0);
+      expect(await admin.llen(key("reclaim"))).toBe(1);
+      await consumeOnce("staged", 1);
+    });
+
+    it.each(["ltrim", "lrem", "hdel"])(
+      "keeps the lease and dead list when %s rejects explicit dead-lettering",
+      async (command) => {
+        await queue.deadLetter(dead(message("retained")));
+        await queue.push(message("active"));
+        const job = (await queue.pop()) as QueueMessage;
+
+        await rejectCleanup(command, () => queue.deadLetter(dead(job), job.leaseToken));
+        expect(await queue.inFlightSize()).toBe(1);
+        expect(await queue.listDeadLetters()).toMatchObject([{ message: { id: "retained" } }]);
+        expect(await queue.extend(job.id, job.leaseToken as string)).toBe(true);
+        await queue.deadLetter(dead(job), job.leaseToken);
+        expect(await queue.inFlightSize()).toBe(0);
+        expect(await queue.listDeadLetters()).toEqual([dead(job)]);
+      },
+    );
+
+    it("keeps an exhausted job staged and the dead list capped when trim is rejected", async () => {
+      await queue.deadLetter(dead(message("retained")));
+      await queue.push(message("exhausted", { maxRetries: 0 }));
+      const job = await queue.pop();
+      expect(await queue.extend("exhausted", job?.leaseToken as string, 0)).toBe(true);
+
+      await rejectCleanup("ltrim", () => queue.reap());
+      expect(await queue.deadLetterSize()).toBe(1);
+      expect((await queue.listDeadLetters())[0]?.message.id).toBe("retained");
+      expect(await admin.llen(key("reclaim"))).toBe(1);
+      const competitor = makeQueue({ maxDeadLetters: 1 });
+      const counts = await Promise.all([queue.reap(), competitor.reap()]);
+      expect(counts.sort()).toEqual([0, 1]);
+      expect(await queue.deadLetterSize()).toBe(1);
+      expect((await queue.listDeadLetters())[0]?.message.id).toBe("exhausted");
+      expect(await admin.llen(key("reclaim"))).toBe(0);
+    });
+
+    it("keeps a dead letter until redrive can remove it", async () => {
+      await queue.deadLetter(dead(message("redrive")));
+      await rejectCleanup("lrem", () => queue.redriveDeadLetter("redrive"));
+      expect(await queue.size()).toBe(0);
+      expect(await queue.deadLetterSize()).toBe(1);
+      expect(await queue.redriveDeadLetters(1)).toBe(1);
+      expect(await queue.deadLetterSize()).toBe(0);
+      await consumeOnce("redrive");
+    });
+  });
+
+  it("verifies the lease again when its list position changes before nack", async () => {
+    const competitor = makeQueue();
+    const client = new Redis(REDIS_URL);
+    const queue = new RedisQueue({ client, prefix });
+    try {
+      await queue.push(message("retry"));
+      const delivery = await queue.pop();
+      await competitor.push(message("other"));
+      const lrange = client.lrange.bind(client);
+      vi.spyOn(client, "lrange").mockImplementationOnce(async () => {
+        const entries = await lrange(`${prefix}:processing`, 0, -1);
+        expect(await competitor.pop()).toMatchObject({ id: "other" });
+        return entries;
+      });
+      await queue.nack("retry", 0, delivery?.leaseToken);
+      expect(await queue.inFlightSize()).toBe(1);
+      expect(await queue.pop()).toMatchObject({ id: "retry", attempt: 1 });
+      expect(await queue.pop()).toBeNull();
+    } finally {
+      client.disconnect();
+    }
+  });
+
+  it("does not enqueue a second retry after losing a committed nack reply", async () => {
+    makeQueue();
+    const client = new Redis(REDIS_URL);
+    const queue = new RedisQueue({ client, prefix });
+    try {
+      await queue.push(message("retry"));
+      const job = await queue.pop();
+      const evaluate = client.eval.bind(client);
+      vi.spyOn(client, "eval").mockImplementationOnce(async (...args) => {
+        await Reflect.apply(evaluate, client, args);
+        throw new Error("simulated lost reply");
+      });
+
+      await expect(queue.nack("retry", 0, job?.leaseToken)).rejects.toThrow("simulated lost reply");
+      await queue.nack("retry", 0, job?.leaseToken);
+      const retry = await queue.pop();
+      expect(retry).toMatchObject({ id: "retry", attempt: 1, deliveries: 2 });
+      await queue.ack("retry", retry?.leaseToken);
+      expect(await queue.inFlightSize()).toBe(0);
+      expect(await queue.pop()).toBeNull();
+    } finally {
+      client.disconnect();
+    }
+  });
+
   describe("dead-letter queue", () => {
     it("dead-letters a message that exhausts its retry budget on lease expiry", async () => {
       const queue = makeQueue({ visibilityTimeout: 60 });
@@ -413,6 +893,23 @@ describeRedis("RedisQueue (real Redis)", () => {
       expect(entry?.failures).toHaveLength(1);
     });
 
+    it("lists retained dead letters newest first and honors the limit", async () => {
+      const queue = makeQueue({ maxDeadLetters: 2 });
+      for (const id of ["oldest", "older", "newest"]) {
+        await queue.deadLetter({
+          message: message(id),
+          error: "task failed",
+          failures: [],
+          deadLetteredAt: Date.now(),
+        });
+      }
+
+      expect((await queue.listDeadLetters()).map((entry) => entry.message.id)).toEqual(["newest", "older"]);
+      expect((await queue.listDeadLetters(1)).map((entry) => entry.message.id)).toEqual(["newest"]);
+      expect(await queue.listDeadLetters(0)).toEqual([]);
+      expect(await queue.deadLetterSize()).toBe(2);
+    });
+
     it("re-drives a single dead-lettered job with a clean retry budget", async () => {
       const queue = makeQueue();
       await queue.deadLetter({
@@ -449,6 +946,37 @@ describeRedis("RedisQueue (real Redis)", () => {
       expect(await queue.deadLetterSize()).toBe(0);
     });
 
+    it.each([1, 2, 3])("redriveDeadLetters() keeps a valid entry when its Redis command %i fails", async (failAt) => {
+      const errors: string[] = [];
+      makeQueue(); // flushed and closed by afterEach
+      const flaky = flakyClient();
+      const queue = new RedisQueue({ client: flaky.client, prefix, onError: (e) => errors.push(e.message) });
+      await queue.deadLetter({ message: message("dlq-fault"), error: "boom", failures: [], deadLetteredAt: 1 });
+
+      flaky.failCall(failAt);
+      await queue.redriveDeadLetters().catch(() => 0);
+      flaky.failCall(0);
+
+      // The job is either re-queued or still dead-lettered, never neither.
+      expect((await queue.size()) + (await queue.deadLetterSize())).toBe(1);
+      expect(errors.filter((m) => m.includes("unparseable"))).toEqual([]);
+      await flaky.client.quit();
+    });
+
+    it.each([1, 2, 3])("redriveDeadLetter(id) keeps the entry when its Redis command %i fails", async (failAt) => {
+      makeQueue(); // flushed and closed by afterEach
+      const flaky = flakyClient();
+      const queue = new RedisQueue({ client: flaky.client, prefix });
+      await queue.deadLetter({ message: message("dlq-one"), error: "boom", failures: [], deadLetteredAt: 1 });
+
+      flaky.failCall(failAt);
+      await queue.redriveDeadLetter("dlq-one").catch(() => false);
+      flaky.failCall(0);
+
+      expect((await queue.size()) + (await queue.deadLetterSize())).toBe(1);
+      await flaky.client.quit();
+    });
+
     it("concurrent re-drives of the same job produce exactly one re-queue", async () => {
       const a = makeQueue();
       const b = makeQueue();
@@ -467,14 +995,6 @@ describeRedis("RedisQueue (real Redis)", () => {
 });
 
 describe("RedisQueue construction", () => {
-  it("accepts a URL option without connecting", () => {
-    expect(new RedisQueue({ url: "redis://localhost:6379" })).toBeDefined();
-  });
-
-  it("accepts a custom prefix", () => {
-    expect(new RedisQueue({ prefix: "my-app:queue" })).toBeDefined();
-  });
-
   it("exposes its visibility timeout so the task worker can validate task timeouts", () => {
     expect(new RedisQueue({ visibilityTimeout: 45_000 }).visibilityTimeoutMs).toBe(45_000);
     expect(new RedisQueue().visibilityTimeoutMs).toBe(30_000);

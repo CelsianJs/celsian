@@ -21,10 +21,17 @@ export function isOriginAllowed(origin: string, config: CorsConfig): boolean {
  */
 export function corsHeaders(origin: string, config: CorsConfig): Record<string, string> {
   const headers: Record<string, string> = {};
-
-  if (!isOriginAllowed(origin, config)) return headers;
-
   const isWildcard = typeof config.origin === "string" && config.origin === "*";
+
+  if (!isOriginAllowed(origin, config)) {
+    // Non-wildcard policies vary by Origin even when this origin is denied,
+    // so caches must not serve a denied response to an allowed origin.
+    if (!isWildcard) {
+      headers.Vary = "Origin";
+    }
+    return headers;
+  }
+
   headers["Access-Control-Allow-Origin"] = isWildcard ? "*" : origin;
 
   // Per CORS spec, credentials are invalid with wildcard origin
@@ -49,6 +56,9 @@ export function corsHeaders(origin: string, config: CorsConfig): Record<string, 
  */
 export function preflightResponse(origin: string, config: CorsConfig): Response {
   const headers: Record<string, string> = corsHeaders(origin, config);
+  if (!isOriginAllowed(origin, config)) {
+    return new Response(null, { status: 204, headers });
+  }
 
   const methods = config.methods ?? ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
   headers["Access-Control-Allow-Methods"] = methods.join(", ");

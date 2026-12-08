@@ -15,10 +15,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -b"
-  },
-  "dependencies": {
-    "@celsian/core": "workspace:*"
+    "build": "tsc -b",
+    "prepublishOnly": "tsc -b"
   },
   "license": "MIT",
   "publishConfig": {
@@ -44,5 +42,11 @@
     "gzip",
     "middleware"
   ],
-  "sideEffects": false
+  "sideEffects": false,
+  "peerDependencies": {
+    "@celsian/core": "workspace:^"
+  },
+  "devDependencies": {
+    "@celsian/core": "workspace:*"
+  }
 }

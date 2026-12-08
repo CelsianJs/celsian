@@ -1,6 +1,9 @@
 // @celsian/core, CSRF protection plugin (double-submit cookie pattern)
 
 import { parseCookies, serializeCookie } from "../cookie.js";
+import { isProduction } from "../env.js";
+import { CelsianError } from "../errors.js";
+import { timingSafeEqualString } from "../platform.js";
 import type { CelsianReply, CelsianRequest, HookHandler, PluginFunction } from "../types.js";
 
 export interface CSRFOptions {
@@ -20,11 +23,19 @@ export interface CSRFOptions {
   /** Methods that require CSRF validation (default: POST, PUT, PATCH, DELETE) */
   protectedMethods?: string[];
   /**
-   * Secret used to sign tokens (HMAC-SHA256). Defaults to a random
-   * per-process secret, which is fine for a single instance but rotates on
-   * restart and is not shared across a fleet, so set it explicitly in production.
+   * Secret used to sign tokens (HMAC-SHA256). Set the same value on every
+   * instance. Without one, a random per-process secret is used: a token from
+   * one instance fails on another, and every restart or serverless cold start
+   * invalidates all tokens. In production (`NODE_ENV` or `CELSIAN_ENV` is
+   * `production`) a missing or empty secret throws unless
+   * `allowEphemeralSecret` is set.
    */
   secret?: string;
+  /**
+   * Accept the random per-process secret in production, for one long-running
+   * instance whose tokens may all be invalidated by a restart. Default `false`.
+   */
+  allowEphemeralSecret?: boolean;
   /**
    * Return the session identifier the CSRF token should be bound to.
    * Without this, a token is signed but bound to the empty session, which stops
@@ -124,21 +135,6 @@ function isPathExcluded(pathname: string, excludePaths: string[]): boolean {
   return false;
 }
 
-/**
- * Constant-time string comparison to prevent timing attacks.
- */
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  const encoder = new TextEncoder();
-  const bufA = encoder.encode(a);
-  const bufB = encoder.encode(b);
-  let result = 0;
-  for (let i = 0; i < bufA.length; i++) {
-    result |= bufA[i]! ^ bufB[i]!;
-  }
-  return result === 0;
-}
-
 export function csrf(options: CSRFOptions = {}): PluginFunction {
   const cookieName = options.cookieName ?? "_csrf";
   const headerName = options.headerName ?? "x-csrf-token";
@@ -150,9 +146,18 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
   const trustedOrigins = new Set(options.trustedOrigins ?? []);
   const checkOrigin = options.checkOrigin !== false;
 
+  if (!options.secret && isProduction() && options.allowEphemeralSecret !== true) {
+    throw new CelsianError(
+      "csrf() needs a `secret` in production. Without one each instance signs with its own random key, so a " +
+        "token issued by one instance is rejected by another and every restart invalidates all tokens. Set " +
+        "`secret` to the same value everywhere (e.g. process.env.CSRF_SECRET), or pass `allowEphemeralSecret: true` " +
+        "for a single long-running instance.",
+    );
+  }
   // A random per-process secret when none is configured: still unforgeable,
-  // just not stable across restarts or across instances.
-  const secret = options.secret ?? generateToken(32);
+  // just not stable across restarts or across instances. An empty string is
+  // no secret at all, so it gets one too.
+  const secret = options.secret || generateToken(32);
   let keyPromise: Promise<CryptoKey> | null = null;
   function hmacKey(): Promise<CryptoKey> {
     keyPromise ??= crypto.subtle.importKey(
@@ -178,7 +183,7 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
     const nonce = token.slice(0, dot);
     const signature = token.slice(dot + 1);
     const expected = await signNonce(await hmacKey(), nonce, sessionId);
-    return timingSafeEqual(signature, expected);
+    return timingSafeEqualString(signature, expected);
   }
 
   return function csrfPlugin(app) {
@@ -205,12 +210,10 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
             token,
             {
               path: cookieOpts.path ?? "/",
-              // `secure` is left to serializeCookie so this plugin gets exactly
-              // the policy it imposes on everyone else. It used to read
-              // `process.env.NODE_ENV === 'production'`, which meant the
-              // framework's own plugin exempted itself from the
-              // secure-by-default rule it enforced on user cookies. An explicit
-              // `cookie.secure` still overrides.
+              // `secure` is left to serializeCookie so this plugin follows the
+              // same secure-by-default policy as every user cookie, rather than
+              // a NODE_ENV check of its own. An explicit `cookie.secure` still
+              // overrides.
               secure: cookieOpts.secure,
               sameSite: cookieOpts.sameSite ?? "lax",
               domain: cookieOpts.domain,
@@ -229,13 +232,22 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
       if (checkOrigin) {
         const secFetchSite = request.headers.get("sec-fetch-site");
         const origin = request.headers.get("origin");
-        const usableOrigin = origin !== null && origin !== "" && origin !== "null" ? origin : null;
+        // An opaque "null" Origin (e.g. sandboxed iframe or data: URL) is never
+        // same-origin and must be rejected even when Sec-Fetch-Site is absent.
+        if (origin === "null") {
+          return reply
+            .status(403)
+            .json({ error: "CSRF origin mismatch", statusCode: 403, code: "CSRF_ORIGIN_MISMATCH" });
+        }
+        const usableOrigin = origin !== null && origin !== "" ? origin : null;
         let originHost: string | null = null;
         if (usableOrigin !== null) {
           try {
             originHost = new URL(usableOrigin).host.toLowerCase();
           } catch {
-            return reply.status(403).json({ error: "CSRF origin mismatch", statusCode: 403 });
+            return reply
+              .status(403)
+              .json({ error: "CSRF origin mismatch", statusCode: 403, code: "CSRF_ORIGIN_MISMATCH" });
           }
         }
         const isTrusted =
@@ -249,17 +261,23 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
           // host is not enough here, since the browser has already said the
           // initiator is a different site (another scheme, say).
           if (!isTrusted) {
-            return reply.status(403).json({ error: "CSRF origin mismatch", statusCode: 403 });
+            return reply
+              .status(403)
+              .json({ error: "CSRF origin mismatch", statusCode: 403, code: "CSRF_ORIGIN_MISMATCH" });
           }
         } else if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
-          return reply.status(403).json({ error: "CSRF origin mismatch", statusCode: 403 });
+          return reply
+            .status(403)
+            .json({ error: "CSRF origin mismatch", statusCode: 403, code: "CSRF_ORIGIN_MISMATCH" });
         } else if (originHost !== null) {
           // Compare authorities, the same test `checkWSOrigin` applies to a
           // handshake. `url.host` is the host the browser addressed, not the
           // interface this process bound to.
           const expectedHost = url.host.toLowerCase();
           if (originHost !== expectedHost && !isTrusted) {
-            return reply.status(403).json({ error: "CSRF origin mismatch", statusCode: 403 });
+            return reply
+              .status(403)
+              .json({ error: "CSRF origin mismatch", statusCode: 403, code: "CSRF_ORIGIN_MISMATCH" });
           }
         }
       }
@@ -272,10 +290,11 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
       const cookieToken = cookies[cookieName];
       const headerToken = request.headers.get(headerName);
 
-      if (!cookieToken || !headerToken || !timingSafeEqual(cookieToken, headerToken)) {
+      if (!cookieToken || !headerToken || !timingSafeEqualString(cookieToken, headerToken)) {
         return reply.status(403).json({
           error: "CSRF token mismatch",
           statusCode: 403,
+          code: "CSRF_TOKEN_MISMATCH",
         });
       }
 
@@ -283,6 +302,7 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
         return reply.status(403).json({
           error: "CSRF token mismatch",
           statusCode: 403,
+          code: "CSRF_TOKEN_MISMATCH",
         });
       }
     };

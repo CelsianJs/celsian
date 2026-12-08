@@ -5,6 +5,7 @@ import {
   type CelsianReply,
   type CelsianRequest,
   type HookHandler,
+  isProduction,
   type PluginFunction,
 } from "@celsian/core";
 import * as jose from "jose";
@@ -93,6 +94,13 @@ export interface JWTOptions {
    * requires `requireExpiration: false`.
    */
   expiresIn?: string | number | false;
+  /**
+   * Accept an HS* `secret` shorter than 32 bytes in production. Default
+   * `false`: in production (`NODE_ENV` or `CELSIAN_ENV` is `production`) such
+   * a secret throws at setup, because it can be brute-forced offline from any
+   * captured token. Outside production it only warns.
+   */
+  allowWeakSecret?: boolean;
 }
 
 /** Tuning for remote JWKS fetching. */
@@ -139,21 +147,22 @@ const DEFAULT_JWKS_CACHE_MAX_AGE_MS = 600_000;
 const DEFAULT_JWKS_TIMEOUT_MS = 5_000;
 
 /**
- * Warn (without throwing, non-breaking) when an HS* secret is shorter than
- * 32 bytes. Short HMAC secrets can be brute-forced offline from any captured
- * token. Deliberately uses console.warn rather than the app logger: the
- * default Celsian logger is a silent no-op, and a security warning must not
- * be swallowed.
+ * Refuse, in production, an HS* secret shorter than 32 bytes: short HMAC
+ * secrets can be brute-forced offline from any captured token. Outside
+ * production, or with `allowWeakSecret`, warn instead. The warning uses
+ * console.warn rather than the app logger, whose default is a silent no-op.
  */
-function warnIfWeakHmacSecret(secretKey: Uint8Array, algorithms: string[]): void {
-  if (secretKey.byteLength < MIN_HMAC_SECRET_BYTES && algorithms.some((alg) => alg.startsWith("HS"))) {
-    console.warn(
-      `[@celsian/jwt] The configured HS* secret is only ${secretKey.byteLength} bytes. ` +
-        `HMAC secrets should be at least ${MIN_HMAC_SECRET_BYTES} bytes (256 bits) of random data, ` +
-        "short secrets can be brute-forced offline from a captured token. Generate one with: " +
-        `node -e "console.log(crypto.randomBytes(${MIN_HMAC_SECRET_BYTES}).toString('hex'))"`,
-    );
+function checkHmacSecret(secretKey: Uint8Array, algorithms: string[], allowWeakSecret: boolean): void {
+  if (secretKey.byteLength >= MIN_HMAC_SECRET_BYTES || !algorithms.some((alg) => alg.startsWith("HS"))) return;
+  const problem =
+    `[@celsian/jwt] The configured HS* secret is only ${secretKey.byteLength} bytes. ` +
+    `HMAC secrets should be at least ${MIN_HMAC_SECRET_BYTES} bytes (256 bits) of random data, ` +
+    "short secrets can be brute-forced offline from a captured token. Generate one with: " +
+    `node -e "console.log(crypto.randomBytes(${MIN_HMAC_SECRET_BYTES}).toString('hex'))"`;
+  if (isProduction() && !allowWeakSecret) {
+    throw new CelsianError(`${problem}. Refusing it in production; pass allowWeakSecret: true to accept it.`);
   }
+  console.warn(problem);
 }
 
 /** Memoize an async factory so key import / JWKS set creation happens at most once. */
@@ -248,22 +257,29 @@ function resolveConfig(options: JWTOptions): ResolvedJWTConfig {
   let getSignKey: () => Promise<SignKey>;
 
   if (options.secret !== undefined) {
+    if (options.secret === "") {
+      throw new CelsianError(
+        "[@celsian/jwt] `secret` cannot be empty. Pass a non-empty HMAC secret (at least 32 bytes recommended).",
+      );
+    }
     const secretKey = new TextEncoder().encode(options.secret);
-    warnIfWeakHmacSecret(secretKey, algorithms);
+    checkHmacSecret(secretKey, algorithms, options.allowWeakSecret === true);
     getVerifyKey = () => Promise.resolve(secretKey as VerifyKey);
     getSignKey = () => Promise.resolve(secretKey as SignKey);
   } else if (options.publicKey !== undefined) {
     const publicKey = options.publicKey;
-    const alg = algorithms[0]!;
+    const alg = algorithms[0] as string;
     getVerifyKey = once(async () =>
       isPem(publicKey)
         ? ((await jose.importSPKI(publicKey, alg)) as VerifyKey)
         : ((await jose.importJWK(publicKey, alg)) as VerifyKey),
     );
     getSignKey = signKeyFromPrivate(options.privateKey, alg, "publicKey");
+  } else if (options.jwksUri !== undefined) {
+    getVerifyKey = createJWKSResolver(options.jwksUri, options.jwks);
+    getSignKey = signKeyFromPrivate(options.privateKey, algorithms[0] as string, "jwksUri");
   } else {
-    getVerifyKey = createJWKSResolver(options.jwksUri!, options.jwks);
-    getSignKey = signKeyFromPrivate(options.privateKey, algorithms[0]!, "jwksUri");
+    throw new CelsianError("[@celsian/jwt] No key material configured.");
   }
 
   const verifyOptions: jose.JWTVerifyOptions = { algorithms };
@@ -333,14 +349,24 @@ async function signWithConfig(
   signOptions?: { expiresIn?: string | number | false },
 ): Promise<string> {
   let builder = new jose.SignJWT(payload as jose.JWTPayload)
-    .setProtectedHeader({ alg: config.algorithms[0]! })
+    .setProtectedHeader({ alg: config.algorithms[0] as string })
     .setIssuedAt();
 
   if (config.issuer !== undefined && payload.iss === undefined) {
-    builder = builder.setIssuer(Array.isArray(config.issuer) ? config.issuer[0]! : config.issuer);
+    const issuer = Array.isArray(config.issuer) ? config.issuer[0] : config.issuer;
+    if (issuer !== undefined) builder = builder.setIssuer(issuer);
   }
   if (config.audience !== undefined && payload.aud === undefined) {
     builder = builder.setAudience(config.audience);
+  }
+
+  // A caller's own `exp` is the expiry: replacing it with the default would
+  // turn an already-expired claim into a token that verifies.
+  if (payload.exp !== undefined) {
+    if (signOptions?.expiresIn !== undefined) {
+      throw new CelsianError("[@celsian/jwt] sign(): pass the expiry as payload.exp or as expiresIn, not both.");
+    }
+    return builder.sign(await config.getSignKey());
   }
 
   const expiresIn = signOptions?.expiresIn ?? config.defaultExpiresIn;
@@ -356,6 +382,10 @@ async function signWithConfig(
 
 /** Sign and verify methods exposed on `app.jwt` after registering the plugin. */
 export interface JWTNamespace {
+  /**
+   * Sign `payload`. A numeric `payload.exp` is kept as the expiry; otherwise
+   * `expiresIn` (or the plugin's default) sets it. Passing both throws.
+   */
   sign(payload: JWTPayload, options?: { expiresIn?: string | number | false }): Promise<string>;
   verify(token: string): Promise<JWTPayload>;
 }
@@ -376,7 +406,8 @@ export interface JWTNamespace {
 function createSharedNamespace(getRegistry: () => RealmRegistry): JWTNamespace {
   const soleRealm = (method: "sign" | "verify"): RealmEntry => {
     const { realms } = getRegistry();
-    if (realms.length === 1) return realms[0]!;
+    const sole = realms[0];
+    if (realms.length === 1 && sole !== undefined) return sole;
     throw new CelsianError(
       `[@celsian/jwt] app.jwt.${method}() is ambiguous: this app has ${realms.length} JWT realms registered ` +
         "and app.jwt is a single app-wide property, so it cannot know which realm's key material you mean. " +
@@ -446,12 +477,12 @@ export interface JWTPlugin extends PluginFunction {
  * // Single realm
  * await app.register(jwt({ secret: process.env.JWT_SECRET! }));
  * const token = await app.jwt.sign({ sub: userId });
- * app.addHook('preHandler', createJWTGuard());
+ * app.addHook('onRequest', createJWTGuard());
  *
  * // Multiple realms on one app: one prefix each, and a guard bound to its realm
  * const tenantA = jwt({ secret: process.env.TENANT_A_SECRET!, issuer: 'tenant-a' });
  * await app.register(tenantA, { prefix: '/tenant-a' });
- * app.addHook('preHandler', tenantA.guard());
+ * app.addHook('onRequest', tenantA.guard());
  * const token = await tenantA.sign({ sub: userId });  // NOT app.jwt.sign()
  * ```
  */
@@ -496,6 +527,13 @@ export function jwt(options: JWTOptions): JWTPlugin {
 }
 
 /**
+ * The `Bearer` scheme and the spaces before the token. An auth scheme is
+ * case-insensitive (RFC 9110 section 11.1), so `bearer <token>` from a client
+ * that lowercases it is the same credential as `Bearer <token>`.
+ */
+const BEARER_SCHEME = /^bearer +/i;
+
+/**
  * Shared guard body. `resolve` returns the realm config for this request, or
  * throws when none can be determined, the guard never falls back to "some"
  * realm, because guessing is how one tenant's token authenticates another's.
@@ -505,16 +543,17 @@ function createGuardForConfig(resolve: (request: CelsianRequest) => ResolvedJWTC
     const config = resolve(request);
 
     const auth = request.headers.get("authorization");
-    if (!auth?.startsWith("Bearer ")) {
-      return reply.status(401).json({ error: "Missing or invalid authorization header" });
+    const scheme = auth === null ? null : BEARER_SCHEME.exec(auth);
+    if (scheme === null) {
+      return reply.unauthorized("Missing or invalid authorization header");
     }
 
-    const token = auth.slice(7);
+    const token = (auth as string).slice(scheme[0].length);
 
     try {
       (request as Record<string, unknown>).user = await verifyWithConfig(config, token);
     } catch {
-      return reply.status(401).json({ error: "Invalid or expired token" });
+      return reply.unauthorized("Invalid or expired token");
     }
   };
 
@@ -522,7 +561,10 @@ function createGuardForConfig(resolve: (request: CelsianRequest) => ResolvedJWTC
 }
 
 /**
- * Create a preHandler hook that verifies Bearer tokens and populates `request.user`.
+ * Create a hook that verifies Bearer tokens and populates `request.user`. Register it as
+ * `onRequest`, so an unauthenticated request gets 401 before its body is read or
+ * validated (a `preHandler` guard runs after validation, so an anonymous request
+ * with a bad body would get a 400 listing the schema instead).
  *
  * When called without arguments, the realm is resolved from the request at
  * request time: the realm whose scope covers the matched route. It THROWS
@@ -539,10 +581,10 @@ function createGuardForConfig(resolve: (request: CelsianRequest) => ResolvedJWTC
  * ```ts
  * // Option 1: No args, single-realm apps
  * await app.register(jwt({ secret: process.env.JWT_SECRET! }));
- * app.addHook('preHandler', createJWTGuard());
+ * app.addHook('onRequest', createJWTGuard());
  *
  * // Option 2: Explicit config, required when several realms share one app
- * app.addHook('preHandler', createJWTGuard({ secret: process.env.JWT_SECRET!, issuer: 'api' }));
+ * app.addHook('onRequest', createJWTGuard({ secret: process.env.JWT_SECRET!, issuer: 'api' }));
  * ```
  */
 export function createJWTGuard(options?: JWTOptions): HookHandler {
@@ -558,8 +600,7 @@ export function createJWTGuard(options?: JWTOptions): HookHandler {
   // deliberately no module-global fallback: an undecorated request must fail
   // closed rather than inherit another app's secret.
   return createGuardForConfig((request) => {
-    const bag = request as unknown as Record<PropertyKey, unknown>;
-    const registry = bag[REQUEST_REGISTRY_KEY] as RealmRegistry | undefined;
+    const registry = Reflect.get(request, REQUEST_REGISTRY_KEY) as RealmRegistry | undefined;
 
     if (!registry || registry.realms.length === 0) {
       throw new CelsianError(
@@ -568,9 +609,9 @@ export function createJWTGuard(options?: JWTOptions): HookHandler {
       );
     }
 
-    const inScope = registry.realms.filter((realm) => bag[realm.presenceKey] !== undefined);
-
-    if (inScope.length === 1) return inScope[0]!.config;
+    const inScope = registry.realms.filter((realm) => Reflect.get(request, realm.presenceKey) !== undefined);
+    const soleInScope = inScope[0];
+    if (inScope.length === 1 && soleInScope !== undefined) return soleInScope.config;
 
     // The route lies inside several realms at once. This is what an un-prefixed
     // realm produces: it registers a transparent context, so its decorations
@@ -590,7 +631,8 @@ export function createJWTGuard(options?: JWTOptions): HookHandler {
 
     // No realm covers this route. With exactly one realm on the app that is
     // still unambiguous, so the single-realm convenience keeps working.
-    if (registry.realms.length === 1) return registry.realms[0]!.config;
+    const soleRealm = registry.realms[0];
+    if (registry.realms.length === 1 && soleRealm !== undefined) return soleRealm.config;
 
     throw new CelsianError(
       `createJWTGuard() was called without options on a route that is outside every JWT realm's scope, ` +

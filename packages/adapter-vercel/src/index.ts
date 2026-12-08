@@ -3,20 +3,92 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { CelsianApp } from "@celsian/core";
 import { nodeToWebRequest, writeWebResponse } from "@celsian/core";
+import {
+  runCronJobs,
+  selectCronJobs,
+  timingSafeEqualDigest,
+  unmatchedTriggerWarning,
+} from "@celsian/core/internal/platform";
+
+/** Options for {@link createVercelHandler}. */
+export interface VercelHandlerOptions {
+  /**
+   * Trust `x-forwarded-proto` and (when allowlisted via `trustedHosts`)
+   * `x-forwarded-host` when constructing the request URL. Default `false` so
+   * spoofed forwarding headers cannot poison the request origin unless
+   * explicitly opted in.
+   */
+  trustProxy?: boolean;
+  /**
+   * Allowlist of hostnames accepted from `x-forwarded-host` when `trustProxy` is `true`.
+   * Required to accept `x-forwarded-host`: matching `@celsian/core`, forwarded hosts
+   * are ignored unless `trustProxy` is `true` and the host appears in this list.
+   */
+  trustedHosts?: string[];
+}
+
+/** Extract the first comma-separated token from a Node HTTP header value. */
+function firstHeaderToken(value: string | string[] | undefined): string | undefined {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (!raw) return undefined;
+  const first = raw.split(",")[0]?.trim();
+  return first || undefined;
+}
+
+/** True when `host` is a bare authority (`host` or `host:port`) with no path, userinfo, or control chars. */
+function isValidAuthority(host: string): boolean {
+  if (!host || host.length > 255) return false;
+  if (/[\s/\\@?#]/.test(host)) return false;
+  for (let i = 0; i < host.length; i++) {
+    const code = host.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  return true;
+}
 
 /**
  * Create a Vercel Serverless Function handler (Node.js runtime).
  * Converts Node.js IncomingMessage to Web Request, processes via app.handle(),
  * and writes the Web Response back to ServerResponse.
  */
-export function createVercelHandler(app: CelsianApp) {
+export function createVercelHandler(app: CelsianApp, options: VercelHandlerOptions = {}) {
+  const trustProxy = options.trustProxy === true;
+  const trustedHosts = options.trustedHosts ? new Set(options.trustedHosts.map((h) => h.toLowerCase())) : null;
+
   return async (req: IncomingMessage, res: ServerResponse) => {
     try {
-      const proto = req.headers["x-forwarded-proto"] ?? "https";
-      const host = req.headers["x-forwarded-host"] ?? req.headers.host ?? "localhost";
-      const url = new URL(req.url ?? "/", `${proto}://${host}`);
+      const forwardedProto = trustProxy ? firstHeaderToken(req.headers["x-forwarded-proto"])?.toLowerCase() : undefined;
+      const proto = forwardedProto === "http" || forwardedProto === "https" ? forwardedProto : "https";
+
+      const rawForwardedHost = trustProxy ? firstHeaderToken(req.headers["x-forwarded-host"]) : undefined;
+      const forwardedHost =
+        rawForwardedHost !== undefined && trustedHosts?.has(rawForwardedHost.toLowerCase()) === true
+          ? rawForwardedHost
+          : undefined;
+      const host = forwardedHost ?? firstHeaderToken(req.headers.host) ?? "localhost";
+
+      const target = req.url ?? "/";
+      if (!isValidAuthority(host) || target.includes("#") || target.includes("\\")) {
+        res.statusCode = 400;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ error: "Bad Request", statusCode: 400, code: "BAD_REQUEST" }));
+        return;
+      }
+
+      let url: URL;
+      try {
+        url = new URL(target, `${proto}://${host}`);
+      } catch {
+        res.statusCode = 400;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ error: "Bad Request", statusCode: 400, code: "BAD_REQUEST" }));
+        return;
+      }
 
       const webRequest = nodeToWebRequest(req, url);
+      if (forwardedHost !== undefined) {
+        webRequest.headers.set("host", forwardedHost);
+      }
       const response = await app.handle(webRequest);
       await writeWebResponse(res, response);
     } catch (error) {
@@ -24,7 +96,7 @@ export function createVercelHandler(app: CelsianApp) {
       if (!res.headersSent) {
         res.statusCode = 500;
         res.setHeader("content-type", "application/json; charset=utf-8");
-        res.end(JSON.stringify({ error: "Internal Server Error", statusCode: 500 }));
+        res.end(JSON.stringify({ error: "Internal Server Error", statusCode: 500, code: "INTERNAL_SERVER_ERROR" }));
       }
     }
   };
@@ -40,37 +112,15 @@ export function createVercelEdgeHandler(app: CelsianApp) {
       return await app.handle(request);
     } catch (error) {
       console.error("[celsian] Unhandled error in Vercel Edge handler:", error);
-      return new Response(JSON.stringify({ error: "Internal Server Error", statusCode: 500 }), {
-        status: 500,
-        headers: { "content-type": "application/json; charset=utf-8" },
-      });
+      return new Response(
+        JSON.stringify({ error: "Internal Server Error", statusCode: 500, code: "INTERNAL_SERVER_ERROR" }),
+        {
+          status: 500,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        },
+      );
     }
   };
-}
-
-/**
- * Timing-safe string comparison using Web Crypto (works on Node, Edge, Workers).
- * Hashes both inputs to fixed-length digests, then compares in constant time.
- * No `node:crypto` import -- keeps the module bundleable for edge runtimes.
- */
-async function timingSafeEqualWeb(a: string, b: string): Promise<boolean> {
-  const encoder = new TextEncoder();
-  const [digestA, digestB] = await Promise.all([
-    globalThis.crypto.subtle.digest("SHA-256", encoder.encode(a)),
-    globalThis.crypto.subtle.digest("SHA-256", encoder.encode(b)),
-  ]);
-  const bytesA = new Uint8Array(digestA);
-  const bytesB = new Uint8Array(digestB);
-  let diff = 0;
-  for (let i = 0; i < bytesA.length; i++) {
-    diff |= (bytesA[i] as number) ^ (bytesB[i] as number);
-  }
-  return diff === 0;
-}
-
-/** Normalize a cron expression for comparison (collapse whitespace). */
-function normalizeCron(expr: string): string {
-  return expr.trim().replace(/\s+/g, " ");
 }
 
 /** Options for {@link createVercelCronHandler}. */
@@ -82,8 +132,13 @@ export interface VercelCronOptions {
    *
    * A `?schedule=` query parameter on the request takes precedence, which is
    * how one deployed handler can serve several `vercel.json` entries.
+   *
+   * When a schedule is known and no job has it, nothing runs and the response
+   * says so (`ran: []`), unless `runAllOnUnmatched` is set.
    */
   schedule?: string;
+  /** Run every job when the schedule matches none. Off by default. */
+  runAllOnUnmatched?: boolean;
 }
 
 /**
@@ -91,16 +146,13 @@ export interface VercelCronOptions {
  *
  * Vercel Cron Jobs call an HTTP endpoint on a schedule, they do not invoke a
  * platform-level scheduled hook the way Cloudflare Cron Triggers do. This
- * handler authenticates the caller and then RUNS the matching `app.cron()`
- * jobs, which is what the README always claimed it did. Previously it validated
- * the secret and then called `app.handle(request)`, so no cron job ever ran and
- * the caller got a 404 from the router: scheduled work silently never executed
- * on Vercel.
+ * handler authenticates the caller and then runs the matching `app.cron()`
+ * jobs itself; the router never sees the request unless no job is registered.
  *
  * Job selection mirrors the Cloudflare `scheduled` handler: run the jobs whose
- * schedule matches this invocation, and if nothing matches (or no schedule is
- * known), run every registered job, since a single endpoint commonly drives all
- * of them.
+ * schedule matches this invocation. With no schedule known, run every job, since
+ * a single endpoint commonly drives all of them. With a schedule no job has, run
+ * nothing and warn.
  *
  * Failures return 500 with the failing job names so Vercel marks the invocation
  * as failed and retries per project settings. A silent 200 on a failed job is
@@ -120,20 +172,24 @@ export interface VercelCronOptions {
  */
 export function createVercelCronHandler(app: CelsianApp, cronSecret?: string, options: VercelCronOptions = {}) {
   return async (request: Request): Promise<Response> => {
-    const secret = (cronSecret ?? process.env.CRON_SECRET ?? "").trim();
+    const envSecret = typeof process !== "undefined" ? process.env?.CRON_SECRET : undefined;
+    const secret = (cronSecret ?? envSecret ?? "").trim();
     if (!secret) {
       console.error("[celsian] CRON_SECRET not set -- rejecting all cron requests");
-      return new Response(JSON.stringify({ error: "Service Unavailable", statusCode: 503 }), {
-        status: 503,
-        headers: { "content-type": "application/json; charset=utf-8" },
-      });
+      return new Response(
+        JSON.stringify({ error: "Service Unavailable", statusCode: 503, code: "SERVICE_UNAVAILABLE" }),
+        {
+          status: 503,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        },
+      );
     }
 
     const authHeader = request.headers.get("authorization") ?? "";
     const expected = `Bearer ${secret}`;
     // Timing-safe comparison: hash both to normalize length, then compare digests
-    if (!(await timingSafeEqualWeb(authHeader, expected))) {
-      return new Response(JSON.stringify({ error: "Unauthorized", statusCode: 401 }), {
+    if (!(await timingSafeEqualDigest(authHeader, expected))) {
+      return new Response(JSON.stringify({ error: "Unauthorized", statusCode: 401, code: "UNAUTHORIZED" }), {
         status: 401,
         headers: { "content-type": "application/json; charset=utf-8" },
       });
@@ -155,7 +211,7 @@ export function createVercelCronHandler(app: CelsianApp, cronSecret?: string, op
         return await app.handle(request);
       } catch (error) {
         console.error("[celsian] Unhandled error in Vercel Cron handler:", error);
-        return jsonResponse({ error: "Internal Server Error", statusCode: 500 }, 500);
+        return jsonResponse({ error: "Internal Server Error", statusCode: 500, code: "INTERNAL_SERVER_ERROR" }, 500);
       }
     }
 
@@ -167,28 +223,19 @@ export function createVercelCronHandler(app: CelsianApp, cronSecret?: string, op
       // Unparseable URL, fall back to the configured schedule (or all jobs).
     }
 
-    const trigger = schedule ? normalizeCron(schedule) : "";
-    const matching = trigger ? jobs.filter((job) => normalizeCron(job.schedule) === trigger) : [];
-    // No exact match (or no schedule given): run every registered job.
-    const toRun = matching.length > 0 ? matching : jobs;
+    const toRun = selectCronJobs(jobs, schedule, options.runAllOnUnmatched);
+    if (toRun.length === 0) {
+      console.warn(unmatchedTriggerWarning(schedule ?? "", jobs));
+      return jsonResponse({ ran: [], failed: [] }, 200);
+    }
 
-    // async wrapper so synchronously-throwing handlers are captured too
-    const results = await Promise.allSettled(toRun.map(async (job) => job.handler()));
-
-    const ran: string[] = [];
-    const failed: string[] = [];
-    results.forEach((result, i) => {
-      const jobName = toRun[i]?.name ?? "unknown";
-      if (result.status === "rejected") {
-        failed.push(jobName);
-        console.error(`[celsian] Cron job "${jobName}" failed:`, result.reason);
-      } else {
-        ran.push(jobName);
-      }
-    });
+    const { ran, failed } = await runCronJobs(toRun);
 
     if (failed.length > 0) {
-      return jsonResponse({ error: "Internal Server Error", statusCode: 500, ran, failed }, 500);
+      return jsonResponse(
+        { error: "Internal Server Error", statusCode: 500, code: "INTERNAL_SERVER_ERROR", ran, failed },
+        500,
+      );
     }
     return jsonResponse({ ran, failed }, 200);
   };
@@ -201,3 +248,5 @@ function jsonResponse(body: unknown, status: number): Response {
     headers: { "content-type": "application/json; charset=utf-8" },
   });
 }
+
+export default createVercelHandler;

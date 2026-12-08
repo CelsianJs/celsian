@@ -7,7 +7,13 @@
     "sourceMap": false,
     "lib": ["ES2023"],
     "types": ["node", "vitest/globals"],
-    "rootDir": ".."
+    "rootDir": "..",
+    "paths": {
+      "@celsian/core/fetch-representation": ["../packages/core/src/fetch-representation.ts"],
+      "@celsian/core/internal/*": ["../packages/core/src/*.ts"],
+      "@celsian/core/plugins/*": ["../packages/core/src/plugins/*.ts"],
+      "@celsian/*": ["../packages/*/src/index.ts"]
+    }
   },
   "include": ["*.ts", "test/**/*.ts"],
   "exclude": ["node_modules"]

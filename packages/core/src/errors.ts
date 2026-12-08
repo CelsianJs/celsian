@@ -1,10 +1,6 @@
 // @celsian/core -- Structured error classes
 
-const isDev =
-  typeof process !== "undefined"
-    ? (process.env.NODE_ENV === "development" || process.env.CELSIAN_ENV === "development") &&
-      process.env.NODE_ENV !== "production"
-    : false;
+import { exposesErrorDetails } from "./env.js";
 
 /** Base error class for all CelsianJS errors. Use instead of bare `Error` in library code. */
 export class CelsianError extends Error {
@@ -77,16 +73,17 @@ export class HttpError extends CelsianError {
   }
 
   toJSON() {
+    const details = exposesErrorDetails();
     const base: Record<string, unknown> = {
-      error: this.statusCode >= 500 && !isDev ? HttpError.defaultMessage(this.statusCode) : this.message,
+      error: this.statusCode >= 500 && !details ? HttpError.defaultMessage(this.statusCode) : this.message,
       statusCode: this.statusCode,
       code: this.code,
     };
 
-    if (isDev && this.stack) {
+    if (details && this.stack) {
       base.stack = this.stack;
     }
-    if (isDev && this.cause) {
+    if (details && this.cause) {
       base.cause = this.cause instanceof Error ? { message: this.cause.message, stack: this.cause.stack } : this.cause;
     }
 
@@ -133,7 +130,7 @@ export class ValidationError extends CelsianError {
       issues: this.issues,
     };
 
-    if (isDev && this.stack) {
+    if (exposesErrorDetails() && this.stack) {
       base.stack = this.stack;
     }
 
@@ -164,7 +161,7 @@ Object.defineProperty(ValidationError.prototype, INTENTIONAL_ERROR, { value: tru
  * Assert that a plugin value passed to `app.register()` is a function.
  * Throws a descriptive CelsianError if it is not.
  */
-export function assertPlugin(value: unknown): asserts value is Function {
+export function assertPlugin(value: unknown): asserts value is (...args: never[]) => unknown {
   if (typeof value === "function") return;
 
   const received =
@@ -189,7 +186,7 @@ export function assertPlugin(value: unknown): asserts value is Function {
  */
 export function assertDecorationUnique(name: string, existingValue: unknown, newValue: unknown): void {
   const fmt = (v: unknown): string => {
-    if (typeof v === "function") return `[Function: ${(v as Function).name || "anonymous"}]`;
+    if (typeof v === "function") return `[Function: ${v.name || "anonymous"}]`;
     if (typeof v === "object" && v !== null) return JSON.stringify(v).slice(0, 80);
     return String(v);
   };

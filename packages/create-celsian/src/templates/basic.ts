@@ -1,4 +1,6 @@
 import { CELSIAN_VERSION, DEV_DEPS } from "../versions.js";
+import { agentsMd, CLAUDE_MD } from "./agents.js";
+import { START_ARGS, START_MODE } from "./node-start.js";
 import { NPMRC } from "./npmrc.js";
 
 export const basicTemplate = {
@@ -11,7 +13,7 @@ export const basicTemplate = {
         // tsx forwards --env-file to Node, so .env is loaded for PORT/CORS_ORIGIN
         dev: "npx tsx --env-file=.env --watch src/index.ts",
         build: "tsc",
-        start: "node --env-file=.env dist/index.js",
+        start: START_ARGS.join(" "),
         test: "npx vitest run",
         lint: "npx tsc --noEmit",
       },
@@ -23,6 +25,8 @@ export const basicTemplate = {
         tsx: DEV_DEPS.tsx,
         vitest: DEV_DEPS.vitest,
         "@types/node": DEV_DEPS.typesNode,
+        // `npx celsian routes|openapi|validate` work offline, for people and agents.
+        "@celsian/cli": CELSIAN_VERSION,
       },
     },
     null,
@@ -108,15 +112,19 @@ describe('routes', () => {
   });
 });
 `,
-  ".env": `PORT=3000
+  ".env": `NODE_ENV=development
+PORT=3000
 CORS_ORIGIN=http://localhost:3000
 `,
+  "start-mode.cjs": START_MODE,
   ".npmrc": NPMRC,
   ".gitignore": `node_modules/
 dist/
 *.tsbuildinfo
 .env
 `,
+  "AGENTS.md": agentsMd("basic"),
+  "CLAUDE.md": CLAUDE_MD,
   "README.md": `# {{name}}
 
 A minimal API server built with [CelsianJS](https://github.com/CelsianJs/celsian).
@@ -141,7 +149,7 @@ The server starts at http://localhost:3000.
 
 - \`npm run dev\` -- start the dev server with hot reload (loads \`.env\`)
 - \`npm run build\` -- compile TypeScript to \`dist/\`
-- \`npm start\` -- run the compiled server
+- \`npm start\` -- run the compiled server with host-provided settings. The default production bind is 0.0.0.0. Set \`HOST\` and \`PORT\` to override it. Only \`NODE_ENV=development\` opts in to development mode.
 - \`npm test\` -- run the Vitest suite in \`test/\`
 - \`npm run lint\` -- typecheck \`src/\` with \`tsc --noEmit\`
 

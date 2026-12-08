@@ -4,7 +4,9 @@ SSE ships in `@celsian/core` with no extra install. It is a one-way server-to-cl
 stream over plain HTTP, which makes it a simpler fit than WebSocket for live dashboards,
 progress bars, notification feeds, and streaming model output. Unlike WebSocket in
 CelsianJS, SSE needs no runtime-specific package: it is built on `Response` and a
-`ReadableStream`, so it works on every supported runtime.
+`ReadableStream`, so it works on every supported runtime. On Node, `serve()` and
+`@celsian/adapter-node` write the frames straight to the socket instead of reading the
+stream.
 
 Every snippet on this page was executed against a running server before publishing.
 
@@ -92,8 +94,10 @@ cleanup timer.
 
 | `SSEChannel` member | Description |
 | --- | --- |
-| `send(event)` | Sends one `SSEEvent`. |
+| `send(event)` | Queues one `SSEEvent`. Returns `false` once the client is not keeping up (see below), or after the channel closed. |
 | `sendData(data)` | Shorthand for `send({ data })`. |
+| `drain()` | Resolves when the queued frames fall below `highWaterMark`, or the channel closes. |
+| `bufferedAmount` | Queued UTF-8 frame bytes before attachment or on Web streams. On Node, bytes queued in the HTTP response buffer, including framing. |
 | `close()` | Ends the stream. |
 | `response` | The `Response` to return from the handler. |
 | `open` | `false` once the client disconnects or `close()` was called. |
@@ -113,8 +117,10 @@ cleanup timer.
 | Option | Default | Notes |
 | --- | --- | --- |
 | `pingInterval` | `30000` | Comment-frame keepalive. Stops proxies idling the connection out. |
+| `highWaterMark` | `16384` | Queued bytes at which `send()` returns `false` and `drain()` waits. |
+| `maxBufferedBytes` | `8388608` (8 MiB) | Queued bytes past which the client counts as too slow: the channel closes, its queued frames are dropped and `onClose` runs. Applies before attachment and to keepalive pings, independently of `highWaterMark`. `Infinity` turns the bound off. |
 | `headers` | none | Extra response headers. |
-| `onClose` | none | Called when the client disconnects. |
+| `onClose` | none | Called once when the channel closes for any reason: `close()`, the client disconnecting, the hub's idle sweep, or `hub.closeAll()`. |
 
 ### `SSEHubOptions`
 
@@ -137,6 +143,31 @@ source.addEventListener('update', (e) => {
 
 ## Notes and limits
 
+- **Frames sent before the handler returns are kept.** They go out first, as soon as the
+  response starts.
+- **Backpressure: wait for a slow client.** `send()` never blocks. Frames the client has
+  not read yet wait in server memory, in order (on Node in the response's write buffer,
+  elsewhere in the stream's queue). Once they reach `highWaterMark`, `send()` returns
+  `false`; a producer that can wait should then `await channel.drain()`:
+
+  ```ts
+  for await (const row of db.cursor()) {
+    if (!channel.send({ data: row })) await channel.drain();
+  }
+  ```
+
+  A fast client sees no difference. On Node the response's own buffer decides the exact
+  point, so a few frames past `highWaterMark` can queue before `send()` returns `false`.
+- **A client that falls too far behind is dropped.** Past `maxBufferedBytes` (8 MiB by
+  default) the channel closes, its queued frames are discarded and the connection is cut,
+  so one stalled client cannot hold unbounded memory. A hub's `broadcast()` ignores
+  `send()`'s answer, so this bound is what protects a hub.
+- **`HEAD` gets the headers and no body, and the channel is closed for you.** The route
+  runs as for `GET`, then its body is cancelled: `onClose` runs once, a hub drops the
+  subscriber, and later `send()` calls are ignored.
+- **`requestTimeout` does not cut a stream.** The app's `requestTimeout` (see
+  [Errors](errors.md)) covers the work until the handler returns the `Response`. A
+  stream returned in time stays open for as long as its channel does.
 - **Keepalive frames are real traffic.** A subscriber that connects and waits will
   receive `: ping` comment frames before any of your events. Parsers that assume every
   frame carries `data:` will need to skip them. `EventSource` handles this for you.

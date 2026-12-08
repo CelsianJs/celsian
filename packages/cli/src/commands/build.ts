@@ -1,17 +1,21 @@
 // @celsian/cli: celsian build command
 
 import { relative, resolve } from "node:path";
+import { CliError, printJson } from "../utils/cli-error.js";
 import { logger } from "../utils/logger.js";
 
 export interface BuildOptions {
   entry: string;
   outdir: string;
+  /** Always `esm`; see `buildFormat` in cli.ts. */
   format: string;
   target: string;
   minify: boolean;
   platform: string;
   /** Print each elided side-effect-only import instead of just a count. */
   verbose?: boolean;
+  /** Print one JSON document instead of progress output. */
+  json?: boolean;
 }
 
 function formatBytes(bytes: number): string {
@@ -24,18 +28,27 @@ export async function buildCommand(options: BuildOptions): Promise<void> {
   const cwd = process.cwd();
   const entryPath = resolve(cwd, options.entry);
   const outdir = resolve(cwd, options.outdir);
+  const json = options.json === true;
 
-  logger.info(`Building ${relative(cwd, entryPath)}`);
-  logger.dim(
-    `  format: ${options.format}  target: ${options.target}  platform: ${options.platform}${options.minify ? "  minify: on" : ""}`,
-  );
+  /** Report a failure: one CliError under --json, otherwise each message on stderr and exit 1. */
+  const fail = (code: string, messages: string[]): never => {
+    if (json) throw new CliError(code, messages.join("\n"));
+    for (const message of messages) logger.error(message);
+    process.exit(1);
+  };
+
+  if (!json) {
+    logger.info(`Building ${relative(cwd, entryPath)}`);
+    logger.dim(
+      `  format: ${options.format}  target: ${options.target}  platform: ${options.platform}${options.minify ? "  minify: on" : ""}`,
+    );
+  }
 
   let esbuild: typeof import("esbuild");
   try {
     esbuild = await import("esbuild");
   } catch {
-    logger.error("esbuild is required but not installed. Run: pnpm add -D esbuild");
-    process.exit(1);
+    return fail("ESBUILD_NOT_INSTALLED", ["esbuild is required but not installed. Run: pnpm add -D esbuild"]);
   }
 
   const startTime = performance.now();
@@ -45,7 +58,7 @@ export async function buildCommand(options: BuildOptions): Promise<void> {
       entryPoints: [entryPath],
       outdir,
       bundle: true,
-      format: options.format as "esm" | "cjs" | "iife",
+      format: "esm",
       target: options.target,
       platform: options.platform as "node" | "browser" | "neutral",
       minify: options.minify,
@@ -58,6 +71,31 @@ export async function buildCommand(options: BuildOptions): Promise<void> {
 
     // Gather output file info
     const outputs = Object.entries(result.metafile?.outputs);
+    // esbuild emits `ignored-bare-import` for every side-effect-only import of a
+    // package marked `"sideEffects": false` -- which is every Celsian package.
+    // It is expected and harmless (the import is elided because the package
+    // declares it has no side effects), but as a raw warning it reads like a
+    // build problem. Count them instead of printing each one.
+    const elidedImports = result.warnings.filter((w) => w.id === "ignored-bare-import");
+    const realWarnings = result.warnings.filter((w) => w.id !== "ignored-bare-import");
+
+    if (json) {
+      printJson({
+        ok: true,
+        entry: relative(cwd, entryPath),
+        outdir: relative(cwd, outdir),
+        format: options.format,
+        target: options.target,
+        platform: options.platform,
+        minify: options.minify,
+        outputs: outputs.map(([file, meta]) => ({ file: relative(cwd, resolve(cwd, file)), bytes: meta.bytes })),
+        warnings: realWarnings.map((w) => w.text),
+        elidedImports: elidedImports.length,
+        durationMs: Math.round(elapsed),
+      });
+      return;
+    }
+
     if (outputs.length === 0) {
       logger.warn("Build produced no output files.");
       return;
@@ -72,14 +110,6 @@ export async function buildCommand(options: BuildOptions): Promise<void> {
 
     console.log("");
     logger.dim(`  Done in ${elapsed.toFixed(0)}ms`);
-
-    // esbuild emits `ignored-bare-import` for every side-effect-only import of a
-    // package marked `"sideEffects": false` -- which is every Celsian package.
-    // It is expected and harmless (the import is elided because the package
-    // declares it has no side effects), but as a raw warning it reads like a
-    // build problem. Count them instead of printing each one.
-    const elidedImports = result.warnings.filter((w) => w.id === "ignored-bare-import");
-    const realWarnings = result.warnings.filter((w) => w.id !== "ignored-bare-import");
 
     if (realWarnings.length > 0) {
       console.log("");
@@ -103,13 +133,14 @@ export async function buildCommand(options: BuildOptions): Promise<void> {
   } catch (error) {
     if (error && typeof error === "object" && "errors" in error) {
       const buildError = error as { errors: Array<{ text: string; location?: { file?: string; line?: number } }> };
-      for (const err of buildError.errors) {
-        const loc = err.location ? ` (${err.location.file}:${err.location.line})` : "";
-        logger.error(`${err.text}${loc}`);
-      }
-    } else {
-      logger.error(`Build failed: ${error instanceof Error ? error.message : String(error)}`);
+      return fail(
+        "BUILD_FAILED",
+        buildError.errors.map((err) => {
+          const loc = err.location ? ` (${err.location.file}:${err.location.line})` : "";
+          return `${err.text}${loc}`;
+        }),
+      );
     }
-    process.exit(1);
+    return fail("BUILD_FAILED", [`Build failed: ${error instanceof Error ? error.message : String(error)}`]);
   }
 }

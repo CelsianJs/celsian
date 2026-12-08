@@ -61,25 +61,30 @@ The target directory's basename becomes the package name in `package.json` and t
 | `rest-api` | REST CRUD with TypeBox request validation |
 | `rpc-api` | `@celsian/rpc` procedures under `/_rpc/*` with an exported `AppRouter` type |
 
-Every template ships with:
+The four Node templates include the following files and scripts.
 
 - TypeScript, ESM, strict mode
 - `.env` plus a dev script that loads it
 - `npm test` (Vitest, driving the app through `app.inject()` with no open port)
 - `npm run lint` (`tsc --noEmit`)
 - `npm run build` / `npm start`
+- `@celsian/cli` as a dev dependency, so `npx celsian routes --json`, `npx celsian openapi` and `npx celsian validate` work offline
+
+Every template, `bun` included, ships an `AGENTS.md` for coding agents: the commands, the project layout, and the framework rules that are easy to get wrong (`inject()` takes `payload`, responses have `status`, how hooks and plugins scope). Its examples are compiled and run against the real packages in this repo's test suite. A one-line `CLAUDE.md` imports it for Claude Code.
 
 The `full` template additionally ships `.env.example`, a multi-stage `Dockerfile`, and a much longer README.
 
-## Scripts in a scaffolded project
+## Scripts in a scaffolded Node project
 
 ```bash
 npm run dev     # tsx watch mode, loads .env
 npm test        # Vitest
 npm run lint    # tsc --noEmit
 npm run build   # tsc -> dist/
-npm start       # node dist/index.js, loads .env
+npm start       # run the compiled server with host-provided settings
 ```
+
+The generated `npm start` command runs `node --require ./start-mode.cjs dist/index.js`. It defaults to production error handling and listens on `0.0.0.0`. Set `HOST` and `PORT` to select the listening address. Only an explicit `NODE_ENV=development` selects development behavior. For local development, `npm run dev` loads the generated `.env` file.
 
 ## What the entry file looks like
 
@@ -100,12 +105,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
 ## Production notes for the `full` template
 
-It refuses to boot with `NODE_ENV=production` when it is still insecure by default:
+Unless `NODE_ENV=development` is set explicitly, the full starter checks these settings before serving requests. Startup fails under any condition below.
 
 - `JWT_SECRET` contains a scaffold placeholder or fewer than 32 bytes after trimming whitespace. Generate a random value for each deployment.
-- `TRUST_PROXY` unset, which would put every client in a single shared rate-limit bucket. Set `TRUST_PROXY=true` (and `TRUSTED_PROXY_HOPS` if more than one proxy sits in front of the app) so the limiter keys on the real client IP, or replace the `keyGenerator` in `src/plugins/security.ts`.
+- `CSRF_SECRET` is unset or empty. Generate one random value and set it on every instance, so a CSRF token issued by one instance verifies on the others.
 
-The dev-only `GET /auth/token` route is not registered in production either.
+The rate limiter keys on `request.ip`, the address that opened the connection. Behind a proxy, set `CLIENT_IP_HEADER` to the header the proxy overwrites with the client's address (`fly-client-ip` on Fly.io), or every client shares the proxy's bucket.
+
+The starter registers `GET /auth/token` only when `NODE_ENV=development` is set explicitly.
 
 ## Requirements
 

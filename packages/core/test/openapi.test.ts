@@ -1,6 +1,7 @@
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { cors } from "../src/plugins/cors.js";
 import { escapeHtml, openapi } from "../src/plugins/openapi.js";
 import { json } from "./helpers/json.js";
 
@@ -13,6 +14,7 @@ type OpenAPIMediaType = { schema: { properties: Record<string, { type?: string }
 type OpenAPIParameter = { name: string; in: string; required?: boolean; schema: { type?: string } };
 
 type OpenAPIOperation = {
+  summary?: string;
   description?: string;
   security?: Array<Record<string, string[]>>;
   parameters: OpenAPIParameter[];
@@ -182,16 +184,42 @@ describe("OpenAPI Plugin", () => {
     expect(spec.info.title).toBe("CelsianJS API");
     expect(spec.info.version).toBe("1.0.0");
 
-    // Should have all three route paths
-    expect(spec.paths["/users"]).toBeDefined();
-    expect(spec.paths["/users/{id}"]).toBeDefined();
-
-    // GET and POST on /users
-    expect(spec.paths["/users"].get).toBeDefined();
-    expect(spec.paths["/users"].post).toBeDefined();
-
+    // Exactly the app's routes: not the plugin's own /docs routes.
+    expect(Object.keys(spec.paths).sort()).toEqual(["/users", "/users/{id}"]);
+    expect(Object.keys(spec.paths["/users"]).sort()).toEqual(["get", "post"]);
     // GET on /users/:id -> /users/{id}
-    expect(spec.paths["/users/{id}"].get).toBeDefined();
+    expect(Object.keys(spec.paths["/users/{id}"])).toEqual(["get"]);
+    expect(spec.paths["/users/{id}"].get.parameters).toContainEqual(
+      expect.objectContaining({ name: "id", in: "path", required: true }),
+    );
+  });
+
+  it("leaves the CORS preflight routes out of the document", async () => {
+    const app = createApp();
+    await app.register(cors({ origin: "https://app.example" }));
+    app.get("/users", (_req, reply) => reply.json([]));
+    await app.register(openapi());
+
+    const spec = await json<OpenAPISpec>(await app.inject({ url: "/docs/openapi.json" }));
+    expect(Object.keys(spec.paths)).toEqual(["/users"]);
+    expect(Object.keys(spec.paths["/users"])).toEqual(["get"]);
+    // The preflight itself still answers.
+    const preflight = await app.inject({
+      method: "OPTIONS",
+      url: "/users",
+      headers: { origin: "https://app.example", "access-control-request-method": "GET" },
+    });
+    expect(preflight.status).toBe(204);
+  });
+
+  it("leaves out any route marked openapi.hidden", async () => {
+    const app = createApp();
+    app.get("/public", (_req, reply) => reply.json({}));
+    app.route({ method: "GET", url: "/internal", openapi: { hidden: true }, handler: (_req, reply) => reply.json({}) });
+    await app.register(openapi());
+
+    const spec = await json<OpenAPISpec>(await app.inject({ url: "/docs/openapi.json" }));
+    expect(Object.keys(spec.paths)).toEqual(["/public"]);
   });
 
   it("should include schema information for validated routes", async () => {
@@ -246,17 +274,14 @@ describe("OpenAPI Plugin", () => {
     const postOp = spec.paths["/items"].post;
 
     // Request body schema
-    expect(postOp.requestBody).toBeDefined();
     expect(postOp.requestBody.required).toBe(true);
     expect(postOp.requestBody.content["application/json"].schema.properties.name.type).toBe("string");
     expect(postOp.requestBody.content["application/json"].schema.properties.price.type).toBe("number");
 
     // Query parameters
-    // Non-null assertion: `.find()` widens to `| undefined`, and the assertion
-    // below is what actually proves the parameter was emitted.
-    const queryParam = postOp.parameters.find((p: Record<string, unknown>) => p.in === "query" && p.name === "format")!;
-    expect(queryParam).toBeDefined();
-    expect(queryParam.schema.type).toBe("string");
+    expect(postOp.parameters).toContainEqual(
+      expect.objectContaining({ in: "query", name: "format", schema: expect.objectContaining({ type: "string" }) }),
+    );
 
     // Response schemas
     expect(postOp.responses["200"].content["application/json"].schema.properties.id.type).toBe("number");
@@ -274,8 +299,8 @@ describe("OpenAPI Plugin", () => {
 
     const spec = await json<OpenAPISpec>(response);
     expect(spec.openapi).toBe("3.1.0");
-    expect(spec.paths["/ping"]).toBeDefined();
-    expect(spec.paths["/ping"].get).toBeDefined();
+    expect(Object.keys(spec.paths)).toEqual(["/ping"]);
+    expect(spec.paths["/ping"].get.summary).toBe("GET /ping");
   });
 
   it("should serve HTML UI at /docs", async () => {
@@ -330,7 +355,7 @@ describe("OpenAPI Plugin", () => {
     const jsonResponse = await app.inject({ url: "/api-docs/spec.json" });
     expect(jsonResponse.status).toBe(200);
     const spec = await json<OpenAPISpec>(jsonResponse);
-    expect(spec.paths["/api/test"]).toBeDefined();
+    expect(Object.keys(spec.paths)).toEqual(["/api/test"]);
 
     const uiResponse = await app.inject({ url: "/api-docs" });
     expect(uiResponse.status).toBe(200);
@@ -370,13 +395,10 @@ describe("OpenAPI Plugin", () => {
     const getOp = spec.paths["/projects/{projectId}/tasks/{taskId}"].get;
     expect(getOp.parameters).toHaveLength(2);
 
-    const projectParam = getOp.parameters.find((p: Record<string, unknown>) => p.name === "projectId")!;
-    expect(projectParam).toBeDefined();
-    expect(projectParam.in).toBe("path");
-    expect(projectParam.required).toBe(true);
-
-    const taskParam = getOp.parameters.find((p: Record<string, unknown>) => p.name === "taskId");
-    expect(taskParam).toBeDefined();
+    expect(getOp.parameters.map(({ name, in: location, required }) => ({ name, in: location, required }))).toEqual([
+      { name: "projectId", in: "path", required: true },
+      { name: "taskId", in: "path", required: true },
+    ]);
   });
 
   it("should not include the docs routes themselves in the spec", async () => {
@@ -387,11 +409,8 @@ describe("OpenAPI Plugin", () => {
     const response = await app.inject({ url: "/docs/openapi.json" });
     const spec = await json<OpenAPISpec>(response);
 
-    // The /docs and /docs/openapi.json routes should be excluded
-    expect(spec.paths["/docs"]).toBeUndefined();
-    expect(spec.paths["/docs/openapi.json"]).toBeUndefined();
-    // But the real route should exist
-    expect(spec.paths["/api/data"]).toBeDefined();
+    // The /docs and /docs/openapi.json routes are excluded; the real route is all that is left.
+    expect(Object.keys(spec.paths)).toEqual(["/api/data"]);
   });
 
   it("should handle routes without any schema gracefully", async () => {
@@ -404,8 +423,8 @@ describe("OpenAPI Plugin", () => {
     const spec = await json<OpenAPISpec>(response);
 
     // Routes without schemas should have at least a default 200 response
-    expect(spec.paths["/simple"].get.responses["200"]).toBeDefined();
-    expect(spec.paths["/simple/{id}"].delete.responses["200"]).toBeDefined();
+    expect(spec.paths["/simple"].get.responses).toEqual({ "200": { description: "Successful response" } });
+    expect(spec.paths["/simple/{id}"].delete.responses).toEqual({ "200": { description: "Successful response" } });
   });
 
   it("should HTML-escape title to prevent XSS in Swagger UI", async () => {

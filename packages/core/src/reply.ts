@@ -1,7 +1,8 @@
 // @celsian/core, CelsianReply implementation
 
 import { type CookieOptions, serializeCookie } from "./cookie.js";
-import { HttpError } from "./errors.js";
+import { exposesErrorDetails } from "./env.js";
+import { CelsianError, HttpError } from "./errors.js";
 import { fastResponse } from "./fast-response.js";
 import type { CelsianReply } from "./types.js";
 
@@ -40,8 +41,8 @@ export interface RedirectOptions {
   allowedHosts?: string[];
 }
 
-// Extra overloads for the reply methods hardened in 0.6.0. These belong in
-// types.ts (owned elsewhere); declared here so the options are typed for users.
+// The option-taking overloads of these reply methods, declared next to the
+// option types they use so both stay in one file.
 declare module "./types.js" {
   interface CelsianReply {
     sendFile(filePath: string, options?: SendFileOptions): Promise<Response>;
@@ -54,12 +55,36 @@ declare module "./types.js" {
 /** Key under which a reply exposes the Set-Cookie values queued by `cookie()` and `clearCookie()`. */
 const REPLY_COOKIES = Symbol.for("celsian.replyCookies");
 
+/** Key under which a reply exposes the last Response its send helpers built. */
+const REPLY_SENT_RESPONSE = Symbol.for("celsian.replySentResponse");
+
+/**
+ * The Response the reply's own helpers (`json()`, `send()`, `html()`,
+ * `stream()`, `redirect()`, and the error shortcuts) last built, if any.
+ *
+ * A handler or hook that calls `reply.json(x)` without returning the result
+ * (a common habit from Fastify) has still decided the answer. Without this
+ * the lifecycle only saw `reply.sent` and answered with an EMPTY body: a 201
+ * with no JSON, a 401 with no error document.
+ */
+export function replySentResponse(reply: CelsianReply): Response | undefined {
+  const slots: CelsianReply & ReplySlots = reply;
+  return slots[REPLY_SENT_RESPONSE] ?? undefined;
+}
+
+/** What a reply this module created keeps under symbols. */
+interface ReplySlots {
+  [REPLY_COOKIES]?: string[];
+  [REPLY_SENT_RESPONSE]?: Response | null;
+}
+
 /**
  * The Set-Cookie values queued on `reply` by `cookie()` / `clearCookie()`, in
  * order. Empty for a reply this module did not create.
  */
 export function replyCookies(reply: CelsianReply): readonly string[] {
-  return ((reply as unknown as Record<symbol, string[] | undefined>)[REPLY_COOKIES] ?? []) as readonly string[];
+  const slots: CelsianReply & ReplySlots = reply;
+  return slots[REPLY_COOKIES] ?? [];
 }
 
 /** Current working directory, or "/" on runtimes without a process CWD. */
@@ -188,6 +213,15 @@ const MIME_TYPES: Record<string, string> = {
   ".ico": "image/x-icon",
 };
 
+/**
+ * The content type for a file with extension `ext` (".png", any case), or
+ * `application/octet-stream`. Used by sendFile(), download() and serve()'s
+ * staticDir, so a file gets the same type however it is served.
+ */
+export function fileContentType(ext: string): string {
+  return MIME_TYPES[ext.toLowerCase()] ?? "application/octet-stream";
+}
+
 /** JSON error body for a file that is missing (404) or outside the root (403). */
 function fileErrorResponse(status: 403 | 404, buildHeaders: (extra?: Record<string, string>) => Headers): Response {
   const error = status === 403 ? "Forbidden" : "Not Found";
@@ -306,8 +340,8 @@ function safeRedirectLocation(url: string, allowedHosts?: string[]): string {
  *
  * A header value is Latin-1 at best, and `new Response()` throws a TypeError on
  * anything outside it, so a perfectly ordinary filename ("rapport-été.pdf",
- * anything in Japanese) used to blow up response construction. Two parameters
- * are emitted instead:
+ * anything in Japanese) cannot go in a plain `filename=`. Two parameters are
+ * emitted instead:
  *
  * - `filename=` carries a printable-ASCII reduction that every client
  *   understands. Quotes and backslashes are dropped so they cannot terminate
@@ -354,244 +388,352 @@ function contentDisposition(name: string): string {
  * origin the browser sees, whereas `requestUrl` often carries the address the
  * server bound to.
  */
-export function createReply(requestUrl?: string | URL, requestHeaders?: Headers): CelsianReply {
-  let statusCode = 200;
-  const headers: Record<string, string> = {};
-  const setCookies: string[] = [];
-  let sent = false;
+export function createReply(requestUrl?: string | URL, requestHeaders?: Headers, deferBody = false): CelsianReply {
+  return asCelsianReply(new Reply(requestUrl, requestHeaders, deferBody));
+}
 
-  const reply: CelsianReply = {
-    [REPLY_COOKIES]: setCookies,
+/**
+ * A Reply as the public `CelsianReply` type. The helpers (`json`, `status`,
+ * `notFound`, ...) are installed on `Reply.prototype` from HELPERS in the
+ * class's static block, which the type checker cannot follow, so this is the
+ * one place that asserts a Reply has them.
+ */
+function asCelsianReply(reply: Reply): CelsianReply {
+  return reply as unknown as CelsianReply;
+}
 
-    get statusCode() {
-      return statusCode;
-    },
-    set statusCode(code: number) {
-      statusCode = code;
-    },
+/**
+ * Whether `reply`'s Responses may leave their body unbuilt until read: true
+ * for replies to a request from the Node adapter (see `fastResponse`).
+ */
+export function replyDefersBody(reply: CelsianReply): boolean {
+  return reply instanceof Reply && Reply.defersBody(reply);
+}
 
-    get headers() {
-      return headers;
-    },
+function errorResponse(
+  r: CelsianReply,
+  status: number,
+  code: string,
+  message: string,
+  sanitizeInProd = false,
+): Response {
+  const safeMessage =
+    sanitizeInProd && !exposesErrorDetails()
+      ? status === 500
+        ? "Internal Server Error"
+        : "Service Unavailable"
+      : message;
+  return r.status(status).json({ error: safeMessage, statusCode: status, code });
+}
 
-    get sent() {
-      return sent;
-    },
-    set sent(value: boolean) {
-      sent = value;
-    },
+/**
+ * A character a header value cannot hold: a control other than HTAB (RFC 9110
+ * field values), DEL, or anything above U+00FF, which is not a byte. The same
+ * rule as Node's HTTP writer; fetch `Headers` refuses only NUL, CR and LF.
+ */
+const INVALID_HEADER_VALUE = /[^\t\x20-\x7e\x80-\xff]/;
 
-    status(code: number) {
-      statusCode = code;
-      return reply;
-    },
+/**
+ * True for a header value no runtime will send. Refused when it is set, so the
+ * handler fails with the app's normal 500 on every runtime, instead of `inject()`
+ * answering 200 while the Node writer threw, or every Response built from the
+ * reply (the error response included) throwing later.
+ */
+function isUnsendableHeaderValue(value: string): boolean {
+  return INVALID_HEADER_VALUE.test(value);
+}
 
-    header(key: string, value: string) {
+/**
+ * `value` without leading and trailing SP and HTAB, as fetch `Headers` stores
+ * it. The Node fast path writes the reply's header object as it is, so without
+ * this it sent the spaces `inject()` and the fetch runtimes drop. Not `trim()`:
+ * that also removes U+00A0, a byte a value may hold.
+ */
+function trimHeaderValue(value: string): string {
+  const first = value.charCodeAt(0);
+  const last = value.charCodeAt(value.length - 1);
+  if (first !== 0x20 && first !== 0x09 && last !== 0x20 && last !== 0x09) return value;
+  return value.replace(/^[\t ]+|[\t ]+$/g, "");
+}
+
+/**
+ * The reply's helpers. They run with `this` bound to the reply, and every
+ * reply sees them as its own methods: see the accessors installed on
+ * `Reply.prototype` below.
+ */
+const HELPERS = {
+  status(this: Reply, code: number) {
+    this.statusCode = code;
+    return this;
+  },
+
+  header(this: Reply, key: string, value: string) {
+    // A value with no CR, LF or unsendable character passes both checks
+    // below unchanged, so one test settles it.
+    let clean = value;
+    if (INVALID_HEADER_VALUE.test(value)) {
       // Prevent CRLF header injection by stripping \r and \n
-      headers[key.toLowerCase()] = value.replace(/[\r\n]/g, "");
-      return reply;
-    },
+      clean = value.replace(/[\r\n]/g, "");
+      if (isUnsendableHeaderValue(clean)) {
+        throw new CelsianError(`Invalid character in the value of response header "${key}"`);
+      }
+    }
+    this.headers[key.toLowerCase()] = trimHeaderValue(clean);
+    return this;
+  },
 
-    send(data: unknown): Response {
-      sent = true;
-      if (data instanceof Response) {
-        return data;
-      }
-      // No-body status codes (204, 304) or empty data, no content-type added
-      if (statusCode === 204 || statusCode === 304 || data === null || data === undefined) {
-        return fastResponse(null, statusCode, { ...headers }, setCookies);
-      }
-      if (typeof data === "string") {
-        return fastResponse(data, statusCode, { "content-type": "text/plain; charset=utf-8", ...headers }, setCookies);
-      }
-      // Binary payloads (Uint8Array covers Node Buffer), send raw bytes, never
-      // JSON.stringify (which would produce {"0":137,...}). Default content-type
-      // is application/octet-stream; an explicitly set content-type header wins.
-      if (data instanceof Uint8Array) {
-        return fastResponse(data, statusCode, { "content-type": "application/octet-stream", ...headers }, setCookies);
-      }
-      if (data instanceof ArrayBuffer) {
-        return fastResponse(
-          new Uint8Array(data),
-          statusCode,
-          { "content-type": "application/octet-stream", ...headers },
-          setCookies,
-        );
-      }
-      return fastResponse(
-        JSON.stringify(data),
-        statusCode,
-        { "content-type": "application/json; charset=utf-8", ...headers },
-        setCookies,
-      );
-    },
+  send(this: Reply, data: unknown): Response {
+    if (data instanceof Response) {
+      return Reply.settle(this, data);
+    }
+    const headers = this.headers;
+    // No-body status codes (204, 304) or empty data, no content-type added
+    if (this.statusCode === 204 || this.statusCode === 304 || data === null || data === undefined) {
+      return Reply.sendFast(this, null, { ...headers });
+    }
+    if (typeof data === "string") {
+      return Reply.sendFast(this, data, { "content-type": "text/plain; charset=utf-8", ...headers });
+    }
+    // Binary payloads (Uint8Array covers Node Buffer), send raw bytes, never
+    // JSON.stringify (which would produce {"0":137,...}). Default content-type
+    // is application/octet-stream; an explicitly set content-type header wins.
+    if (data instanceof Uint8Array) {
+      return Reply.sendFast(this, data, { "content-type": "application/octet-stream", ...headers });
+    }
+    if (data instanceof ArrayBuffer) {
+      return Reply.sendFast(this, new Uint8Array(data), { "content-type": "application/octet-stream", ...headers });
+    }
+    return Reply.sendFast(this, JSON.stringify(data), {
+      "content-type": "application/json; charset=utf-8",
+      ...headers,
+    });
+  },
 
-    html(content: string): Response {
-      sent = true;
-      return fastResponse(content, statusCode, { "content-type": "text/html; charset=utf-8", ...headers }, setCookies);
-    },
+  html(this: Reply, content: string): Response {
+    return Reply.sendFast(this, content, { "content-type": "text/html; charset=utf-8", ...this.headers });
+  },
 
-    json(data: unknown): Response {
-      sent = true;
-      return fastResponse(
-        JSON.stringify(data),
-        statusCode,
-        { "content-type": "application/json; charset=utf-8", ...headers },
-        setCookies,
-      );
-    },
+  json(this: Reply, data: unknown): Response {
+    return Reply.sendFast(this, JSON.stringify(data), {
+      "content-type": "application/json; charset=utf-8",
+      ...this.headers,
+    });
+  },
 
-    stream(readable: ReadableStream): Response {
-      sent = true;
-      return new Response(readable, {
-        status: statusCode,
-        headers: buildHeaders({
+  stream(this: Reply, readable: ReadableStream): Response {
+    return Reply.settle(
+      this,
+      new Response(readable, {
+        status: this.statusCode,
+        headers: Reply.buildHeaders(this, {
           "content-type": "application/octet-stream",
-          ...headers,
+          ...this.headers,
         }),
-      });
-    },
+      }),
+    );
+  },
 
-    redirect(url: string, code = 302, options?: RedirectOptions): Response {
-      const location = safeRedirectLocation(url, options?.allowedHosts);
-      sent = true;
-      return new Response(null, {
+  redirect(this: Reply, url: string, code = 302, options?: RedirectOptions): Response {
+    const location = safeRedirectLocation(url, options?.allowedHosts);
+    return Reply.settle(
+      this,
+      new Response(null, {
         status: code,
-        headers: buildHeaders({ location, ...headers }),
-      });
-    },
+        headers: Reply.buildHeaders(this, { location, ...this.headers }),
+      }),
+    );
+  },
 
-    cookie(name: string, value: string, options?: CookieOptions) {
-      setCookies.push(serializeCookie(name, value, options, { url: requestUrl, headers: requestHeaders }));
-      return reply;
-    },
+  cookie(this: Reply, name: string, value: string, options?: CookieOptions) {
+    this[REPLY_COOKIES].push(serializeCookie(name, value, options, Reply.cookieContext(this)));
+    return this;
+  },
 
-    clearCookie(name: string, options?: CookieOptions) {
-      // The clearing cookie must match the original's attributes, `Secure`
-      // included, or the browser treats it as a different cookie and the
-      // original survives. Same context in, same flag out.
-      setCookies.push(
-        serializeCookie(name, "", { ...options, maxAge: 0 }, { url: requestUrl, headers: requestHeaders }),
-      );
-      return reply;
-    },
+  clearCookie(this: Reply, name: string, options?: CookieOptions) {
+    // The clearing cookie must match the original's attributes, `Secure`
+    // included, or the browser treats it as a different cookie and the
+    // original survives. Same context in, same flag out.
+    this[REPLY_COOKIES].push(serializeCookie(name, "", { ...options, maxAge: 0 }, Reply.cookieContext(this)));
+    return this;
+  },
 
-    async sendFile(filePath: string, options?: SendFileOptions): Promise<Response> {
-      sent = true;
-      try {
-        // Lazy import, keeps reply.ts edge-compatible when sendFile isn't used
-        const { extname } = await import("node:path");
+  async sendFile(this: Reply, filePath: string, options?: SendFileOptions): Promise<Response> {
+    this.sent = true;
+    const buildHeaders = (extra?: Record<string, string>) => Reply.buildHeaders(this, extra);
+    try {
+      // Lazy import, keeps reply.ts edge-compatible when sendFile isn't used
+      const { extname } = await import("node:path");
 
-        const file = await readConfinedFile(filePath, options);
-        if (!file.ok) return fileErrorResponse(file.status, buildHeaders);
-
-        const data = file.data;
-        const ext = extname(file.path).toLowerCase();
-        const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
-        return new Response(data, {
-          status: statusCode,
-          headers: buildHeaders({ "content-type": contentType, ...headers }),
-        });
-      } catch {
-        return fileErrorResponse(404, buildHeaders);
-      }
-    },
-
-    async download(filePath: string, filenameOrOptions?: string | DownloadOptions): Promise<Response> {
-      sent = true;
-
-      const opts: DownloadOptions =
-        typeof filenameOrOptions === "string" ? { filename: filenameOrOptions } : (filenameOrOptions ?? {});
-
-      // Only the filesystem work is guarded. Wrapping the response construction
-      // too is how a real fault (a filename `new Response()` refuses, a bug in
-      // header building) got reported as "404 Not Found" for a file that had
-      // already been read successfully, which is a lie the caller cannot debug.
-      let pathModule: typeof import("node:path");
-      let file: ConfinedRead;
-      try {
-        // Lazy import, keeps reply.ts edge-compatible when download isn't used
-        pathModule = await import("node:path");
-        // Confined exactly like sendFile: without a root, downloads are limited
-        // to the process CWD. Serving outside it requires an explicit root.
-        file = await readConfinedFile(filePath, opts);
-      } catch {
-        return fileErrorResponse(404, buildHeaders);
-      }
+      const file = await readConfinedFile(filePath, options);
       if (!file.ok) return fileErrorResponse(file.status, buildHeaders);
 
-      const { extname, basename } = pathModule;
-      const ext = extname(file.path).toLowerCase();
-      const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
-      // `basename` applies to the caller-supplied name too: it is frequently a
-      // value from the request, and `filename="../../x"` is exactly what
-      // Content-Disposition's filename parameter is not allowed to carry.
-      const downloadName = basename(opts.filename ?? basename(file.path));
-
-      return new Response(file.data, {
-        status: statusCode,
-        headers: buildHeaders({
-          "content-type": contentType,
-          "content-disposition": contentDisposition(downloadName),
-          ...headers,
-        }),
+      const data = file.data;
+      const contentType = fileContentType(extname(file.path));
+      return new Response(data, {
+        status: this.statusCode,
+        headers: Reply.buildHeaders(this, { "content-type": contentType, ...this.headers }),
       });
-    },
+    } catch {
+      return fileErrorResponse(404, buildHeaders);
+    }
+  },
 
-    // ─── Status Code Helpers ───
+  async download(this: Reply, filePath: string, filenameOrOptions?: string | DownloadOptions): Promise<Response> {
+    this.sent = true;
+    const buildHeaders = (extra?: Record<string, string>) => Reply.buildHeaders(this, extra);
 
-    notFound(message = "Not Found") {
-      return errorResponse(reply, 404, "NOT_FOUND", message);
-    },
-    badRequest(message = "Bad Request") {
-      return errorResponse(reply, 400, "BAD_REQUEST", message);
-    },
-    unauthorized(message = "Unauthorized") {
-      return errorResponse(reply, 401, "UNAUTHORIZED", message);
-    },
-    forbidden(message = "Forbidden") {
-      return errorResponse(reply, 403, "FORBIDDEN", message);
-    },
-    conflict(message = "Conflict") {
-      return errorResponse(reply, 409, "CONFLICT", message);
-    },
-    gone(message = "Gone") {
-      return errorResponse(reply, 410, "GONE", message);
-    },
-    tooManyRequests(message = "Too Many Requests") {
-      return errorResponse(reply, 429, "TOO_MANY_REQUESTS", message);
-    },
-    internalServerError(message?: string) {
-      return errorResponse(reply, 500, "INTERNAL_SERVER_ERROR", message ?? "Internal Server Error", true);
-    },
-    serviceUnavailable(message?: string) {
-      return errorResponse(reply, 503, "SERVICE_UNAVAILABLE", message ?? "Service Unavailable", true);
-    },
-  };
+    const opts: DownloadOptions =
+      typeof filenameOrOptions === "string" ? { filename: filenameOrOptions } : (filenameOrOptions ?? {});
 
-  function errorResponse(
-    r: CelsianReply,
-    status: number,
-    code: string,
-    message: string,
-    sanitizeInProd = false,
-  ): Response {
-    const safeMessage =
-      sanitizeInProd && process.env.NODE_ENV === "production"
-        ? status === 500
-          ? "Internal Server Error"
-          : "Service Unavailable"
-        : message;
-    return r.status(status).json({ error: safeMessage, statusCode: status, code });
+    // Only the filesystem work is guarded. Wrapping the response construction
+    // too is how a real fault (a filename `new Response()` refuses, a bug in
+    // header building) got reported as "404 Not Found" for a file that had
+    // already been read successfully, which is a lie the caller cannot debug.
+    let pathModule: typeof import("node:path");
+    let file: ConfinedRead;
+    try {
+      // Lazy import, keeps reply.ts edge-compatible when download isn't used
+      pathModule = await import("node:path");
+      // Confined exactly like sendFile: without a root, downloads are limited
+      // to the process CWD. Serving outside it requires an explicit root.
+      file = await readConfinedFile(filePath, opts);
+    } catch {
+      return fileErrorResponse(404, buildHeaders);
+    }
+    if (!file.ok) return fileErrorResponse(file.status, buildHeaders);
+
+    const { extname, basename } = pathModule;
+    const contentType = fileContentType(extname(file.path));
+    // `basename` applies to the caller-supplied name too: it is frequently a
+    // value from the request, and `filename="../../x"` is exactly what
+    // Content-Disposition's filename parameter is not allowed to carry.
+    const downloadName = basename(opts.filename ?? basename(file.path));
+
+    return new Response(file.data, {
+      status: this.statusCode,
+      headers: Reply.buildHeaders(this, {
+        "content-type": contentType,
+        "content-disposition": contentDisposition(downloadName),
+        ...this.headers,
+      }),
+    });
+  },
+
+  // ─── Status Code Helpers ───
+
+  notFound(this: Reply, message = "Not Found") {
+    return errorResponse(asCelsianReply(this), 404, "NOT_FOUND", message);
+  },
+  badRequest(this: Reply, message = "Bad Request") {
+    return errorResponse(asCelsianReply(this), 400, "BAD_REQUEST", message);
+  },
+  unauthorized(this: Reply, message = "Unauthorized") {
+    return errorResponse(asCelsianReply(this), 401, "UNAUTHORIZED", message);
+  },
+  forbidden(this: Reply, message = "Forbidden") {
+    return errorResponse(asCelsianReply(this), 403, "FORBIDDEN", message);
+  },
+  conflict(this: Reply, message = "Conflict") {
+    return errorResponse(asCelsianReply(this), 409, "CONFLICT", message);
+  },
+  gone(this: Reply, message = "Gone") {
+    return errorResponse(asCelsianReply(this), 410, "GONE", message);
+  },
+  tooManyRequests(this: Reply, message = "Too Many Requests") {
+    return errorResponse(asCelsianReply(this), 429, "TOO_MANY_REQUESTS", message);
+  },
+  internalServerError(this: Reply, message?: string) {
+    return errorResponse(asCelsianReply(this), 500, "INTERNAL_SERVER_ERROR", message ?? "Internal Server Error", true);
+  },
+  serviceUnavailable(this: Reply, message?: string) {
+    return errorResponse(asCelsianReply(this), 503, "SERVICE_UNAVAILABLE", message ?? "Service Unavailable", true);
+  },
+};
+
+type HelperName = keyof typeof HELPERS;
+const HELPER_NAMES = Object.keys(HELPERS) as HelperName[];
+
+/**
+ * The reply object. Its state is plain own properties (`statusCode`,
+ * `headers`, `sent`), and its helpers live on the prototype, so building one
+ * per request allocates no closures.
+ *
+ * Each helper is an accessor that returns the helper bound to this reply,
+ * created on first access and kept, so `const { json } = reply` works and
+ * `reply.json === reply.json`. Assigning a helper (a plugin wrapping
+ * `reply.send`) makes the new function an own property.
+ */
+class Reply {
+  statusCode = 200;
+  headers: Record<string, string> = {};
+  sent = false;
+  [REPLY_COOKIES]: string[] = [];
+  [REPLY_SENT_RESPONSE]: Response | null = null;
+  readonly #requestUrl: string | URL | undefined;
+  readonly #requestHeaders: Headers | undefined;
+  readonly #deferBody: boolean;
+  #bound: Array<((...args: never[]) => unknown) | undefined> | undefined = undefined;
+
+  constructor(requestUrl: string | URL | undefined, requestHeaders: Headers | undefined, deferBody: boolean) {
+    this.#requestUrl = requestUrl;
+    this.#requestHeaders = requestHeaders;
+    this.#deferBody = deferBody;
   }
 
-  function buildHeaders(extra: Record<string, string> = {}): Headers {
+  // Internal helpers are static so they never show up on a reply, where they
+  // would also block a reply decoration of the same name.
+
+  /** Mark the reply sent and remember the Response it built (see `replySentResponse`). */
+  static settle(reply: Reply, response: Response): Response {
+    reply.sent = true;
+    reply[REPLY_SENT_RESPONSE] = response;
+    return response;
+  }
+
+  /** Settle with a fast response carrying the reply's status and cookies. */
+  static sendFast(reply: Reply, body: string | Uint8Array | null, headers: Record<string, string>): Response {
+    return Reply.settle(reply, fastResponse(body, reply.statusCode, headers, reply[REPLY_COOKIES], reply.#deferBody));
+  }
+
+  static defersBody(reply: Reply): boolean {
+    return reply.#deferBody;
+  }
+
+  static cookieContext(reply: Reply): { url?: string | URL; headers?: Headers } {
+    return { url: reply.#requestUrl, headers: reply.#requestHeaders };
+  }
+
+  static buildHeaders(reply: Reply, extra: Record<string, string> = {}): Headers {
     const h = new Headers(extra);
-    for (const cookie of setCookies) {
+    for (const cookie of reply[REPLY_COOKIES]) {
       h.append("set-cookie", cookie);
     }
     return h;
   }
 
-  return reply;
+  static {
+    HELPER_NAMES.forEach((name, index) => {
+      const helper = HELPERS[name] as (...args: never[]) => unknown;
+      Object.defineProperty(Reply.prototype, name, {
+        get(this: Reply) {
+          let bound = this.#bound;
+          if (bound === undefined) {
+            bound = new Array(HELPER_NAMES.length);
+            this.#bound = bound;
+          }
+          let fn = bound[index];
+          if (fn === undefined) {
+            fn = helper.bind(this);
+            bound[index] = fn;
+          }
+          return fn;
+        },
+        set(this: Reply, value: unknown) {
+          Object.defineProperty(this, name, { value, writable: true, enumerable: true, configurable: true });
+        },
+        configurable: true,
+        enumerable: false,
+      });
+    });
+  }
 }

@@ -3,12 +3,71 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import type { CelsianApp } from "./app.js";
+import { isProduction } from "./env.js";
 import { HttpError } from "./errors.js";
 import { getFastPayload, peekHeaders } from "./fast-response.js";
 import { decodedRangeError, hasDecodedFetchBody, removeEncodedMetadata } from "./fetch-representation.js";
-import { readConfinedFile } from "./reply.js";
+import {
+  createNodeRequest,
+  finishNodeRequest,
+  iterableBody,
+  type NodeRequest,
+  nodeTargetUrl,
+  normalizedOrigin,
+} from "./node-request.js";
 import { setRemoteAddress } from "./request.js";
+import { claimSSEBody } from "./sse.js";
 import { authorizeWSUpgrade, type WSAllowedOrigins, WSConnectionLimiter } from "./websocket.js";
+
+/** The members of a `ws` WebSocket that serveNode() uses. */
+interface NodeWebSocket {
+  readonly readyState: number;
+  send(data: string | ArrayBuffer): void;
+  close(code?: number, reason?: string): void;
+  terminate(): void;
+  once(event: "close", listener: () => void): void;
+  on(event: "close", listener: (code: number, reason: Buffer) => void): void;
+  on(event: "error", listener: (error: Error) => void): void;
+  on(event: "message", listener: (data: Buffer | ArrayBuffer | Buffer[]) => void): void;
+}
+
+/** The members of a `ws` WebSocketServer that serveNode() uses. */
+interface NodeWebSocketServer {
+  handleUpgrade(req: IncomingMessage, socket: Socket, head: Buffer, done: (ws: NodeWebSocket) => void): void;
+}
+
+type NodeWebSocketServerClass = new (options: Record<string, unknown>) => NodeWebSocketServer;
+
+/** The parts of Bun's and Deno's globals that serve() uses; neither is typed in this package. */
+interface RuntimeGlobals {
+  Bun?: {
+    serve(options: { port: number; hostname: string; fetch: CelsianApp["fetch"] }): {
+      port: number;
+      stop(closeActiveConnections?: boolean): Promise<void> | void;
+    };
+  };
+  Deno?: {
+    addSignalListener?(signal: "SIGTERM" | "SIGINT", handler: () => void): void;
+    removeSignalListener?(signal: "SIGTERM" | "SIGINT", handler: () => void): void;
+    serve(
+      options: { port: number; hostname: string; signal: AbortSignal; onListen(): void },
+      handler: CelsianApp["fetch"],
+    ): { addr: { port: number; hostname: string }; finished: Promise<void> };
+  };
+}
+
+const runtimeGlobals = globalThis as typeof globalThis & RuntimeGlobals;
+const DEFAULT_SHUTDOWN_TIMEOUT = 10_000;
+
+function readEnv(name: string): string | undefined {
+  return typeof process !== "undefined" ? process.env?.[name] : undefined;
+}
+
+function parsePort(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw === "") return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isNaN(parsed) || parsed < 0 || parsed > 65535 ? fallback : parsed;
+}
 
 /** Options for `serve()` -- port, host, static files, graceful shutdown. */
 export interface ServeOptions {
@@ -17,7 +76,7 @@ export interface ServeOptions {
   staticDir?: string;
   signal?: AbortSignal;
   onReady?: (info: { port: number; host: string }) => void;
-  /** Graceful shutdown timeout in ms (default: 10_000) */
+  /** Node/Bun connection drain timeout in ms (default: 10_000). Set 0 to skip the drain. */
   shutdownTimeout?: number;
   /** Cleanup hook called during graceful shutdown */
   onShutdown?: () => Promise<void> | void;
@@ -81,38 +140,38 @@ export async function serve(app: CelsianApp, options: ServeOptions = {}): Promis
   // Same default policy as loadConfig's defaultHost(): HOST env, then 0.0.0.0 in
   // production / the 127.0.0.1 loopback ADDRESS in dev. See defaultHost() for why
   // it is not the name "localhost".
-  let configHost = process.env.HOST || (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1");
-  try {
-    const { loadConfig } = await import("./config.js");
-    const config = await loadConfig();
-    configPort = config.server?.port ?? configPort;
-    configHost = config.server?.host ?? configHost;
-  } catch (err) {
-    // A genuinely broken celsian.config.* (syntax/runtime error, or a missing
-    // import it depends on) must surface, silently binding defaults hides the
-    // user's settings. loadConfig only throws ConfigLoadError for real failures;
-    // an absent config file returns defaults without throwing.
-    const { ConfigLoadError } = await import("./config.js");
-    if (err instanceof ConfigLoadError) throw err;
-    // Any other unexpected failure (e.g. importing config.js itself): keep defaults.
+  const envHost = readEnv("HOST");
+  let configHost = envHost || (isProduction() ? "0.0.0.0" : "127.0.0.1");
+  if (typeof process !== "undefined") {
+    try {
+      const { loadConfig } = await import("./config.js");
+      const config = await loadConfig();
+      configPort = config.server?.port ?? configPort;
+      configHost = config.server?.host ?? configHost;
+    } catch (err) {
+      // A genuinely broken celsian.config.* (syntax/runtime error, or a missing
+      // import it depends on) must surface, silently binding defaults hides the
+      // user's settings. loadConfig only throws ConfigLoadError for real failures;
+      // an absent config file returns defaults without throwing.
+      const { ConfigLoadError } = await import("./config.js");
+      if (err instanceof ConfigLoadError) throw err;
+      // Any other unexpected failure (e.g. importing config.js itself): keep defaults.
+    }
   }
 
-  // Start task worker and cron scheduler
-  app.startWorker();
-  app.startCron();
-
   // Precedence (matches PORT): explicit option > env var > config file/default
-  const port = options.port ?? parseInt(process.env.PORT || String(configPort), 10);
-  const host = options.host ?? (process.env.HOST || configHost);
+  const port = options.port ?? parsePort(readEnv("PORT"), configPort);
+  const host = options.host ?? (envHost || configHost);
 
   // Bun runtime detection
-  if (typeof (globalThis as any).Bun !== "undefined") {
-    return serveBun(app, port, host, options);
+  const { Bun, Deno } = runtimeGlobals;
+  if (typeof Bun !== "undefined") {
+    return serveBun(app, Bun, port, host, options);
   }
 
   // Deno runtime detection
-  if (typeof (globalThis as any).Deno !== "undefined") {
-    return serveDeno(app, port, host, options);
+  if (typeof Deno !== "undefined") {
+    return serveDeno(app, Deno, port, host, options);
   }
 
   // Default: Node.js
@@ -211,10 +270,8 @@ function installFatalErrorHandlers(app: CelsianApp, options: ServeOptions, shutd
     handling = true;
 
     const err = error instanceof Error ? error : new Error(String(error));
-    // A startup failure we already explained is a one-line fix, not a crash.
-    // `serve(app)` is normally called without being awaited, so it arrives here
-    // as an unhandled rejection, and the usual framing plus a node:net stack
-    // makes "port 3000 is busy" look like the framework fell over.
+    // Keep the developer guidance when a running server sees a listen error
+    // from an unhandled rejection elsewhere in the process.
     const explained = err instanceof ServeListenError;
     app.log.fatal(explained ? err.message : `${kind}, shutting down`, {
       type: kind,
@@ -250,6 +307,7 @@ function installFatalErrorHandlers(app: CelsianApp, options: ServeOptions, shutd
 
 /** Register SIGTERM/SIGINT shutdown listeners; returns a disposer that detaches them. */
 function installSignalHandlers(handleShutdown: () => void): () => void {
+  if (typeof process === "undefined" || typeof process.on !== "function") return () => {};
   const onSignal = () => handleShutdown();
   process.on("SIGTERM", onSignal);
   process.on("SIGINT", onSignal);
@@ -259,35 +317,92 @@ function installSignalHandlers(handleShutdown: () => void): () => void {
   };
 }
 
-/** Shared teardown: stop worker, cron, and run user cleanup hook. */
 async function teardownApp(app: CelsianApp, options: ServeOptions): Promise<void> {
-  await app.stopWorker();
-  app.stopCron();
-  if (options.onShutdown) {
-    await options.onShutdown();
+  try {
+    await app.stopWorker();
+  } finally {
+    app.stopCron();
+  }
+  await options.onShutdown?.();
+}
+
+async function finishesBeforeTimeout(completion: Promise<void>, timeout: number): Promise<boolean> {
+  if (timeout === Infinity) {
+    await completion;
+    return true;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      completion.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(resolve, timeout, false);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Activate app resources only after the runtime has successfully bound a listener. */
+async function activateServer(
+  app: CelsianApp,
+  options: ServeOptions,
+  shutdownServer: (teardown: () => Promise<void>) => Promise<void>,
+  ready: () => void,
+  installSignals = installSignalHandlers,
+): Promise<ServeResult> {
+  let shutdown: Promise<void> | undefined;
+  const close = () => {
+    shutdown ??= Promise.resolve()
+      .then(async () => {
+        try {
+          app.log.info("shutting down gracefully");
+        } finally {
+          await shutdownServer(() => teardownApp(app, options));
+        }
+      })
+      .finally(() => {
+        options.signal?.removeEventListener("abort", onSignal);
+        detachFatal();
+        detachSignals();
+      });
+    return shutdown;
+  };
+  const onSignal = () => {
+    void close().catch((error) => {
+      console.error("[celsian] error during shutdown:", error);
+      if (typeof process !== "undefined") process.exitCode = 1;
+    });
+  };
+  const detachSignals = installSignals(onSignal);
+  const detachFatal = installFatalErrorHandlers(app, options, close);
+  options.signal?.addEventListener("abort", onSignal, { once: true });
+
+  try {
+    if (options.signal?.aborted) {
+      await close();
+    } else {
+      app.startWorker();
+      app.startCron();
+      ready();
+    }
+    return { close };
+  } catch (error) {
+    await close().catch(() => {
+      // Preserve the original startup error.
+    });
+    throw error;
   }
 }
 
 async function serveNode(app: CelsianApp, port: number, host: string, options: ServeOptions): Promise<ServeResult> {
   const http = await import("node:http");
-  const { join, extname } = await import("node:path");
-
-  const MIME_TYPES: Record<string, string> = {
-    ".html": "text/html",
-    ".js": "application/javascript",
-    ".css": "text/css",
-    ".json": "application/json",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".svg": "image/svg+xml",
-    ".ico": "image/x-icon",
-    ".woff": "font/woff",
-    ".woff2": "font/woff2",
-  };
+  const { nodeRequestUrl, serveStaticFile, writeFallbackError } = await import("./node-http.js");
 
   let inFlight = 0;
   let shuttingDown = false;
-  const shutdownTimeout = options.shutdownTimeout ?? 10_000;
+  const shutdownTimeout = options.shutdownTimeout ?? DEFAULT_SHUTDOWN_TIMEOUT;
   const sockets = new Set<Socket>();
   const webSockets = new Set<{
     close: (code?: number, reason?: string) => void;
@@ -297,8 +412,8 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
   const pendingUpgradeSockets = new Set<Socket>();
 
   // Cache the listener authority; update the actual address after binding port 0.
-  let baseUrl = `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
-  const hasStaticDir = !!options.staticDir;
+  let baseUrl = normalizedOrigin(`http://${host.includes(":") ? `[${host}]` : host}:${port}`);
+  const staticDir = options.staticDir || undefined;
 
   const server = http.createServer(async (req: IncomingMessage, res: ServerResponse) => {
     if (shuttingDown) {
@@ -308,53 +423,20 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
     }
 
     inFlight++;
+    let webRequest: (NodeRequest & Request) | undefined;
 
     try {
       const requestUrl = nodeRequestUrl(req.url ?? "/", baseUrl);
       // Static files, only parse URL when staticDir is configured
-      if (hasStaticDir) {
-        const url = typeof requestUrl === "string" ? new URL(requestUrl) : requestUrl;
-        const { resolve } = await import("node:path");
-        const staticRoot = resolve(options.staticDir!);
-        // Decode URI and normalize to prevent path traversal (e.g., /../../../etc/passwd).
-        // Malformed percent-encoding (e.g. "/%ZZ") throws URIError, respond 400
-        // rather than letting it crash the async server callback.
-        let decodedPath: string;
-        try {
-          decodedPath = decodeURIComponent(url.pathname);
-        } catch {
-          throw new HttpError(400, "Bad Request");
-        }
-        // `join` first, then confine: a URL path is always absolute ("/app.js"),
-        // and handing that straight to `resolve(root, path)` would let it replace
-        // the root outright, so every request would look like an escape.
-        const filePath = resolve(join(staticRoot, decodedPath));
-        // Containment is delegated to the SAME helper reply.sendFile() uses, so
-        // this second file-serving path cannot drift from it again. It was
-        // lexical-only here (a `startsWith` on the resolved path) while sendFile
-        // had already been hardened with realpath() + O_NOFOLLOW, which meant a
-        // symlink planted inside staticDir served whatever it pointed at:
-        // `GET /avatar.png` returning the contents of `.env` with a 200.
-        //
-        // A rejection falls through to the app handler rather than answering 403,
-        // matching what the lexical check already did for traversal attempts, so
-        // the static layer still never reports on files outside its own root.
-        const file = await readConfinedFile(filePath, { root: staticRoot });
-        if (file.ok) {
-          // Extension comes from the requested path, not the realpath()-resolved
-          // one, so the content-type does not change under the client's feet.
-          const ext = extname(filePath);
-          res.setHeader("content-type", MIME_TYPES[ext] ?? "application/octet-stream");
-          res.setHeader("cache-control", "public, max-age=31536000, immutable");
-          res.end(file.data);
-          return;
-        }
-      }
+      if (staticDir !== undefined && (await serveStaticFile(res, staticDir, requestUrl))) return;
 
-      // Build Web Request with raw path (let app.handle() do fast URL parsing)
-      let webRequest: Request;
+      // A Web Request whose real undici Request, body stream and abort signal
+      // are built only if the app uses them (see NodeRequest).
       try {
-        webRequest = nodeToWebRequestFast(req, requestUrl);
+        webRequest = createNodeRequest(
+          req,
+          typeof requestUrl === "string" ? nodeTargetUrl(requestUrl, baseUrl.length) : requestUrl,
+        );
       } catch {
         throw new HttpError(400, "Bad Request");
       }
@@ -368,16 +450,14 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
         if (res.headersSent) res.destroy();
         else {
           try {
-            res.statusCode = badRequest ? 400 : 500;
-            res.setHeader("connection", "close");
-            res.end(badRequest ? "Bad Request" : "Internal Server Error");
+            writeFallbackError(res, badRequest);
           } catch {
             res.destroy();
           }
         }
       }
     } finally {
-      requestSignalCleanup.get(req)?.();
+      if (webRequest !== undefined) finishNodeRequest(webRequest);
       inFlight--;
     }
   });
@@ -388,11 +468,8 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
   });
 
   // Graceful shutdown
-  const handleShutdown = async () => {
-    if (shuttingDown) return;
+  const stopServer = async () => {
     shuttingDown = true;
-
-    app.log.info("shutting down gracefully");
 
     // Stop accepting new connections. The callback fires only after Node has
     // closed every tracked HTTP connection, including responses still flushing
@@ -437,20 +514,9 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
       for (const socket of sockets) {
         socket.destroy();
       }
-      await Promise.race([serverClosedPromise, new Promise((resolve) => setTimeout(resolve, 50))]);
+      await finishesBeforeTimeout(serverClosedPromise, 50);
     }
-
-    await teardownApp(app, options);
-    detachSignals();
-    detachFatal();
   };
-
-  const detachSignals = installSignalHandlers(handleShutdown);
-  const detachFatal = installFatalErrorHandlers(app, options, handleShutdown);
-
-  if (options.signal) {
-    options.signal.addEventListener("abort", () => handleShutdown());
-  }
 
   // WebSocket upgrade handling (requires the optional peer dependency 'ws')
   if (app.wsRegistry.hasAnyHandlers()) {
@@ -461,17 +527,19 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
       // bundles of @celsian/core that never serve WebSockets.
       const wsSpecifier = "ws";
       const wsMod = (await import(/* @vite-ignore */ /* webpackIgnore: true */ wsSpecifier)) as {
-        WebSocketServer?: new (options: Record<string, unknown>) => any;
-        default?: { WebSocketServer?: new (options: Record<string, unknown>) => any };
+        WebSocketServer?: NodeWebSocketServerClass;
+        default?: { WebSocketServer?: NodeWebSocketServerClass };
       };
       const { createWSConnection } = await import("./websocket.js");
       const { buildRequest, resolveClientIp, resolveEffectiveUrl } = await import("./request.js");
-      const WSS = wsMod.WebSocketServer ?? (wsMod as any).default?.WebSocketServer;
+      const WSS = wsMod.WebSocketServer ?? wsMod.default?.WebSocketServer;
+      // Reported by the catch below, as `new undefined(...)` was before.
+      if (WSS === undefined) throw new TypeError("ws has no WebSocketServer export");
       // `ws` defaults maxPayload to 100 MB, far too generous for a default.
       const wss = new WSS({ noServer: true, maxPayload: options.maxPayload ?? 1024 * 1024 });
       const limiter = new WSConnectionLimiter(options.maxConnectionsPerIP ?? 64);
 
-      server.on("upgrade", async (req: IncomingMessage, socket: any, head: Buffer) => {
+      server.on("upgrade", async (req: IncomingMessage, socket: Socket, head: Buffer) => {
         if (shuttingDown) {
           socket.destroy();
           return;
@@ -538,7 +606,7 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
           };
           socket.once("close", releaseSlot);
 
-          wss.handleUpgrade(req, socket, head, (ws: any) => {
+          wss.handleUpgrade(req, socket, head, (ws) => {
             upgraded = true;
             webSockets.add(ws);
             ws.once("close", () => webSockets.delete(ws));
@@ -639,127 +707,113 @@ async function serveNode(app: CelsianApp, port: number, host: string, options: S
   const boundPort = addr !== null && typeof addr === "object" ? addr.port : port;
   const boundFamily = addr !== null && typeof addr === "object" ? addr.family : "";
   const displayHost = boundAddress.includes(":") ? `[${boundAddress}]` : boundAddress;
-  baseUrl = `http://${displayHost}:${boundPort}`;
+  baseUrl = normalizedOrigin(`http://${displayHost}:${boundPort}`);
   // When binding a hostname (e.g. "localhost"), show which family it resolved to.
   const familyNote =
     host !== boundAddress && boundFamily ? ` ("${host}" resolved to ${boundFamily} ${boundAddress})` : "";
 
-  app.log.info(`Server running at http://${displayHost}:${boundPort}${familyNote}`);
-  // Only echo the human-readable line when there is no structured logger, so a
-  // JSON log stream never gets a stray plain-text line on boot.
-  announce(app, `[celsian] Server running at http://${displayHost}:${boundPort}${familyNote}`);
+  const ready = () => {
+    app.log.info(`Server running at http://${displayHost}:${boundPort}${familyNote}`);
+    // Only echo the human-readable line when there is no structured logger, so a
+    // JSON log stream never gets a stray plain-text line on boot.
+    announce(app, `[celsian] Server running at http://${displayHost}:${boundPort}${familyNote}`);
 
-  // Loopback binds are unreachable from outside a container, almost always a
-  // misconfiguration in production (Docker/Fly/Railway health checks fail).
-  const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
-  if (process.env.NODE_ENV === "production" && (LOOPBACK.has(boundAddress) || LOOPBACK.has(host))) {
-    const note =
-      `[celsian] note: production server is bound to loopback (${boundAddress}), ` +
-      "it will be unreachable from outside this machine/container. Set HOST=0.0.0.0 (or serve({ host: '0.0.0.0' })) to accept external traffic.";
-    app.log.warn(note);
-    announce(app, note, "warn");
-  }
+    // Loopback binds are unreachable from outside a container, almost always a
+    // misconfiguration in production (Docker/Fly/Railway health checks fail).
+    const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
+    if (isProduction() && (LOOPBACK.has(boundAddress) || LOOPBACK.has(host))) {
+      const note =
+        `[celsian] note: production server is bound to loopback (${boundAddress}), ` +
+        "it will be unreachable from outside this machine/container. Set HOST=0.0.0.0 (or serve({ host: '0.0.0.0' })) to accept external traffic.";
+      app.log.warn(note);
+      announce(app, note, "warn");
+    }
 
-  options.onReady?.({ port: boundPort, host: boundAddress });
-
-  return {
-    close: () => handleShutdown(),
+    options.onReady?.({ port: boundPort, host: boundAddress });
   };
+  return activateServer(app, options, (teardown) => stopServer().finally(teardown), ready);
 }
 
-function serveBun(app: CelsianApp, port: number, host: string, options: ServeOptions): ServeResult {
+function serveBun(
+  app: CelsianApp,
+  bun: NonNullable<RuntimeGlobals["Bun"]>,
+  port: number,
+  host: string,
+  options: ServeOptions,
+): Promise<ServeResult> {
   warnWSUnsupported(app, "Bun");
-  const server = (globalThis as any).Bun.serve({
-    port,
-    hostname: host,
-    fetch: app.fetch,
-  });
-
-  let shuttingDown = false;
-
-  const handleShutdown = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-
-    app.log.info("shutting down gracefully");
-
-    // Stop accepting new connections
-    server.stop();
-
-    await teardownApp(app, options);
-    detachSignals();
-    detachFatal();
+  const server = bun.serve({ port, hostname: host, fetch: app.fetch });
+  const shutdownTimeout = options.shutdownTimeout ?? DEFAULT_SHUTDOWN_TIMEOUT;
+  const stopServer = async () => {
+    if (shutdownTimeout > 0 && (await finishesBeforeTimeout(Promise.resolve(server.stop()), shutdownTimeout))) return;
+    await server.stop(true);
   };
 
-  const detachSignals = installSignalHandlers(handleShutdown);
-  const detachFatal = installFatalErrorHandlers(app, options, handleShutdown);
-
-  if (options.signal) {
-    options.signal.addEventListener("abort", () => handleShutdown());
-  }
-
-  app.log.info(`Server running at http://${host}:${port}`);
-  announce(app, `[celsian] Server running at http://${host}:${port}`);
-  options.onReady?.({ port, host });
-
-  return {
-    close: () => handleShutdown(),
-  };
+  return activateServer(
+    app,
+    options,
+    async (teardown) => {
+      // Stop listening first. App cleanup can unblock a pending handler, and
+      // the connection deadline must still apply while cleanup is running.
+      const [transport, cleanup] = await Promise.allSettled([stopServer(), teardown()]);
+      if (cleanup.status === "rejected") throw cleanup.reason;
+      if (transport.status === "rejected") throw transport.reason;
+    },
+    () => {
+      app.log.info(`Server running at http://${host}:${server.port}`);
+      announce(app, `[celsian] Server running at http://${host}:${server.port}`);
+      options.onReady?.({ port: server.port, host });
+    },
+  );
 }
 
-function serveDeno(app: CelsianApp, port: number, host: string, options: ServeOptions): ServeResult {
+function serveDeno(
+  app: CelsianApp,
+  deno: NonNullable<RuntimeGlobals["Deno"]>,
+  port: number,
+  host: string,
+  options: ServeOptions,
+): Promise<ServeResult> {
   warnWSUnsupported(app, "Deno");
   const controller = new AbortController();
-  let shuttingDown = false;
+  const server = deno.serve({ port, hostname: host, signal: controller.signal, onListen() {} }, app.fetch);
 
-  const handleShutdown = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-
-    app.log.info("shutting down gracefully");
-
-    // Stop accepting new connections
-    controller.abort();
-
-    await teardownApp(app, options);
-    detachFatal();
+  const installDenoSignals = (onSignal: () => void) => {
+    const registered: ("SIGTERM" | "SIGINT")[] = [];
+    for (const signal of ["SIGTERM", "SIGINT"] as const) {
+      try {
+        if (deno.addSignalListener && deno.removeSignalListener) {
+          deno.addSignalListener(signal, onSignal);
+          registered.push(signal);
+        }
+      } catch {
+        // Signal listening may be unavailable on this platform.
+      }
+    }
+    return () => {
+      for (const signal of registered) deno.removeSignalListener?.(signal, onSignal);
+    };
   };
 
-  // Register signal listeners, wrap in try/catch since Deno permissions may not allow signal listening
-  try {
-    (globalThis as any).Deno.addSignalListener?.("SIGTERM", () => handleShutdown());
-  } catch {
-    // Signal listening not permitted
-  }
-  try {
-    (globalThis as any).Deno.addSignalListener?.("SIGINT", () => handleShutdown());
-  } catch {
-    // Signal listening not permitted
-  }
-
-  const detachFatal = installFatalErrorHandlers(app, options, handleShutdown);
-
-  if (options.signal) {
-    options.signal.addEventListener("abort", () => handleShutdown());
-  }
-
-  (globalThis as any).Deno.serve(
-    {
-      port,
-      hostname: host,
-      signal: controller.signal,
-      onListen() {
-        app.log.info(`Server running at http://${host}:${port}`);
-        announce(app, `[celsian] Server running at http://${host}:${port}`);
-        options.onReady?.({ port, host });
-      },
+  return activateServer(
+    app,
+    options,
+    async (teardown) => {
+      try {
+        controller.abort();
+        await server.finished;
+      } finally {
+        await teardown();
+      }
     },
-    app.fetch,
+    () => {
+      const { hostname, port } = server.addr;
+      app.log.info(`Server running at http://${hostname}:${port}`);
+      announce(app, `[celsian] Server running at http://${hostname}:${port}`);
+      options.onReady?.({ port, host: hostname });
+    },
+    installDenoSignals,
   );
-
-  return {
-    close: () => handleShutdown(),
-  };
 }
 
 /** Warn at startup when `.ws()` handlers are registered on a runtime without upgrade wiring. */
@@ -779,23 +833,6 @@ function warnWSUnsupported(app: CelsianApp, runtime: string): void {
 // ─── Conversion Helpers ───
 
 const requestSignalCleanup = new WeakMap<IncomingMessage, () => void>();
-
-/** Preserve the origin-form hot path; validate and parse only absolute-form. */
-function nodeRequestUrl(target: string, baseUrl: string): string | URL {
-  // Leading // is still an origin-form path, never a network-path authority.
-  if (target.charCodeAt(0) === 47 /* '/' */) return baseUrl + target;
-  const authority = /^https?:\/\/([^/?#]+)/i.exec(target)?.[1];
-  if (!authority || authority.includes("@") || target.includes("#") || target.includes("\\")) {
-    throw new HttpError(400, "Bad Request");
-  }
-  try {
-    const url = new URL(target);
-    if (!url.hostname || url.username || url.password) throw new HttpError(400, "Bad Request");
-    return url;
-  } catch {
-    throw new HttpError(400, "Bad Request");
-  }
-}
 
 /** IncomingMessage.close also fires after a normal body; watch socket closure instead. */
 function nodeRequestSignal(req: IncomingMessage): AbortSignal {
@@ -835,57 +872,26 @@ export function nodeToWebRequest(req: IncomingMessage, url: URL): Request {
   const request = new Request(url.toString(), {
     method,
     headers,
-    body: hasBody ? (req as unknown as ReadableStream) : undefined,
+    body: hasBody ? iterableBody(req) : undefined,
     duplex: hasBody ? "half" : undefined,
     signal: nodeRequestSignal(req),
   });
   return setRemoteAddress(request, req.socket?.remoteAddress);
 }
 
-/**
- * Fast variant of nodeToWebRequest using a prebuilt URL string for origin-form.
- * Absolute-form uses its parsed authority instead of the received Host header.
- */
-function nodeToWebRequestFast(req: IncomingMessage, url: string | URL): Request {
-  const raw = req.headers;
-  // Common case: every header value is a string (Node coalesces duplicates,
-  // leaving only set-cookie and a handful as arrays). Pass the plain record
-  // straight to the Request constructor so it builds Headers once, instead of
-  // building an intermediate Headers ourselves and having Request copy it again.
-  let headers: Headers | Record<string, string> = raw as unknown as Record<string, string>;
-  for (const k in raw) {
-    if (Array.isArray(raw[k])) {
-      // An array-valued header (e.g. set-cookie), build Headers explicitly.
-      const h = new Headers();
-      for (const key in raw) {
-        const value = raw[key];
-        if (typeof value === "string") h.set(key, value);
-        else if (Array.isArray(value)) for (const v of value) h.append(key, v);
-      }
-      headers = h;
-      break;
+const NON_ASCII_HEADER_BYTE = /[\x80-\xff]/;
+
+/** True when a header value holds a character from U+0080 to U+00FF. */
+function hasNonAsciiHeaderValue(headers: Record<string, string | string[]>): boolean {
+  for (const key in headers) {
+    const value = headers[key];
+    if (typeof value === "string") {
+      if (NON_ASCII_HEADER_BYTE.test(value)) return true;
+    } else {
+      for (const item of value) if (NON_ASCII_HEADER_BYTE.test(item)) return true;
     }
   }
-
-  // Absolute-form carries its own authority; the received Host must not
-  // replace it when the app resolves the effective URL. Origin-form is unchanged.
-  if (typeof url !== "string") {
-    headers = new Headers(headers);
-    headers.set("host", url.host);
-  }
-
-  const method = req.method ?? "GET";
-  const hasBody = method !== "GET" && method !== "HEAD";
-
-  // Origin-form's full URL was built by concatenation, without a URL allocation.
-  const request = new Request(url, {
-    method,
-    headers,
-    body: hasBody ? (req as unknown as ReadableStream) : undefined,
-    duplex: hasBody ? "half" : undefined,
-    signal: nodeRequestSignal(req),
-  });
-  return setRemoteAddress(request, req.socket?.remoteAddress);
+  return false;
 }
 
 /** Write a Web Standard Response back to a Node.js ServerResponse, preserving Set-Cookie headers. */
@@ -910,8 +916,8 @@ async function writeNodeResponse(res: ServerResponse, response: Response): Promi
   if (fast !== undefined) {
     const body = fast.body;
     // Always derived from the bytes about to be written, whatever the headers say.
-    const contentLength =
-      body === null ? undefined : String(typeof body === "string" ? Buffer.byteLength(body) : body.byteLength);
+    const byteLength = body === null ? 0 : typeof body === "string" ? Buffer.byteLength(body) : body.byteLength;
+    const contentLength = body === null ? undefined : String(byteLength);
     let headers: Record<string, string | string[]>;
     if (fast.headersExposed) {
       // Something read `response.headers` after the Response was built, so it
@@ -928,18 +934,31 @@ async function writeNodeResponse(res: ServerResponse, response: Response): Promi
       if (contentLength !== undefined) headers["content-length"] = contentLength;
       const cookies = live.getSetCookie?.() ?? [];
       if (cookies.length > 0) headers["set-cookie"] = cookies;
+    } else if (fast.cookies.length === 0) {
+      // The snapshot is a fresh object owned by the payload; writing the
+      // length into it is idempotent, so no copy is needed.
+      headers = fast.headers;
+      if (contentLength !== undefined) headers["content-length"] = contentLength;
     } else {
       headers = { ...fast.headers };
       if (contentLength !== undefined) headers["content-length"] = contentLength;
-      if (fast.cookies.length > 0) {
-        // A Set-Cookie put in the plain headers by `reply.header()` is a cookie
-        // too; it goes out alongside the `reply.cookie()` ones, not instead.
-        const fromHeader = headers["set-cookie"];
-        headers["set-cookie"] = typeof fromHeader === "string" ? [fromHeader, ...fast.cookies] : fast.cookies;
-      }
+      // A Set-Cookie put in the plain headers by `reply.header()` is a cookie
+      // too; it goes out alongside the `reply.cookie()` ones, not instead.
+      const fromHeader = headers["set-cookie"];
+      headers["set-cookie"] = typeof fromHeader === "string" ? [fromHeader, ...fast.cookies] : fast.cookies;
     }
     res.writeHead(fast.status, headers);
     if (body === null) res.end();
+    else if (typeof body !== "string") res.end(body);
+    // Node joins its header block and a string first chunk into one string
+    // and writes it in the chunk's encoding. A header value holds one byte per
+    // character (U+0080 to U+00FF included), which only Latin-1 keeps. An
+    // ASCII body has the same bytes either way, so it goes out as Latin-1 in
+    // the same single write; the length was already measured above.
+    else if (byteLength === body.length) res.end(body, "latin1");
+    // A UTF-8 body: only when a header needs Latin-1 does the body go as bytes,
+    // so Node writes the header block on its own as Latin-1.
+    else if (hasNonAsciiHeaderValue(headers)) res.end(Buffer.from(body));
     else res.end(body);
     return;
   }
@@ -963,6 +982,9 @@ async function writeNodeResponse(res: ServerResponse, response: Response): Promi
   }
 
   if (response.body) {
+    const sse = writeSSE(res, response.body, applyHeaders);
+    if (sse !== undefined) return sse;
+
     const reader = response.body.getReader();
     let disconnected = false;
     let failure: Error | undefined;
@@ -1013,4 +1035,86 @@ async function writeNodeResponse(res: ServerResponse, response: Response): Promi
     if (!res.headersSent) applyHeaders();
     res.end();
   }
+}
+
+/**
+ * Write an SSE channel's frames straight to `res` (see claimSSEBody), or
+ * return undefined when the body is not an unread SSE stream. Settles like the
+ * stream path below: when the channel closes, or when the client goes away
+ * (rejecting with the response's error, if it has one).
+ */
+function writeSSE(
+  res: ServerResponse,
+  body: ReadableStream<Uint8Array>,
+  applyHeaders: () => void,
+): Promise<void> | undefined {
+  let settled = false;
+  let resolveDone!: () => void;
+  let rejectDone!: (error: Error) => void;
+  const done = new Promise<void>((resolve, reject) => {
+    resolveDone = resolve;
+    rejectDone = reject;
+  });
+  let failure: Error | undefined;
+  let closeChannel: (() => void) | undefined;
+  const detach = () => {
+    res.off("close", onClose);
+    res.off("error", onError);
+  };
+  const onClose = () => {
+    if (settled) return;
+    settled = true;
+    detach();
+    failure ??= res.errored ?? undefined;
+    closeChannel?.();
+    if (failure) rejectDone(failure);
+    else resolveDone();
+  };
+  const onError = (error: Error) => {
+    failure = error;
+    onClose();
+  };
+  res.once("close", onClose);
+  res.once("error", onError);
+  // Frames sent before the handler returned go out in one socket write.
+  res.cork();
+  closeChannel = claimSSEBody(body, {
+    write(frame) {
+      if (settled || res.destroyed) return;
+      if (!res.headersSent) applyHeaders();
+      res.write(frame);
+    },
+    end() {
+      if (settled) return;
+      settled = true;
+      detach();
+      if (!res.destroyed) {
+        if (!res.headersSent) applyHeaders();
+        res.end();
+      }
+      resolveDone();
+    },
+    destroy() {
+      if (settled) return;
+      settled = true;
+      detach();
+      res.destroy();
+      resolveDone();
+    },
+    buffered() {
+      return res.writableLength;
+    },
+    needsDrain() {
+      return res.writableNeedDrain;
+    },
+    onDrain(listener) {
+      res.on("drain", listener);
+    },
+  });
+  res.uncork();
+  if (closeChannel === undefined && !settled) {
+    detach();
+    return undefined;
+  }
+  return done;
 }

@@ -19,10 +19,10 @@ describe("generateOpenAPI", () => {
     const spec = generateOpenAPI(routes);
     expect(spec.openapi).toBe("3.1.0");
     expect(spec.info.title).toBe("Celsian RPC API");
-    expect(spec.paths["/_rpc/users.list"]).toBeDefined();
-    expect(spec.paths["/_rpc/users.list"].get).toBeDefined();
-    expect(spec.paths["/_rpc/users.create"]).toBeDefined();
-    expect(spec.paths["/_rpc/users.create"].post).toBeDefined();
+    // Queries are GETs, mutations are POSTs, and nothing else is listed.
+    expect(Object.keys(spec.paths).sort()).toEqual(["/_rpc/users.create", "/_rpc/users.list"]);
+    expect(Object.keys(spec.paths["/_rpc/users.list"] ?? {})).toEqual(["get"]);
+    expect(Object.keys(spec.paths["/_rpc/users.create"] ?? {})).toEqual(["post"]);
   });
 
   it("should use custom info", () => {
@@ -45,7 +45,7 @@ describe("generateOpenAPI", () => {
     });
 
     const spec = generateOpenAPI(routes, undefined, "/api/rpc");
-    expect(spec.paths["/api/rpc/ping"]).toBeDefined();
+    expect(Object.keys(spec.paths)).toEqual(["/api/rpc/ping"]);
   });
 
   it("should include schema info when present", () => {
@@ -57,19 +57,22 @@ describe("generateOpenAPI", () => {
       inputSchema: {
         validate: () => ({ success: true }),
         toJsonSchema: () => ({ type: "object", properties: { name: { type: "string" } } }),
-        _input: undefined as any,
-        _output: undefined as any,
+        _input: undefined,
+        _output: undefined,
       },
       outputSchema: {
         validate: () => ({ success: true }),
         toJsonSchema: () => ({ type: "object", properties: { id: { type: "number" } } }),
-        _input: undefined as any,
-        _output: undefined as any,
+        _input: undefined,
+        _output: undefined,
       },
     });
 
     const spec = generateOpenAPI(routes);
-    const op = spec.paths["/_rpc/test"].post as any;
+    const op = spec.paths["/_rpc/test"].post as {
+      requestBody: { content: Record<string, { schema: Record<string, unknown> }> };
+      responses: Record<string, { content: Record<string, { schema: Record<string, unknown> }> }>;
+    };
     expect(op.requestBody.content["application/json"].schema).toEqual({
       type: "object",
       properties: { name: { type: "string" } },

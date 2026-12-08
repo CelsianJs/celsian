@@ -155,6 +155,19 @@ describe("Session Manager", () => {
     expect(session.all()).toEqual({});
   });
 
+  it("fromRequest loads the first same-name cookie in header order", async () => {
+    const { manager } = makeManager();
+    const pathSession = await manager.create({ theme: "blue" });
+    const rootSession = await manager.create({ theme: "green" });
+    const request = new Request("http://localhost/settings/profile", {
+      headers: { cookie: `sid=${pathSession.id}; layout=wide; sid=${rootSession.id}` },
+    });
+
+    const loaded = await manager.fromRequest(request);
+    expect(loaded.id).toBe(pathSession.id);
+    expect(loaded.get("theme")).toBe("blue");
+  });
+
   it("fromRequest creates new session when cookie is invalid", async () => {
     const { manager } = makeManager();
 
@@ -208,6 +221,21 @@ describe("Session Manager", () => {
     expect(cookie.toLowerCase()).not.toContain("domain=attacker.com");
     // Value is percent-encoded.
     expect(cookie).toContain(`sid=${encodeURIComponent("evil; Domain=attacker.com")}`);
+  });
+
+  it("refuses SameSite=None without Secure, which browsers would drop", () => {
+    const { manager } = makeManager();
+    expect(manager.cookie("abc", { sameSite: "None" })).toContain("SameSite=None; Secure");
+    expect(() => manager.cookie("abc", { sameSite: "None", secure: false })).toThrow(/SameSite=None/);
+  });
+
+  it("reads the id back from a header with other cookies and spaces around it", async () => {
+    const { manager } = makeManager();
+    const session = await manager.create();
+    session.set("user", "Ada");
+    await session.save();
+    const request = new Request("http://localhost/", { headers: { cookie: `a=1;  sid=${session.id} ; b=2` } });
+    expect((await manager.fromRequest(request)).id).toBe(session.id);
   });
 
   it("rejects an empty session id", () => {

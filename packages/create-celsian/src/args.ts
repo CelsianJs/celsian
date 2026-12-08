@@ -48,12 +48,7 @@ function unknownFlag(flag: string): ArgsError {
  * unless a bare `--` separates them, so it eats `--template` and passes the
  * VALUE through as a second positional: `create-celsian my-api basic`.
  *
- * That positional used to be discarded, and `full` was scaffolded instead with
- * no signal at all. Inferring the template from it would just move the guess
- * one level up, and a wrong guess is invisible again, so refuse instead: a
- * scaffold has not written anything yet, which makes an error the cheapest
- * possible outcome, and the message can teach the separator once for every
- * flag rather than only rescuing this one.
+ * Reject the extra positional and explain the separator before writing files.
  */
 function extraPositional(extra: string, name: string): ArgsError {
   const lines = [`  Unexpected extra argument: "${extra}".`, ""];

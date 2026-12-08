@@ -23,7 +23,7 @@ describe("Wire protocol", () => {
   it("should encode/decode Date", () => {
     const date = new Date("2026-01-15T10:00:00Z");
     const encoded = encode(date);
-    expect((encoded as any).__t).toBe("Date");
+    expect((encoded as { __t: string }).__t).toBe("Date");
     const decoded = decode(encoded);
     expect(decoded).toBeInstanceOf(Date);
     expect((decoded as Date).toISOString()).toBe("2026-01-15T10:00:00.000Z");
@@ -31,7 +31,7 @@ describe("Wire protocol", () => {
 
   it("should encode/decode BigInt", () => {
     const encoded = encode(BigInt(123456789));
-    expect((encoded as any).__t).toBe("BigInt");
+    expect((encoded as { __t: string }).__t).toBe("BigInt");
     const decoded = decode(encoded);
     expect(decoded).toBe(BigInt(123456789));
   });
@@ -110,7 +110,10 @@ describe("Wire protocol", () => {
       ],
       meta: { total: 2 },
     };
-    const decoded = decode(encode(input)) as any;
+    const decoded = decode(encode(input)) as {
+      users: Array<{ name: string; joined: Date }>;
+      meta: { total: number };
+    };
     expect(decoded.users[0].name).toBe("Alice");
     expect(decoded.users[0].joined).toBeInstanceOf(Date);
     expect(decoded.meta.total).toBe(2);

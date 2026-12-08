@@ -1,15 +1,20 @@
 // @celsian/cli -- CLI command tests
 
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BuildOptions } from "../src/commands/build.js";
 import { devCommand } from "../src/commands/dev.js";
 import { generateRoute, generateRpc } from "../src/commands/generate.js";
-import { getVersion, printBanner } from "../src/utils/banner.js";
+import { getVersion } from "../src/utils/banner.js";
 import { logger } from "../src/utils/logger.js";
 
 const TMP_DIR = join(import.meta.dirname, ".tmp-cli-test");
+
+function linkRpc(): void {
+  const scope = join(TMP_DIR, "node_modules/@celsian");
+  mkdirSync(scope, { recursive: true });
+  symlinkSync(join(import.meta.dirname, "../../rpc"), join(scope, "rpc"), "junction");
+}
 
 describe("generateRoute", () => {
   beforeEach(() => {
@@ -29,6 +34,23 @@ describe("generateRoute", () => {
       const filePath = join(TMP_DIR, "src", "routes", "users.ts");
       expect(existsSync(filePath)).toBe(true);
     } finally {
+      process.chdir(originalCwd);
+    }
+  });
+
+  it("says how to register the generated route, in the file and on stdout", () => {
+    const originalCwd = process.cwd();
+    process.chdir(TMP_DIR);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      generateRoute("user-profile");
+      const content = readFileSync(join(TMP_DIR, "src", "routes", "user-profile.ts"), "utf8");
+      const hint = "import userProfileRoutes from './routes/user-profile.js'";
+      expect(content).toContain(hint);
+      expect(content).toContain("await app.register(userProfileRoutes);");
+      expect(log.mock.calls.map((call) => String(call[0])).join("\n")).toContain(hint);
+    } finally {
+      log.mockRestore();
       process.chdir(originalCwd);
     }
   });
@@ -56,8 +78,8 @@ describe("generateRoute", () => {
       const filePath = join(TMP_DIR, "src", "routes", "items.ts");
       const originalContent = readFileSync(filePath, "utf8");
 
-      // Call again -- should not overwrite
-      generateRoute("items");
+      // Call again -- refuses (non-zero exit via CliError) and does not overwrite
+      expect(() => generateRoute("items")).toThrow(/already exists/);
       const contentAfter = readFileSync(filePath, "utf8");
       expect(contentAfter).toBe(originalContent);
     } finally {
@@ -90,6 +112,27 @@ describe("generateRoute", () => {
     }
   });
 
+  it.each([
+    ["celsian", { celsian: "^0.7.0" }, "celsian"],
+    ["@celsian/core", { "@celsian/core": "^0.7.0" }, "@celsian/core"],
+    ["both", { celsian: "^0.7.0", "@celsian/core": "^0.7.0" }, "@celsian/core"],
+  ])("imports from the Celsian package the project depends on (%s)", (_label, dependencies, expected) => {
+    writeFileSync(join(TMP_DIR, "package.json"), JSON.stringify({ dependencies }));
+    linkRpc();
+    const originalCwd = process.cwd();
+    process.chdir(TMP_DIR);
+    try {
+      generateRoute("gadgets");
+      generateRpc("ledger");
+      for (const name of ["gadgets", "ledger"]) {
+        const content = readFileSync(join(TMP_DIR, "src", "routes", `${name}.ts`), "utf8");
+        expect(content, name).toContain(`import type { PluginFunction } from '${expected}';`);
+      }
+    } finally {
+      process.chdir(originalCwd);
+    }
+  });
+
   it("generated route file includes GET /:name and GET /:name/:id endpoints", () => {
     const originalCwd = process.cwd();
     process.chdir(TMP_DIR);
@@ -110,6 +153,7 @@ describe("generateRpc", () => {
   beforeEach(() => {
     rmSync(TMP_DIR, { recursive: true, force: true });
     mkdirSync(TMP_DIR, { recursive: true });
+    linkRpc();
   });
 
   afterEach(() => {
@@ -152,8 +196,8 @@ describe("generateRpc", () => {
       const filePath = join(TMP_DIR, "src", "routes", "payments.ts");
       const originalContent = readFileSync(filePath, "utf8");
 
-      // Call again -- should not overwrite
-      generateRpc("payments");
+      // Call again -- refuses (non-zero exit via CliError) and does not overwrite
+      expect(() => generateRpc("payments")).toThrow(/already exists/);
       const contentAfter = readFileSync(filePath, "utf8");
       expect(contentAfter).toBe(originalContent);
     } finally {
@@ -228,138 +272,39 @@ describe("dev command entry-file guard", () => {
   it("errors clearly and does not spawn when the entry file is missing", async () => {
     // Regression: dev previously spawned `npx tsx <missing>` and surfaced a raw
     // "Cannot find module" stack trace instead of an actionable message.
-    const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => {});
     const infoSpy = vi.spyOn(logger, "info").mockImplementation(() => {});
     const originalCwd = process.cwd();
     process.chdir(DEV_TMP);
     try {
-      await devCommand({ entry: "src/index.ts" });
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("Entry file not found"));
+      await expect(devCommand({ entry: "src/index.ts" })).rejects.toMatchObject({
+        code: "ENTRY_NOT_FOUND",
+        message: expect.stringContaining("Entry file not found"),
+      });
       // Must bail BEFORE the "Starting dev server" spawn path.
       expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining("Starting dev server"));
     } finally {
       process.chdir(originalCwd);
-      errorSpy.mockRestore();
       infoSpy.mockRestore();
     }
   });
 
   it("honors a custom --entry path in the guard", async () => {
-    const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => {});
     const originalCwd = process.cwd();
     process.chdir(DEV_TMP);
     try {
-      await devCommand({ entry: "server.ts" });
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("server.ts"));
+      await expect(devCommand({ entry: "server.ts" })).rejects.toThrow("server.ts");
     } finally {
       process.chdir(originalCwd);
-      errorSpy.mockRestore();
     }
   });
 });
 
-describe("BuildOptions interface", () => {
-  it("has the expected shape", async () => {
-    // Verify the BuildOptions type is exported and buildCommand is a function
-    const buildModule = await import("../src/commands/build.js");
-    expect(typeof buildModule.buildCommand).toBe("function");
-  });
-
-  it("default build options match expected values", () => {
-    // Test that the default options used in the CLI index match expectations
-    const defaults: BuildOptions = {
-      entry: "src/index.ts",
-      outdir: "dist/",
-      format: "esm",
-      target: "es2022",
-      minify: false,
-      platform: "node",
-    };
-    expect(defaults.entry).toBe("src/index.ts");
-    expect(defaults.format).toBe("esm");
-    expect(defaults.target).toBe("es2022");
-    expect(defaults.platform).toBe("node");
-    expect(defaults.minify).toBe(false);
-  });
-});
-
 describe("--version flag", () => {
-  it("getVersion returns a version string", () => {
-    const version = getVersion();
-    expect(typeof version).toBe("string");
-    expect(version.length).toBeGreaterThan(0);
-  });
-
-  it("version matches semver-like pattern", () => {
-    const version = getVersion();
-    // Should look like "X.Y.Z"
-    expect(version).toMatch(/^\d+\.\d+\.\d+/);
-  });
-
   it("version matches the published CLI package manifest", () => {
     const packageJson = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")) as {
       version: string;
     };
 
     expect(getVersion()).toBe(packageJson.version);
-  });
-});
-
-describe("--help flag", () => {
-  it("printBanner is a callable function", () => {
-    expect(typeof printBanner).toBe("function");
-  });
-
-  it("printBanner does not throw", () => {
-    expect(() => printBanner()).not.toThrow();
-  });
-});
-
-describe("routes command", () => {
-  it("routesCommand is an async function", async () => {
-    const routesModule = await import("../src/commands/routes.js");
-    expect(typeof routesModule.routesCommand).toBe("function");
-  });
-});
-
-describe("logger utility", () => {
-  it("exposes expected log methods", () => {
-    expect(typeof logger.info).toBe("function");
-    expect(typeof logger.success).toBe("function");
-    expect(typeof logger.warn).toBe("function");
-    expect(typeof logger.error).toBe("function");
-    expect(typeof logger.dim).toBe("function");
-    expect(typeof logger.bold).toBe("function");
-    expect(typeof logger.blue).toBe("function");
-  });
-
-  it("logger methods do not throw when called with a string", () => {
-    expect(() => logger.info("test info")).not.toThrow();
-    expect(() => logger.success("test success")).not.toThrow();
-    expect(() => logger.warn("test warn")).not.toThrow();
-    expect(() => logger.error("test error")).not.toThrow();
-    expect(() => logger.dim("test dim")).not.toThrow();
-    expect(() => logger.bold("test bold")).not.toThrow();
-    expect(() => logger.blue("test blue")).not.toThrow();
-  });
-});
-
-describe("dev command", () => {
-  it("devCommand is an async function with expected options", async () => {
-    const devModule = await import("../src/commands/dev.js");
-    expect(typeof devModule.devCommand).toBe("function");
-  });
-});
-
-describe("create command", () => {
-  it("createCommand is an async function", async () => {
-    const createModule = await import("../src/commands/create.js");
-    expect(typeof createModule.createCommand).toBe("function");
-  });
-
-  it("Template type covers basic, rest-api, and rpc-api", async () => {
-    const createModule = await import("../src/commands/create.js");
-    // Verify createCommand accepts the expected templates without error at import time
-    expect(createModule).toBeDefined();
   });
 });

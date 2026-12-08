@@ -1,6 +1,6 @@
 // @celsian/edge-router -- Security tests for SSRF, ReDoS, validation, and XFF
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { compileRoute } from "../src/match.js";
 import { isInternalUrl, proxyRequest } from "../src/proxy.js";
 import type { RouteEntry } from "../src/types.js";
@@ -153,23 +153,28 @@ describe("compileRoute -- regex escaping", () => {
 
 // ── Route validation ───────────────────────────────────────────
 describe("handleUpdateRoutes -- validation", () => {
+  const TEST_API_KEY = "validation-test-api-key";
+
   function makeRequest(routes: unknown[]): Request {
     return new Request("https://edge.example.com/__routes", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
       body: JSON.stringify({ routes }),
     });
   }
 
   it("rejects routes with missing fields", async () => {
     const req = makeRequest([{ pattern: "/api" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
   });
 
   it("rejects pattern that does not start with /", async () => {
     const req = makeRequest([{ pattern: "api/users", methods: ["GET"], origin: "https://api.example.com" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
     const body = (await result.response.json()) as { error: string };
     expect(body.error).toContain('start with "/"');
@@ -178,7 +183,7 @@ describe("handleUpdateRoutes -- validation", () => {
   it("rejects pattern exceeding 500 chars", async () => {
     const longPattern = `/${"a".repeat(501)}`;
     const req = makeRequest([{ pattern: longPattern, methods: ["GET"], origin: "https://api.example.com" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
     const body = (await result.response.json()) as { error: string };
     expect(body.error).toContain("maximum length");
@@ -186,7 +191,7 @@ describe("handleUpdateRoutes -- validation", () => {
 
   it("rejects invalid HTTP methods", async () => {
     const req = makeRequest([{ pattern: "/api", methods: ["HACK"], origin: "https://api.example.com" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
     const body = (await result.response.json()) as { error: string };
     expect(body.error).toContain("Invalid HTTP method");
@@ -194,13 +199,13 @@ describe("handleUpdateRoutes -- validation", () => {
 
   it("accepts valid HTTP methods (case-insensitive)", async () => {
     const req = makeRequest([{ pattern: "/api", methods: ["get", "POST", "put"], origin: "https://api.example.com" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(200);
   });
 
   it("rejects non-URL origins", async () => {
     const req = makeRequest([{ pattern: "/api", methods: ["GET"], origin: "not-a-url" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
     const body = (await result.response.json()) as { error: string };
     expect(body.error).toContain("not a valid URL");
@@ -208,7 +213,7 @@ describe("handleUpdateRoutes -- validation", () => {
 
   it("rejects non-http/https origins", async () => {
     const req = makeRequest([{ pattern: "/api", methods: ["GET"], origin: "ftp://files.example.com" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
     const body = (await result.response.json()) as { error: string };
     expect(body.error).toContain("http or https");
@@ -216,7 +221,7 @@ describe("handleUpdateRoutes -- validation", () => {
 
   it("rejects internal origins (SSRF via route update)", async () => {
     const req = makeRequest([{ pattern: "/api", methods: ["GET"], origin: "http://127.0.0.1:3000" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
     const body = (await result.response.json()) as { error: string };
     expect(body.error).toContain("internal address");
@@ -224,13 +229,13 @@ describe("handleUpdateRoutes -- validation", () => {
 
   it("rejects 10.x internal origins", async () => {
     const req = makeRequest([{ pattern: "/api", methods: ["GET"], origin: "http://10.0.0.5:8080" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
   });
 
   it("rejects 192.168.x internal origins", async () => {
     const req = makeRequest([{ pattern: "/api", methods: ["GET"], origin: "http://192.168.1.1" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
   });
 
@@ -239,7 +244,7 @@ describe("handleUpdateRoutes -- validation", () => {
       { pattern: "/api/users", methods: ["GET", "POST"], origin: "https://api.example.com" },
       { pattern: "/api/posts/:id", methods: ["GET"], origin: "https://api.example.com" },
     ]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(200);
     const body = (await result.response.json()) as { success: boolean; routeCount: number };
     expect(body.success).toBe(true);
@@ -247,26 +252,20 @@ describe("handleUpdateRoutes -- validation", () => {
   });
 });
 
-// ── XFF default ────────────────────────────────────────────────
-describe("proxyRequest -- XFF default", () => {
-  it("does not default X-Forwarded-For to 127.0.0.1", async () => {
-    // We can't easily test the full proxy (it calls fetch), but we can verify
-    // by checking the proxyRequest with an internal origin (which returns 403
-    // before the fetch). For a real origin, we'd need to mock fetch.
-    // Instead, test indirectly: the code uses "unknown" as fallback.
-    // We verify by reading the source -- this is a structural assertion.
-
-    // Create a route with a public origin and test with a request that has
-    // no CF-Connecting-IP and no X-Forwarded-For headers.
-    // Since we can't intercept the actual fetch, we verify the internal origin
-    // path returns 403 (which validates the SSRF check works).
-    const entry: RouteEntry = { pattern: "/api", methods: ["GET"], origin: "http://localhost:3000" };
-    const compiled = compileRoute(entry);
-    const match = { route: compiled, params: {} };
-    const request = new Request("https://edge.example.com/api");
-
-    // This will be blocked by SSRF check, confirming the proxy code runs
-    const response = await proxyRequest(request, match);
-    expect(response.status).toBe(403);
+describe("proxyRequest forwarding metadata", () => {
+  it.each([undefined, "192.0.2.5"])("uses the runtime client IP when provided (%s)", async (clientIp) => {
+    const entry: RouteEntry = { pattern: "/api", methods: ["GET"], origin: "https://upstream.example" };
+    const match = { route: compileRoute(entry), params: {} };
+    const headers = new Headers({ "x-forwarded-for": "198.51.100.1" });
+    if (clientIp) headers.set("cf-connecting-ip", clientIp);
+    const fetchUpstream = vi.fn(async (_request: Request) => new Response("ok"));
+    vi.stubGlobal("fetch", fetchUpstream);
+    try {
+      const response = await proxyRequest(new Request("https://edge.example/api", { headers }), match);
+      expect(await response.text()).toBe("ok");
+      expect(fetchUpstream.mock.calls[0]?.[0].headers.get("x-forwarded-for")).toBe(clientIp ?? "unknown");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

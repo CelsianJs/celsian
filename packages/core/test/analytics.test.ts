@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { dbTimingHeader, slowQueryLogger, trackedPool } from "../src/plugins/analytics.js";
 import type { DatabasePool, TransactionCapablePool, TransactionClient } from "../src/plugins/database.js";
+import type { CelsianReply, CelsianRequest } from "../src/types.js";
 
 function createMockPool(): DatabasePool {
   return {
@@ -103,8 +104,7 @@ describe("trackedPool", () => {
     const metrics = pool.metrics;
     // BEGIN + 2 queries + COMMIT = 4
     expect(metrics.queryCount).toBe(4);
-    expect(metrics.queries.find((q) => q.sql === "BEGIN")).toBeDefined();
-    expect(metrics.queries.find((q) => q.sql === "COMMIT")).toBeDefined();
+    expect(metrics.queries.map((q) => q.sql)).toEqual(expect.arrayContaining(["BEGIN", "COMMIT"]));
   });
 
   it("should track rollback in transactions", async () => {
@@ -114,7 +114,7 @@ describe("trackedPool", () => {
     await tx.rollback();
 
     const metrics = pool.metrics;
-    expect(metrics.queries.find((q) => q.sql === "ROLLBACK")).toBeDefined();
+    expect(metrics.queries.map((q) => q.sql)).toContain("ROLLBACK");
   });
 });
 
@@ -133,14 +133,14 @@ describe("dbTimingHeader", () => {
       },
     };
 
-    hook(request as any, reply as any);
+    hook(request as unknown as CelsianRequest, reply as unknown as CelsianReply);
     expect(headers["server-timing"]).toBe('db;dur=12.5;desc="3 queries"');
   });
 
   it("should handle missing pool gracefully", () => {
     const hook = dbTimingHeader();
     const reply = { header: vi.fn() };
-    hook({} as any, reply as any);
+    hook({} as unknown as CelsianRequest, reply as unknown as CelsianReply);
     expect(reply.header).not.toHaveBeenCalled();
   });
 });
@@ -163,7 +163,7 @@ describe("slowQueryLogger", () => {
       log: { warn: warnMock },
     };
 
-    hook(request as any);
+    hook(request as unknown as CelsianRequest);
     expect(warnMock).toHaveBeenCalledTimes(1);
     expect(warnMock).toHaveBeenCalledWith("slow query", {
       sql: "SELECT * FROM big_table",
@@ -186,7 +186,7 @@ describe("slowQueryLogger", () => {
       log: { warn: warnMock },
     };
 
-    hook(request as any);
+    hook(request as unknown as CelsianRequest);
     expect(warnMock).not.toHaveBeenCalled();
   });
 });

@@ -41,6 +41,12 @@ const client = createRPCClient<AppRouter>({ baseUrl: 'http://localhost:3000/_rpc
 const greeting = await client.greet.query({ name: 'Ada' });
 ```
 
+A failed call rejects with an `RPCError` carrying `message`, `code`, `status`
+and, for validation failures, `issues`. The code is the procedure's own
+(`VALIDATION_ERROR`, or an `HttpError`'s code); a response that is not RPC at
+all, such as a 404 from a wrong `baseUrl` or a proxy's 502, gives `HTTP_ERROR`,
+and a 2xx without a result gives `INVALID_RESPONSE`.
+
 `mount()` registers both `GET` and `POST` wildcard routes, the RPC client uses
 GET for queries and POST for mutations. (Note: `CelsianApp` has no `.all()`
 method.) If you prefer to register the routes yourself:
@@ -103,13 +109,18 @@ new RPCHandler(appRouter, {
 Set `allowedOrigins` when you sit behind a reverse proxy: the check compares
 against `request.url`'s origin, which may not be your public origin.
 
-### 3. Introspection is off in production
+### 3. Introspection fails closed by default
 
 `/_rpc/openapi.json` and `/_rpc/manifest.json` list every procedure path
 (including `admin.*` and `internal.*`) with full input/output JSON Schemas. They
 are served before procedure lookup, so per-procedure `middlewares` never applied
-to them. They now default to development-only and `404` otherwise, 
-indistinguishable from an unknown procedure.
+to them. The default `introspection: "development"` mode delegates to
+`exposesErrorDetails()`: both endpoints are served **only** when `NODE_ENV` or
+`CELSIAN_ENV` is `"development"` or `"test"` (and neither is `"production"`).
+When `NODE_ENV` is unset, in production, or on edge runtimes where `process` is
+absent, they return `404` indistinguishable from an unknown procedure. To expose
+them in production or edge runtimes, opt in explicitly with `introspection: true`
+paired with `introspectionMiddlewares`:
 
 ```typescript
 new RPCHandler(appRouter, {

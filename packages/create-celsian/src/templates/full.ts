@@ -1,24 +1,27 @@
 import { CELSIAN_VERSION, DEPS, DEV_DEPS } from "../versions.js";
+import { agentsMd, CLAUDE_MD } from "./agents.js";
+import { START_ARGS, START_MODE } from "./node-start.js";
 import { NPMRC } from "./npmrc.js";
 
 // Shipped both as `.env.example` (committed) and `.env` (gitignored) so the
-// dev/start scripts' --env-file=.env works immediately after scaffolding.
+// dev script's --env-file=.env works immediately after scaffolding.
 const ENV_FILE = `# Server
 PORT=3000
 HOST=0.0.0.0
 CORS_ORIGIN=http://localhost:3000
 
-# Rate limiting: set TRUST_PROXY=true when a reverse proxy / load balancer sits
-# in front of this app (Fly, Railway, Vercel, Cloudflare, nginx). The limiter
-# then keys on the client IP from X-Forwarded-For. TRUSTED_PROXY_HOPS is how
-# many proxies are in front of you (1 for a single load balancer).
-# Required in production: the app refuses to boot with NODE_ENV=production and
-# TRUST_PROXY unset, because otherwise all clients share one rate-limit bucket.
-TRUST_PROXY=false
-TRUSTED_PROXY_HOPS=1
+# Client address: rate limiting keys on request.ip, the address that opened the
+# connection. Behind a proxy that is the proxy, so name the header your proxy
+# overwrites with the client's address, e.g. fly-client-ip on Fly.io, or
+# x-forwarded-for behind a proxy that overwrites it. Leave empty when clients
+# connect to this app directly.
+CLIENT_IP_HEADER=
 
 # Auth
 JWT_SECRET=change-me-to-a-real-secret-at-least-32-chars
+# Signs CSRF tokens. Required in production, the same on every instance.
+# Generate one: node -e "console.log(crypto.randomBytes(32).toString('hex'))"
+CSRF_SECRET=
 
 # Database (placeholder, swap for your real DB URL)
 DATABASE_URL=file:./data.db
@@ -37,7 +40,7 @@ export const fullTemplate: Record<string, string> = {
         // tsx >=4.16 forwards --env-file to Node, so PORT/JWT_SECRET from .env are loaded
         dev: "npx tsx --env-file=.env --watch src/index.ts",
         build: "tsc",
-        start: "node --env-file=.env dist/index.js",
+        start: START_ARGS.join(" "),
         test: "npx vitest run",
         lint: "npx tsc --noEmit",
       },
@@ -54,6 +57,8 @@ export const fullTemplate: Record<string, string> = {
         tsx: DEV_DEPS.tsx,
         vitest: DEV_DEPS.vitest,
         "@types/node": DEV_DEPS.typesNode,
+        // `npx celsian routes|openapi|validate` work offline, for people and agents.
+        "@celsian/cli": CELSIAN_VERSION,
       },
     },
     null,
@@ -87,9 +92,10 @@ export const fullTemplate: Record<string, string> = {
   ".env.example": ENV_FILE,
 
   // Scaffolded directly (and gitignored) so `npm run dev` works out of the box.
-  // Both the dev and start scripts load it via --env-file=.env.
+  // Only npm run dev loads this file. npm start uses the host environment.
   ".env": ENV_FILE,
 
+  "start-mode.cjs": START_MODE,
   ".npmrc": NPMRC,
   ".gitignore": `node_modules/
 dist/
@@ -186,7 +192,7 @@ const INSECURE_SECRETS = new Set([
 ]);
 
 // HS256 requires a key of at least 32 bytes. Reject placeholders even when long enough.
-if (process.env.NODE_ENV === 'production' &&
+if (process.env.NODE_ENV !== 'development' &&
     (INSECURE_SECRETS.has(JWT_SECRET.trim()) || Buffer.byteLength(JWT_SECRET.trim(), 'utf8') < 32)) {
   throw new Error(
     '[celsian] FATAL: JWT_SECRET must contain at least 32 bytes and must differ from the scaffold placeholders. ' +
@@ -222,36 +228,16 @@ import type { PluginFunction } from '@celsian/core';
 
 const CORS_ORIGIN = process.env.CORS_ORIGIN ?? 'http://localhost:3000';
 
-// Rate limiting needs a per-client key. The only client identifier available
-// to the app is the X-Forwarded-For header set by a reverse proxy, so:
-//
-//   TRUST_PROXY=true   Key on the real client IP from X-Forwarded-For. Use this
-//                      on any platform with a proxy in front of your app (Fly,
-//                      Railway, Vercel, Cloudflare, nginx). Set
-//                      TRUSTED_PROXY_HOPS to the number of proxies in front of
-//                      you so a client cannot spoof the header by prepending
-//                      values to it.
-//   TRUST_PROXY unset  No header is trusted, so every request shares ONE
-//                      bucket. Fine locally; in production it means one client
-//                      can exhaust the limit for everyone, so we refuse to boot.
-const TRUST_PROXY = process.env.TRUST_PROXY === 'true';
-const TRUSTED_PROXY_HOPS = Number(process.env.TRUSTED_PROXY_HOPS ?? '1');
-
-if (process.env.NODE_ENV === 'production' && !TRUST_PROXY) {
-  throw new Error(
-    '[celsian] FATAL: rate limiting cannot identify clients in production. ' +
-    'Set TRUST_PROXY=true (plus TRUSTED_PROXY_HOPS if more than one proxy sits in front of this app) ' +
-    'so the limiter keys on the client IP from X-Forwarded-For. ' +
-    'If you are not behind a proxy, replace the rateLimit keyGenerator in src/plugins/security.ts ' +
-    'with one keyed on your authenticated user or session id.'
-  );
-}
-
-if (process.env.NODE_ENV === 'production' && (!Number.isInteger(TRUSTED_PROXY_HOPS) || TRUSTED_PROXY_HOPS < 1)) {
-  throw new Error(
-    '[celsian] FATAL: TRUSTED_PROXY_HOPS must be a positive integer, got ' + String(process.env.TRUSTED_PROXY_HOPS) + '. ' +
-    'It is the number of trusted proxies between the client and this app (1 for a single load balancer).'
-  );
+/**
+ * Where \`request.ip\` comes from, for \`createApp({ clientIp })\`. Unset, it is
+ * the address that opened the connection, which the client cannot choose.
+ * Behind a proxy that address is the proxy's, so set CLIENT_IP_HEADER to the
+ * header your proxy overwrites with the client's address (fly-client-ip on
+ * Fly.io). Only do that when clients cannot reach the app except through it.
+ */
+export function clientIpFromEnv(): { header: string } | undefined {
+  const header = process.env.CLIENT_IP_HEADER?.trim();
+  return header ? { header } : undefined;
 }
 
 /**
@@ -289,29 +275,20 @@ export function securityPlugins(): PluginFunction[] {
     // covers every procedure under it ('/_rpc/math.multiply' and friends)
     // without listing them one by one. It does NOT match '/_rpcx'.
     csrf({
+      // Required in production (csrf() refuses to start without it there).
+      secret: process.env.CSRF_SECRET,
       cookieName: '_csrf',
       headerName: 'x-csrf-token',
       excludePaths: ['/health', '/ready', '/_rpc'],
     }),
 
-    // Rate limiting: 100 requests per 60 seconds. See the TRUST_PROXY notes above.
-    rateLimit(
-      TRUST_PROXY
-        ? {
-            max: 100,
-            window: 60_000,
-            trustProxy: true,
-            trustedProxyHops: TRUSTED_PROXY_HOPS,
-          }
-        : {
-            max: 100,
-            window: 60_000,
-            // Development only: no trustworthy client identifier is available,
-            // so all traffic shares one bucket. Production boots are blocked
-            // above until TRUST_PROXY is set or this key is replaced.
-            keyGenerator: () => 'shared-development-bucket',
-          },
-    ),
+    // Rate limiting: 100 requests per 60 seconds per client address. See
+    // clientIpFromEnv() above for what request.ip is behind a proxy.
+    rateLimit({
+      max: 100,
+      window: 60_000,
+      keyGenerator: (req) => req.ip ?? 'anonymous',
+    }),
   ];
 }
 `,
@@ -490,7 +467,7 @@ export default function rpcRoutes(): PluginFunction {
   "src/routes/auth.ts": `// Auth routes, dev-only token minting
 // GET /auth/token returns a JWT for the seeded demo user so you can try the
 // protected endpoints (PUT/DELETE /users/:id) without building a login flow.
-// The route is NOT registered when NODE_ENV=production.
+// Only explicit development mode registers this route.
 
 import '@celsian/jwt'; // type augmentation for app.jwt
 import type { CelsianApp, PluginFunction } from '@celsian/core';
@@ -502,7 +479,7 @@ import { db } from '../plugins/database.js';
  */
 export default function authRoutes(root: CelsianApp): PluginFunction {
   return function auth(app) {
-    if (process.env.NODE_ENV === 'production') return;
+    if (process.env.NODE_ENV !== 'development') return;
 
     app.get('/auth/token', async (_req, reply) => {
       const demoUser = Array.from(db.users.values())[0];
@@ -580,6 +557,14 @@ export async function generateDailyReport(): Promise<void> {
 `,
 
   // ─── src/index.ts ───
+  "vitest.config.ts": `import { randomBytes } from 'node:crypto';
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  test: { env: { JWT_SECRET: randomBytes(32).toString('hex') } },
+});
+`,
+
   "src/index.ts": `// {{name}}, Full-stack Celsian API
 // Routes, plugins, background tasks, and cron: all wired up
 
@@ -588,7 +573,7 @@ import { createApp, serve, openapi } from 'celsian';
 
 // Plugins
 import { authPlugin } from './plugins/auth.js';
-import { securityPlugins } from './plugins/security.js';
+import { clientIpFromEnv, securityPlugins } from './plugins/security.js';
 
 // Database (module-level singleton: imported for side-effect seeding)
 import './plugins/database.js';
@@ -606,7 +591,7 @@ import { generateDailyReport } from './tasks/report.js';
 // ─── Create App ───
 
 // Exported so tooling like \`celsian routes\` can discover the app.
-export const app = createApp({ logger: true });
+export const app = createApp({ logger: true, clientIp: clientIpFromEnv() });
 
 // ─── Security (CORS, CSRF, headers, rate limiting) ───
 
@@ -824,7 +809,7 @@ dist/
   Dockerfile: `# syntax=docker/dockerfile:1
 
 # ─── Build stage ───
-FROM node:22-slim AS builder
+FROM node:24-slim AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json* .npmrc* ./
@@ -836,7 +821,7 @@ COPY src/ ./src/
 RUN npx tsc
 
 # ─── Production stage ───
-FROM node:22-slim AS runner
+FROM node:24-slim AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
@@ -848,14 +833,19 @@ COPY package.json package-lock.json* .npmrc* ./
 RUN npm ci --omit=dev --ignore-scripts
 
 COPY --from=builder /app/dist ./dist
+COPY start-mode.cjs ./
+# A restrictive checkout umask can leave these root-owned files unreadable to appuser.
+RUN chmod 0444 package.json start-mode.cjs
 
 USER appuser
 EXPOSE 3000
 
-CMD ["node", "dist/index.js"]
+CMD ${JSON.stringify(START_ARGS)}
 `,
 
   // ─── README.md ───
+  "AGENTS.md": agentsMd("full"),
+  "CLAUDE.md": CLAUDE_MD,
   "README.md": `# {{name}}
 
 A full-stack API built with [CelsianJS](https://github.com/CelsianJs/celsian), the fast, modular Node.js framework.
@@ -867,11 +857,17 @@ A full-stack API built with [CelsianJS](https://github.com/CelsianJs/celsian), t
 npm install
 
 # Review environment variables (a .env was created from .env.example for you)
-# Set a strong JWT_SECRET before deploying anywhere.
+# Set a strong JWT_SECRET and CSRF_SECRET before deploying anywhere.
 
 # Start development server (with hot reload: loads .env automatically)
 npm run dev
 \`\`\`
+
+After a clean Git checkout, copy \`.env.example\` to \`.env\` for local development.
+For deployment, build and run \`npm start\` with host-provided settings. Only an explicit
+\`NODE_ENV=development\` enables development defaults. Supply a unique \`JWT_SECRET\`
+of at least 32 bytes and a \`CSRF_SECRET\` (the same on every instance), and configure the
+rate limiter for your deployment as described below.
 
 The server starts at **http://localhost:3000**. Open http://localhost:3000/docs for the Swagger UI.
 
@@ -946,23 +942,20 @@ RPC endpoints under \`/_rpc/\` are excluded from CSRF checks (see
 path-segment prefix, so the single \`'/_rpc'\` entry covers every procedure:
 you do not need to list new ones as you add them.
 
-### Rate limiting and TRUST_PROXY
+### Rate limiting and CLIENT_IP_HEADER
 
-The limiter needs a per-client key, and the only client identifier available to
-the app is the \`X-Forwarded-For\` header set by a reverse proxy.
+The limiter keys on \`request.ip\`, the address that opened the connection. A
+client cannot choose it, so forged \`X-Forwarded-For\` values change nothing.
 
-- **Behind a proxy** (Fly, Railway, Vercel, Cloudflare, nginx): set
-  \`TRUST_PROXY=true\`, and \`TRUSTED_PROXY_HOPS\` to the number of proxies in
-  front of the app (\`1\` for a single load balancer). The limiter then keys on
-  the real client IP, and clients cannot bypass it by prepending fake values to
-  the header.
-- **Not behind a proxy**: replace the \`keyGenerator\` in
-  \`src/plugins/security.ts\` with one keyed on your authenticated user or
-  session id.
+- **Clients connect directly**: leave \`CLIENT_IP_HEADER\` empty.
+- **Behind a proxy** (Fly, Railway, nginx): the connection comes from the
+  proxy, so every client would share its bucket. Set \`CLIENT_IP_HEADER\` to
+  the header your proxy overwrites with the client's address, such as
+  \`fly-client-ip\` on Fly.io. Only do this when nothing can reach the app
+  except through that proxy.
 
-With \`NODE_ENV=production\` and \`TRUST_PROXY\` unset, the app **refuses to
-boot**. That is deliberate: the fallback key puts every client in one shared
-bucket, so a single caller could exhaust the limit for everyone.
+For per-user limits, replace the \`keyGenerator\` in
+\`src/plugins/security.ts\` with one keyed on your authenticated user id.
 
 ### Auth: calling the JWT-protected routes
 
@@ -1120,23 +1113,24 @@ const body = await res.json();
 
 This example runs behind one trusted reverse proxy on the Docker host. Configure the proxy to overwrite X-Forwarded-For with the connecting client address. Only the proxy should accept public traffic. Run npm install once to create package-lock.json.
 
-Generate the signing secret once and keep it in your deployment secret store for subsequent starts.
+Generate the signing secrets once and keep them in your deployment secret store for subsequent starts.
 
 \`\`\`bash
 export JWT_SECRET="$(openssl rand -hex 32)"
+export CSRF_SECRET="$(openssl rand -hex 32)"
 docker build -t {{name}} .
-docker run -p 127.0.0.1:3000:3000 -e JWT_SECRET -e TRUST_PROXY=true -e TRUSTED_PROXY_HOPS=1 {{name}}
+docker run -p 127.0.0.1:3000:3000 -e JWT_SECRET -e CSRF_SECRET -e CLIENT_IP_HEADER=x-forwarded-for {{name}}
 \`\`\`
 
 ### Fly.io
 
 \`\`\`bash
 fly launch --no-deploy --internal-port 3000
-fly secrets set --stage JWT_SECRET="$(openssl rand -hex 32)" TRUST_PROXY=true TRUSTED_PROXY_HOPS=2
+fly secrets set --stage JWT_SECRET="$(openssl rand -hex 32)" CSRF_SECRET="$(openssl rand -hex 32)" CLIENT_IP_HEADER=fly-client-ip
 fly deploy
 \`\`\`
 
-This configuration assumes clients connect directly through Fly Proxy. Fly appends the app IP at the right of X-Forwarded-For, so the client is the second entry from the right. Review this setting if adding another proxy. [Fly request headers](https://docs.fly.io/networking/request-headers)
+Fly Proxy sets \`Fly-Client-IP\` to the address that connected to it, overwriting any value the client sent, so the rate limiter keys on the real client. Review this setting if adding another proxy in front of Fly. [Fly request headers](https://docs.fly.io/networking/request-headers)
 
 After deployment, GET /health should return 200 and GET /auth/token should return 404. For a browser client on a separate origin, set CORS_ORIGIN to its exact HTTPS origin.
 

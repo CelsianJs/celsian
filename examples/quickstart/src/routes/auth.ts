@@ -42,8 +42,9 @@ async function hashPassword(password: string): Promise<string> {
 
 async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const [salt, hash] = stored.split(":");
-  const hashBuffer = Buffer.from(hash!, "hex");
-  const derived = (await scryptAsync(password, salt!, 64)) as Buffer;
+  if (!salt || !hash) return false;
+  const hashBuffer = Buffer.from(hash, "hex");
+  const derived = (await scryptAsync(password, salt, 64)) as Buffer;
   return timingSafeEqual(hashBuffer, derived);
 }
 

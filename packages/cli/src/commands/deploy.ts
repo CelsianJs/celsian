@@ -2,8 +2,9 @@
 
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { basename, dirname, relative, resolve } from "node:path";
 import { AppProbeError, findDefaultEntry, probeApp } from "../utils/app-entry.js";
+import { CliError, printJson } from "../utils/cli-error.js";
 import { logger } from "../utils/logger.js";
 
 export type DeployTarget = "vercel" | "lambda" | "cloudflare" | "fly" | "railway" | "docker";
@@ -55,7 +56,7 @@ export interface AppImport {
   exportName: "default" | "app";
 }
 
-/** Fallback used when the app could not be loaded (see `resolveAppImport`). */
+/** Fallback used when no app entry could be found (see `detectApp`). */
 const FALLBACK_APP_IMPORT: AppImport = { specifier: "../src/index.js", exportName: "app" };
 
 /**
@@ -77,38 +78,52 @@ function toSpecifier(entryPath: string, generatedFileDir: string): string {
   return rel.replace(/\.(ts|mts|tsx)$/, ".js");
 }
 
-/**
- * Locate the user's app entry and determine how to import it. Falls back to a
- * conventional `../src/index.js` named-`app` import (with a warning) when the
- * entry cannot be found or loaded, so `celsian deploy` still produces a file
- * the user can fix by hand.
- */
-function resolveAppImport(cwd: string, generatedRelPath: string): AppImport {
-  const generatedFileDir = dirname(resolve(cwd, generatedRelPath));
+/** The user's entry and the export that holds the app, found once per run. */
+interface DetectedApp {
+  entryPath: string | null;
+  exportName: "default" | "app";
+}
 
+/**
+ * Locate the user's app entry and which export holds the app. Falls back to a
+ * named `app` export (with a warning) when the entry cannot be found or
+ * loaded, so `celsian deploy` still produces a file the user can fix by hand.
+ */
+async function detectApp(cwd: string, warn: WarnSink): Promise<DetectedApp> {
   const entryPath = findDefaultEntry(cwd);
   if (!entryPath) {
-    logger.warn("Could not find an app entry (looked for src/index.ts, src/app.ts, src/server.ts, index.ts).");
-    logger.dim("  The generated handler imports ../src/index.js -- adjust it to your entry point.");
-    return FALLBACK_APP_IMPORT;
+    warn(
+      "Could not find an app entry (looked for src/index.ts, src/app.ts, src/server.ts, index.ts).",
+      "The generated handler imports ../src/index.js -- adjust it to your entry point.",
+    );
+    return { entryPath: null, exportName: "app" };
   }
 
-  const specifier = toSpecifier(entryPath, generatedFileDir);
-
   try {
-    const { exportName } = probeApp(entryPath, cwd);
-    return { specifier, exportName };
+    const { exportName } = await probeApp(entryPath, cwd);
+    return { entryPath, exportName };
   } catch (error) {
     if (!(error instanceof AppProbeError)) throw error;
     if (error.failure.reason === "no-app") {
-      logger.warn(`No CelsianApp export found in ${relative(cwd, entryPath)}.`);
-      logger.dim('  Export your app as default or named "app". Assuming a named "app" export for now.');
+      warn(
+        `No CelsianApp export found in ${relative(cwd, entryPath)}.`,
+        'Export your app as default or named "app". Assuming a named "app" export for now.',
+      );
     } else {
-      logger.warn(`Could not load ${relative(cwd, entryPath)} to detect its app export.`);
-      logger.dim('  Assuming a named "app" export -- check the generated handler before deploying.');
+      warn(
+        `Could not load ${relative(cwd, entryPath)} to detect its app export.`,
+        'Assuming a named "app" export -- check the generated handler before deploying.',
+      );
     }
-    return { specifier, exportName: "app" };
+    return { entryPath, exportName: "app" };
   }
+}
+
+/** How a generated file at `generatedRelPath` imports the detected app. */
+function appImportFor(cwd: string, detected: DetectedApp, generatedRelPath: string): AppImport {
+  if (!detected.entryPath) return FALLBACK_APP_IMPORT;
+  const generatedFileDir = dirname(resolve(cwd, generatedRelPath));
+  return { specifier: toSpecifier(detected.entryPath, generatedFileDir), exportName: detected.exportName };
 }
 
 /**
@@ -116,7 +131,7 @@ function resolveAppImport(cwd: string, generatedRelPath: string): AppImport {
  * from a serverless handler would start a listening HTTP server on every cold
  * start (and fails outright on Cloudflare Workers).
  */
-function warnIfEntryServes(cwd: string): void {
+function warnIfEntryServes(cwd: string, warn: WarnSink): void {
   const entryPath = findDefaultEntry(cwd);
   if (!entryPath) return;
   let source: string;
@@ -128,11 +143,15 @@ function warnIfEntryServes(cwd: string): void {
   // Unindented `serve(` means a top-level call. An indented one is inside some
   // guard (e.g. an entry-point check), which is exactly what we are asking for.
   if (!/^serve\s*\(/m.test(source)) return;
-  console.log("");
-  logger.warn(`${relative(cwd, entryPath)} calls serve() at module scope.`);
-  logger.dim("  Serverless handlers import your entry, so serve() would start a server on every cold start.");
-  logger.dim("  Guard it, e.g.: if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) serve(app);");
+  warn(
+    `${relative(cwd, entryPath)} calls serve() at module scope.`,
+    "Serverless handlers import your entry, so serve() would start a server on every cold start.",
+    "Guard it, e.g.: if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) serve(app);",
+  );
 }
+
+/** Where a warning goes: printed for people, collected under `--json`. */
+type WarnSink = (headline: string, ...details: string[]) => void;
 
 // -- File templates per target --------------------------------------------------
 
@@ -171,9 +190,12 @@ Description: CelsianJS API deployed via AWS SAM
 
 Globals:
   Function:
-    Runtime: nodejs20.x
+    Runtime: nodejs24.x
     MemorySize: 256
     Timeout: 30
+    Environment:
+      Variables:
+        NODE_ENV: production
 
 Resources:
   ApiFunction:
@@ -202,6 +224,10 @@ main = "worker.ts"
 compatibility_date = "2026-01-01"
 compatibility_flags = ["nodejs_compat"]
 
+# Celsian reads NODE_ENV to sanitize error responses and apply production checks.
+[vars]
+NODE_ENV = "production"
+
 # Uncomment to add KV namespaces, D1 databases, etc.
 # [[kv_namespaces]]
 # binding = "MY_KV"
@@ -229,7 +255,7 @@ primary_region = "iad"
   timeout = "5s"
 `;
 
-const DOCKERFILE = `FROM node:20-alpine AS builder
+const DOCKERFILE = `FROM node:24-alpine AS builder
 WORKDIR /app
 COPY package.json package-lock.json* pnpm-lock.yaml* ./
 RUN \\
@@ -239,12 +265,24 @@ RUN \\
 COPY . .
 RUN npm run build
 
-FROM node:20-alpine
+FROM node:24-alpine AS deps
 WORKDIR /app
+COPY package.json package-lock.json* pnpm-lock.yaml* ./
+RUN \\
+  if [ -f pnpm-lock.yaml ]; then corepack enable && pnpm install --frozen-lockfile --prod; \\
+  elif [ -f package-lock.json ]; then npm ci --omit=dev; \\
+  else npm install --omit=dev; fi
+
+FROM node:24-alpine
+WORKDIR /app
+# serve() binds 127.0.0.1 unless NODE_ENV=production or HOST is set, and a
+# container must listen on all interfaces to be reachable.
+ENV NODE_ENV=production
+ENV HOST=0.0.0.0
 RUN addgroup -g 1001 -S celsian && adduser -S celsian -u 1001
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/package.json ./
-COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder --chown=celsian:celsian /app/dist ./dist
+COPY --from=builder --chown=celsian:celsian /app/package.json ./
+COPY --from=deps --chown=celsian:celsian /app/node_modules ./node_modules
 USER celsian
 EXPOSE 3000
 CMD ["node", "dist/index.js"]
@@ -260,7 +298,8 @@ dist
 const RAILWAY_JSON = `{
   "$schema": "https://railway.com/railway.schema.json",
   "build": {
-    "builder": "NIXPACKS"
+    "builder": "DOCKERFILE",
+    "dockerfilePath": "Dockerfile"
   },
   "deploy": {
     "startCommand": "node dist/index.js",
@@ -271,7 +310,7 @@ const RAILWAY_JSON = `{
 }
 `;
 
-const PROCFILE = `web: node dist/index.js
+const PROCFILE = `web: NODE_ENV=production HOST=0.0.0.0 node dist/index.js
 `;
 
 // -- Target -> files mapping ----------------------------------------------------
@@ -371,60 +410,99 @@ const PLATFORM_CLIS: Partial<Record<DeployTarget, PlatformCli>> = {
 const SERVERLESS_NOTE =
   "Note: Background tasks (app.task/app.enqueue) and cron jobs (app.cron) require a long-running server.\n      For serverless, use platform-native scheduling instead.";
 
-function printNextSteps(target: DeployTarget, willDeploy: boolean): void {
-  if (willDeploy) return; // Already deploying, no need for next-steps hints
+/**
+ * A Docker image name for the project: its package.json name (scope folded
+ * in, lowercased), else the directory name, else `app`.
+ */
+export function dockerImageName(cwd: string): string {
+  let name = "";
+  try {
+    const pkg = JSON.parse(readFileSync(resolve(cwd, "package.json"), "utf-8")) as { name?: unknown };
+    if (typeof pkg.name === "string") name = pkg.name;
+  } catch {
+    // No readable package.json: fall back to the directory name.
+  }
+  if (!name) name = basename(cwd);
+  const image = name
+    .toLowerCase()
+    .replace(/^@/, "")
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+  return image || "app";
+}
 
+/** What to run next, and an optional note, for each target. */
+function nextSteps(target: DeployTarget, cwd: string): { step: string; note?: string } {
   switch (target) {
     case "vercel":
-      logger.info("Run `vercel deploy` to deploy. api/index.ts already imports your app.");
-      console.log("");
-      logger.dim(SERVERLESS_NOTE);
-      break;
+      return { step: "Run `vercel deploy` to deploy. api/index.ts already imports your app.", note: SERVERLESS_NOTE };
     case "lambda":
-      logger.info("Run `sam build && sam deploy --guided`. lambda.ts already imports your app.");
-      console.log("");
-      logger.dim(SERVERLESS_NOTE);
-      break;
+      return {
+        step: "Run `sam build && sam deploy --guided`. lambda.ts already imports your app.",
+        note: SERVERLESS_NOTE,
+      };
     case "cloudflare":
-      logger.info("Run `npx wrangler deploy`. worker.ts already imports your app.");
-      console.log("");
-      logger.dim(SERVERLESS_NOTE);
-      break;
+      return { step: "Run `npx wrangler deploy`. worker.ts already imports your app.", note: SERVERLESS_NOTE };
     case "fly":
-      logger.info("Run `flyctl launch` then `flyctl deploy`.");
-      break;
+      return { step: "Run `flyctl launch` then `flyctl deploy`." };
     case "railway":
-      logger.info("Push to git, Railway auto-deploys. Or run `railway up`.");
-      break;
-    case "docker":
-      logger.info("Run `docker build -t my-api .` then `docker run -p 3000:3000 my-api`.");
-      break;
+      return { step: "Push to git, Railway auto-deploys. Or run `railway up`." };
+    case "docker": {
+      const image = dockerImageName(cwd);
+      return { step: `Run \`docker build -t ${image} .\` then \`docker run -p 3000:3000 ${image}\`.` };
+    }
   }
 }
 
 // -- Main command ---------------------------------------------------------------
 
-export async function deployCommand(targetOrNull: string | null, options?: { deploy?: boolean }): Promise<void> {
+export interface DeployOptions {
+  /** Also build and run the platform CLI. */
+  deploy?: boolean;
+  /** Print one JSON document instead of progress output. Not allowed with `deploy`. */
+  json?: boolean;
+}
+
+export async function deployCommand(targetOrNull: string | null, options: DeployOptions = {}): Promise<void> {
+  const json = options.json === true;
+  const shouldDeploy = options.deploy === true;
+  const warnings: string[] = [];
+  const warn: WarnSink = (headline, ...details) => {
+    if (json) {
+      warnings.push([headline, ...details].join(" "));
+      return;
+    }
+    logger.warn(headline);
+    for (const detail of details) logger.dim(`  ${detail}`);
+  };
+
+  if (json && shouldDeploy) {
+    // The platform CLIs write to the same stdout the JSON document needs.
+    throw new CliError("USAGE", "--json and --deploy cannot be combined: --deploy streams the platform CLI's output.");
+  }
+
   let target = targetOrNull;
 
   // Auto-detect platform if not specified
   if (!target) {
     const detected = autoDetectPlatform();
-    if (detected) {
-      logger.info(`Auto-detected platform: ${detected}`);
-      target = detected;
-    } else {
-      logger.error("No platform specified and none could be auto-detected.");
-      logger.dim("Usage: celsian deploy --platform <vercel|lambda|cloudflare|fly|railway|docker>");
-      logger.dim("Or create a config file (wrangler.toml, fly.toml, vercel.json, etc.) for auto-detection.");
-      process.exit(1);
+    if (!detected) {
+      throw new CliError("NO_PLATFORM", "No platform specified and none could be auto-detected.", [
+        "Usage: celsian deploy --platform <vercel|lambda|cloudflare|fly|railway|docker>",
+        "Or create a config file (wrangler.toml, fly.toml, vercel.json, etc.) for auto-detection.",
+      ]);
     }
+    if (!json) logger.info(`Auto-detected platform: ${detected}`);
+    target = detected;
   }
 
   if (!VALID_TARGETS.includes(target as DeployTarget)) {
-    logger.error(`Unknown deploy target: "${target}". Valid targets: ${VALID_TARGETS.join(", ")}`);
-    process.exit(1);
+    throw new CliError(
+      "UNKNOWN_TARGET",
+      `Unknown deploy target: "${target}". Valid targets: ${VALID_TARGETS.join(", ")}`,
+    );
   }
+  const platform = target as DeployTarget;
 
   const cwd = process.cwd();
   const generated: string[] = [];
@@ -432,17 +510,16 @@ export async function deployCommand(targetOrNull: string | null, options?: { dep
 
   // Only probe the user's app for targets whose entrypoint imports it, and
   // only once per run (loading the entry spawns tsx).
-  const needsApp = target === "vercel" || target === "lambda" || target === "cloudflare";
-  let cachedAppImport: AppImport | null = null;
-  const resolveApp = (generatedRelPath: string): AppImport => {
-    if (!cachedAppImport) {
-      logger.info("Locating your app entry...");
-      cachedAppImport = resolveAppImport(cwd, generatedRelPath);
-    }
-    return cachedAppImport;
-  };
+  const needsApp = platform === "vercel" || platform === "lambda" || platform === "cloudflare";
+  let detected: DetectedApp | null = null;
+  if (needsApp) {
+    if (!json) logger.info("Locating your app entry...");
+    detected = await detectApp(cwd, warn);
+  }
+  const resolveApp = (generatedRelPath: string): AppImport =>
+    appImportFor(cwd, detected as DetectedApp, generatedRelPath);
 
-  const files = getFilesForTarget(target as DeployTarget, needsApp ? resolveApp : undefined);
+  const files = getFilesForTarget(platform, needsApp ? resolveApp : undefined);
 
   for (const [relPath, content] of files) {
     const absPath = resolve(cwd, relPath);
@@ -458,9 +535,27 @@ export async function deployCommand(targetOrNull: string | null, options?: { dep
     generated.push(relPath);
   }
 
+  const adapterPkg = ADAPTER_PACKAGES[platform] ?? null;
+  if (needsApp) warnIfEntryServes(cwd, warn);
+  const next = nextSteps(platform, cwd);
+
+  if (json) {
+    printJson({
+      ok: true,
+      target: platform,
+      generated,
+      skipped,
+      adapterPackage: adapterPkg,
+      nextStep: next.step,
+      ...(next.note ? { note: next.note } : {}),
+      warnings,
+    });
+    return;
+  }
+
   // Print results
   if (generated.length > 0) {
-    logger.success(`Generated ${generated.length} file(s) for ${target}:`);
+    logger.success(`Generated ${generated.length} file(s) for ${platform}:`);
     for (const f of generated) {
       logger.dim(`  + ${f}`);
     }
@@ -474,27 +569,20 @@ export async function deployCommand(targetOrNull: string | null, options?: { dep
 
   // The generated handler imports the platform adapter: tell the user the
   // exact install command so the next step never fails on a missing package.
-  const adapterPkg = ADAPTER_PACKAGES[target as DeployTarget];
   if (adapterPkg) {
     console.log("");
     logger.info(`Install the platform adapter (required by the generated handler):`);
     logger.bold(`  npm install ${adapterPkg}`);
   }
 
-  if (needsApp) {
-    warnIfEntryServes(cwd);
-  }
-
-  // If --deploy flag is set, also run the platform CLI
-  const shouldDeploy = options?.deploy ?? false;
-  const platformCli = PLATFORM_CLIS[target as DeployTarget];
+  const platformCli = PLATFORM_CLIS[platform];
 
   if (shouldDeploy && platformCli) {
     // Check CLI availability
     if (!isCliAvailable(platformCli.checkCmd)) {
-      logger.error(`Platform CLI not found for ${target}.`);
-      logger.dim(`Install it: ${platformCli.installHint}`);
-      process.exit(1);
+      throw new CliError("PLATFORM_CLI_NOT_FOUND", `Platform CLI not found for ${platform}.`, [
+        `Install it: ${platformCli.installHint}`,
+      ]);
     }
 
     // Build first
@@ -502,22 +590,23 @@ export async function deployCommand(targetOrNull: string | null, options?: { dep
     try {
       execSync("npx celsian build", { cwd, stdio: "inherit" });
     } catch {
-      logger.error("Build failed. Fix build errors and try again.");
-      process.exit(1);
+      throw new CliError("BUILD_FAILED", "Build failed. Fix build errors and try again.");
     }
 
     // Deploy
-    logger.info(`Deploying to ${target}...`);
+    logger.info(`Deploying to ${platform}...`);
     try {
       execSync(platformCli.deployCmd, { cwd, stdio: "inherit" });
-      logger.success(`Deployed to ${target} successfully!`);
+      logger.success(`Deployed to ${platform} successfully!`);
     } catch {
-      logger.error(`Deployment to ${target} failed. Check the output above for details.`);
-      process.exit(1);
+      throw new CliError("DEPLOY_FAILED", `Deployment to ${platform} failed. Check the output above for details.`);
     }
   } else {
-    // Print next steps
     console.log("");
-    printNextSteps(target as DeployTarget, false);
+    logger.info(next.step);
+    if (next.note) {
+      console.log("");
+      logger.dim(next.note);
+    }
   }
 }

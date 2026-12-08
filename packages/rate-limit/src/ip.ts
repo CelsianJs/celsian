@@ -13,14 +13,14 @@ function normalize(raw: string): string {
   let value = raw.trim();
   // `[2001:db8::1]:443`, bracketed IPv6 with a port.
   const bracketed = /^\[(.+)\](?::\d+)?$/.exec(value);
-  if (bracketed) return bracketed[1]!;
+  if (bracketed?.[1] !== undefined) return bracketed[1];
   // `1.2.3.4:443`, IPv4 with a port. A bare IPv6 has more than one colon.
   if (value.includes(".") && value.split(":").length === 2) {
-    value = value.split(":")[0]!;
+    value = value.split(":")[0] ?? value;
   }
   // `::ffff:1.2.3.4`, IPv4-mapped IPv6 is the same host as the IPv4 address.
   const mapped = /^::ffff:((?:\d{1,3}\.){3}\d{1,3})$/i.exec(value);
-  if (mapped) return mapped[1]!;
+  if (mapped?.[1] !== undefined) return mapped[1];
   return value;
 }
 
@@ -53,12 +53,12 @@ function parseIpv6(value: string): number[] | null {
     return groups;
   };
 
-  const head = toGroups(halves[0]!);
+  const head = toGroups(halves[0] ?? "");
   if (head === null) return null;
 
   if (halves.length === 1) return head.length === 8 ? head : null;
 
-  const tail = toGroups(halves[1]!);
+  const tail = toGroups(halves[1] ?? "");
   if (tail === null) return null;
   const fill = 8 - head.length - tail.length;
   if (fill < 0) return null;
@@ -140,7 +140,7 @@ function ipv6InCidr(groups: number[], network: number[], prefix: number): boolea
   for (let i = 0; i < 8 && remaining > 0; i++) {
     const bits = Math.min(16, remaining);
     const mask = bits === 16 ? 0xffff : (0xffff << (16 - bits)) & 0xffff;
-    if ((groups[i]! & mask) !== (network[i]! & mask)) return false;
+    if (((groups[i] ?? 0) & mask) !== ((network[i] ?? 0) & mask)) return false;
     remaining -= bits;
   }
   return true;

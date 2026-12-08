@@ -1,7 +1,14 @@
 // @celsian/adapter-lambda -- AWS Lambda adapter (API Gateway v2, v1/REST, and ALB)
 
 import type { CelsianApp } from "@celsian/core";
-import { setRemoteAddress } from "@celsian/core";
+import { HttpError, isJsonMediaType, mediaTypeEssence, setRemoteAddress } from "@celsian/core";
+
+/** `application/*` types whose bodies are text, returned to API Gateway unencoded. */
+const TEXT_APPLICATION_TYPES = new Set([
+  "application/xml",
+  "application/javascript",
+  "application/x-www-form-urlencoded",
+]);
 
 /** API Gateway HTTP API (payload format 2.0) event. */
 export interface APIGatewayProxyEventV2 {
@@ -88,7 +95,7 @@ type EventShape = "v2" | "v1" | "alb";
 
 /** Detect which Lambda event source produced the event. */
 function detectEventShape(event: LambdaEvent): EventShape {
-  const e = event as unknown as Record<string, unknown>;
+  const e: { version?: unknown; requestContext?: unknown } = event;
   const requestContext = e.requestContext as Record<string, unknown> | undefined;
   if (e.version === "2.0" || (requestContext && typeof requestContext.http === "object" && requestContext.http)) {
     return "v2";
@@ -113,10 +120,29 @@ function decodeBody(
   return body;
 }
 
+function buildValidatedLambdaRequest(
+  url: string,
+  method: string,
+  headers: Headers,
+  body: string | Uint8Array | undefined,
+): Request {
+  const hasBody = method !== "GET" && method !== "HEAD";
+  try {
+    new URL(url);
+    return new Request(url, {
+      method,
+      headers,
+      body: hasBody ? body : undefined,
+    });
+  } catch {
+    throw new HttpError(400, "Bad Request");
+  }
+}
+
 function v2EventToRequest(event: APIGatewayProxyEventV2): Request {
   const headers = new Headers();
   for (const [key, value] of Object.entries(event.headers)) {
-    if (value) headers.set(key, value);
+    if (value !== undefined) headers.set(key, value);
   }
 
   // APIGW v2 delivers request cookies in event.cookies, not in headers
@@ -124,24 +150,44 @@ function v2EventToRequest(event: APIGatewayProxyEventV2): Request {
     headers.set("cookie", event.cookies.join("; "));
   }
 
-  const host = headers.get("host") ?? "localhost";
+  const host = headers.get("host") || "localhost";
   const rawProto = headers.get("x-forwarded-proto") ?? "https";
   const proto = rawProto === "http" || rawProto === "https" ? rawProto : "https";
   const queryString = event.rawQueryString ? `?${event.rawQueryString}` : "";
   const url = `${proto}://${host}${event.rawPath}${queryString}`;
   const method = event.requestContext.http.method;
-
   const body = decodeBody(event.body, event.isBase64Encoded);
-  const hasBody = method !== "GET" && method !== "HEAD";
 
-  return new Request(url, {
-    method,
-    headers,
-    body: hasBody ? body : undefined,
-  });
+  return buildValidatedLambdaRequest(url, method, headers, body);
 }
 
-function v1EventToRequest(event: APIGatewayProxyEventV1 | ALBEvent): Request {
+/**
+ * The query string of a v1 or ALB event. API Gateway v1 hands over decoded
+ * values, so they are encoded again here. An ALB passes each key and value
+ * exactly as the client sent it, still percent-encoded ("If the query
+ * parameters are URL-encoded, the load balancer does not decode them"), so
+ * they are joined as they are and the app decodes them once, as it would
+ * from a real request line.
+ */
+function v1QueryString(event: APIGatewayProxyEventV1 | ALBEvent, encoded: boolean): string {
+  const pairs: Array<[string, string]> = [];
+  if (event.multiValueQueryStringParameters) {
+    for (const [key, values] of Object.entries(event.multiValueQueryStringParameters)) {
+      if (!values) continue;
+      for (const value of values) pairs.push([key, value]);
+    }
+  } else if (event.queryStringParameters) {
+    for (const [key, value] of Object.entries(event.queryStringParameters)) {
+      if (value !== undefined) pairs.push([key, value]);
+    }
+  }
+  if (!encoded) return new URLSearchParams(pairs).toString();
+  // `#` cannot occur in a query a client sent; escaping it keeps a crafted
+  // event from cutting the URL short.
+  return pairs.map(([key, value]) => `${key}=${value}`.replaceAll("#", "%23")).join("&");
+}
+
+function v1EventToRequest(event: APIGatewayProxyEventV1 | ALBEvent, encodedQuery: boolean): Request {
   const headers = new Headers();
   // multiValueHeaders take precedence (REST APIs / ALB with multi-value enabled)
   if (event.multiValueHeaders) {
@@ -154,39 +200,20 @@ function v1EventToRequest(event: APIGatewayProxyEventV1 | ALBEvent): Request {
   }
   if (event.headers) {
     for (const [key, value] of Object.entries(event.headers)) {
-      if (value && !headers.has(key)) headers.set(key, value);
+      if (value !== undefined && !headers.has(key)) headers.set(key, value);
     }
   }
 
-  const host = headers.get("host") ?? "localhost";
+  const host = headers.get("host") || "localhost";
   const rawProto = headers.get("x-forwarded-proto") ?? "https";
   const proto = rawProto === "http" || rawProto === "https" ? rawProto : "https";
 
-  const search = new URLSearchParams();
-  if (event.multiValueQueryStringParameters) {
-    for (const [key, values] of Object.entries(event.multiValueQueryStringParameters)) {
-      if (!values) continue;
-      for (const value of values) {
-        search.append(key, value);
-      }
-    }
-  } else if (event.queryStringParameters) {
-    for (const [key, value] of Object.entries(event.queryStringParameters)) {
-      if (value !== undefined) search.append(key, value);
-    }
-  }
-  const queryString = search.toString();
+  const queryString = v1QueryString(event, encodedQuery);
   const url = `${proto}://${host}${event.path}${queryString ? `?${queryString}` : ""}`;
   const method = event.httpMethod;
-
   const body = decodeBody(event.body, event.isBase64Encoded);
-  const hasBody = method !== "GET" && method !== "HEAD";
 
-  return new Request(url, {
-    method,
-    headers,
-    body: hasBody ? body : undefined,
-  });
+  return buildValidatedLambdaRequest(url, method, headers, body);
 }
 
 /**
@@ -204,7 +231,7 @@ function lambdaEventToRequest(event: LambdaEvent, shape: EventShape): Request {
   const request =
     shape === "v2"
       ? v2EventToRequest(event as APIGatewayProxyEventV2)
-      : v1EventToRequest(event as APIGatewayProxyEventV1 | ALBEvent);
+      : v1EventToRequest(event as APIGatewayProxyEventV1 | ALBEvent, shape === "alb");
   return setRemoteAddress(request, sourceIp(event, shape));
 }
 
@@ -227,24 +254,20 @@ async function convertResponse(response: Response): Promise<ConvertedResponse> {
   // Use getSetCookie() for proper multi-cookie extraction (avoids comma-joining)
   const cookies: string[] = response.headers.getSetCookie?.() ?? [];
 
-  const contentType = response.headers.get("content-type") ?? "";
+  const essence = mediaTypeEssence(response.headers.get("content-type"));
   const isText =
-    contentType.includes("text/") ||
-    contentType.includes("application/json") ||
-    contentType.includes("application/xml") ||
-    contentType.includes("application/javascript") ||
-    contentType.includes("application/x-www-form-urlencoded") ||
-    contentType.includes("+json") ||
-    contentType.includes("+xml");
+    essence.startsWith("text/") ||
+    isJsonMediaType(essence) ||
+    TEXT_APPLICATION_TYPES.has(essence) ||
+    essence.endsWith("+xml");
   // A response with a Content-Encoding is compressed bytes whatever its
   // Content-Type says. The type describes the payload BEFORE encoding, so
   // `application/json` + `content-encoding: gzip` (what @celsian/compress
-  // produces) used to be classified as text, read with `response.text()` and
-  // returned with `isBase64Encoded: false`. Decoding gzip as UTF-8 replaces
-  // every invalid byte sequence with U+FFFD, so the client received a body
-  // labelled gzip that no longer gunzips. Encoded bodies always go out base64.
+  // produces) must not be read with `response.text()`: decoding gzip as UTF-8
+  // replaces every invalid byte sequence with U+FFFD, and the client would get
+  // a body labelled gzip that does not gunzip. Encoded bodies always go out base64.
   const isEncoded = (response.headers.get("content-encoding") ?? "").trim() !== "";
-  const isBinary = isEncoded || (contentType !== "" && !isText);
+  const isBinary = isEncoded || (essence !== "" && !isText);
 
   let body: string | undefined;
   let isBase64Encoded = false;
@@ -263,37 +286,21 @@ async function convertResponse(response: Response): Promise<ConvertedResponse> {
 }
 
 async function responseToV2Result(response: Response): Promise<APIGatewayProxyStructuredResultV2> {
-  const { statusCode, headers, cookies, body, isBase64Encoded } = await convertResponse(response);
-  return {
-    statusCode,
-    headers,
-    body,
-    isBase64Encoded,
-    ...(cookies.length > 0 ? { cookies } : {}),
-  };
+  const { cookies, ...result } = await convertResponse(response);
+  return cookies.length === 0 ? result : { ...result, cookies };
 }
 
 async function responseToV1Result(
   response: Response,
   usesMultiValueHeaders: boolean,
 ): Promise<APIGatewayProxyResultV1> {
-  const { statusCode, headers, cookies, body, isBase64Encoded } = await convertResponse(response);
-  const result: APIGatewayProxyResultV1 = { statusCode, headers, body, isBase64Encoded };
+  const { cookies, ...responseFields } = await convertResponse(response);
+  const result: APIGatewayProxyResultV1 = responseFields;
+  const firstCookie = cookies[0];
+  if (firstCookie === undefined) return result;
 
-  if (cookies.length > 0) {
-    if (usesMultiValueHeaders) {
-      // ALB with multi-value headers enabled / REST API: set-cookie as multiValueHeaders
-      result.multiValueHeaders = { "set-cookie": cookies };
-    } else if (cookies.length === 1) {
-      result.headers = { ...headers, "set-cookie": cookies[0] as string };
-    } else {
-      // Single-value header mode cannot carry duplicate keys; include
-      // multiValueHeaders (REST APIs honour it) plus the first cookie as fallback.
-      result.headers = { ...headers, "set-cookie": cookies[0] as string };
-      result.multiValueHeaders = { "set-cookie": cookies };
-    }
-  }
-
+  if (!usesMultiValueHeaders) result.headers = { ...responseFields.headers, "set-cookie": firstCookie };
+  if (usesMultiValueHeaders || cookies.length > 1) result.multiValueHeaders = { "set-cookie": cookies };
   return result;
 }
 
@@ -314,12 +321,21 @@ export function createLambdaHandler(app: CelsianApp) {
       const usesMultiValueHeaders = shape === "alb" ? (event as ALBEvent).multiValueHeaders != null : true;
       return await responseToV1Result(response, usesMultiValueHeaders);
     } catch (error) {
+      if (error instanceof HttpError && error.statusCode === 400) {
+        return {
+          statusCode: 400,
+          headers: { "content-type": "application/json; charset=utf-8" },
+          body: JSON.stringify({ error: "Bad Request", statusCode: 400, code: "BAD_REQUEST" }),
+        };
+      }
       console.error("[celsian] Unhandled error in Lambda handler:", error);
       return {
         statusCode: 500,
         headers: { "content-type": "application/json; charset=utf-8" },
-        body: JSON.stringify({ error: "Internal Server Error", statusCode: 500 }),
+        body: JSON.stringify({ error: "Internal Server Error", statusCode: 500, code: "INTERNAL_SERVER_ERROR" }),
       };
     }
   };
 }
+
+export default createLambdaHandler;

@@ -1,5 +1,5 @@
 import { createApp } from "@celsian/core";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { json } from "../../core/test/helpers/json.js";
 import { createJWTGuard, type JWTNamespace, type JWTPayload, jwt } from "../src/index.js";
 
@@ -14,15 +14,14 @@ describe("@celsian/jwt", () => {
     await app.register(jwt({ secret: SECRET }), { encapsulate: false });
 
     const jwtInstance = app.getDecoration("jwt") as JWTNamespace;
-    expect(jwtInstance).toBeDefined();
-
     const token = await jwtInstance.sign({ sub: "user123", role: "admin" });
     expect(typeof token).toBe("string");
 
     const payload = await jwtInstance.verify(token);
     expect(payload.sub).toBe("user123");
     expect(payload.role).toBe("admin");
-    expect(payload.iat).toBeDefined();
+    // iat is the signing second.
+    expect(Math.abs((payload.iat ?? 0) - Math.floor(Date.now() / 1000))).toBeLessThanOrEqual(2);
   });
 
   it("should sign tokens with expiration", async () => {
@@ -33,7 +32,25 @@ describe("@celsian/jwt", () => {
     const token = await jwtInstance.sign({ sub: "user" }, { expiresIn: "1h" });
     const payload = await jwtInstance.verify(token);
     expect(payload.exp).toBeDefined();
-    expect(payload.exp!).toBeGreaterThan(Math.floor(Date.now() / 1000));
+    expect(payload.exp).toBeGreaterThan(Math.floor(Date.now() / 1000));
+  });
+
+  it("keeps a caller's exp instead of replacing it with the default", async () => {
+    const app = createApp({ logger: false });
+    await app.register(jwt({ secret: SECRET }), { encapsulate: false });
+    const jwtInstance = app.getDecoration("jwt") as JWTNamespace;
+    const now = Math.floor(Date.now() / 1000);
+
+    const later = await jwtInstance.sign({ sub: "user", exp: now + 7200 });
+    expect((await jwtInstance.verify(later)).exp).toBe(now + 7200);
+
+    // An already-expired claim must not come back as a token that verifies.
+    const past = await jwtInstance.sign({ sub: "user", exp: now - 10 });
+    await expect(jwtInstance.verify(past)).rejects.toThrow();
+
+    await expect(jwtInstance.sign({ sub: "user", exp: now + 60 }, { expiresIn: "1h" })).rejects.toThrow(
+      /payload\.exp or as expiresIn/,
+    );
   });
 
   it("should reject invalid tokens", async () => {
@@ -51,10 +68,10 @@ describe("@celsian/jwt", () => {
 
     // app.jwt should be accessible via getDecoration
     const jwtInstance = app.getDecoration("jwt") as JWTNamespace;
-    expect(jwtInstance).toBeDefined();
+    expect(typeof jwtInstance.sign).toBe("function");
 
-    // app.jwt should also be directly accessible on the app instance
-    expect((app as any).jwt).toBeDefined();
+    // app.jwt is the same namespace, directly on the app instance
+    expect((app as unknown as { jwt?: JWTNamespace }).jwt).toBe(jwtInstance);
 
     const token = await jwtInstance.sign({ sub: "user456" });
     const payload = await jwtInstance.verify(token);
@@ -87,6 +104,44 @@ describe("@celsian/jwt", () => {
 });
 
 describe("createJWTGuard", () => {
+  async function guardedApp() {
+    const app = createApp();
+    await app.register(jwt({ secret: SECRET }), { encapsulate: false });
+    app.get("/protected", {
+      preHandler: createJWTGuard(),
+      handler: (req, reply) => reply.json({ sub: (req as { user?: JWTPayload }).user?.sub }),
+    });
+    const token = await (app.getDecoration("jwt") as JWTNamespace).sign({ sub: "ada" });
+    return { app, token };
+  }
+
+  it.each(["bearer", "BEARER", "bEaReR", "Bearer  "])(
+    "accepts the scheme written as %j, since auth schemes are case-insensitive",
+    async (scheme) => {
+      const { app, token } = await guardedApp();
+      const res = await app.inject({ url: "/protected", headers: { authorization: `${scheme} ${token}` } });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ sub: "ada" });
+    },
+  );
+
+  it.each([
+    ["another scheme", (token: string) => `Basic ${token}`],
+    ["no space after the scheme", (token: string) => `Bearer${token}`],
+    ["a scheme that only starts with bearer", (token: string) => `BearerX ${token}`],
+    ["the bare token", (token: string) => token],
+    ["the scheme with no token", () => "Bearer"],
+  ])("rejects %s with the missing-header answer", async (_label, header) => {
+    const { app, token } = await guardedApp();
+    const res = await app.inject({ url: "/protected", headers: { authorization: header(token) } });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({
+      error: "Missing or invalid authorization header",
+      statusCode: 401,
+      code: "UNAUTHORIZED",
+    });
+  });
+
   it("should protect routes with JWT", async () => {
     const app = createApp();
     await app.register(jwt({ secret: SECRET }), { encapsulate: false });
@@ -99,7 +154,7 @@ describe("createJWTGuard", () => {
       url: "/protected",
       preHandler: guard,
       handler: (req, reply) => {
-        return reply.json({ user: (req as any).user });
+        return reply.json({ user: (req as { user?: JWTPayload }).user });
       },
     });
 
@@ -409,6 +464,49 @@ describe("weak HMAC secret warning", () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it.each([
+    [31, true],
+    [32, false],
+  ])("a %i-byte secret warns: %s (the 32-byte boundary)", async (length, warns) => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      createJWTGuard({ secret: "x".repeat(length) });
+      expect(warnSpy).toHaveBeenCalledTimes(warns ? 1 : 0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  describe("in production", () => {
+    const saved = process.env.NODE_ENV;
+    afterEach(() => {
+      process.env.NODE_ENV = saved;
+    });
+
+    it("refuses a secret shorter than 32 bytes, through jwt() and createJWTGuard()", () => {
+      process.env.NODE_ENV = "production";
+      expect(() => jwt({ secret: "x".repeat(31) })).toThrow(/Refusing it in production/);
+      expect(() => createJWTGuard({ secret: "short" })).toThrow(/allowWeakSecret/);
+    });
+
+    it("accepts a 32-byte secret, and a short one with allowWeakSecret: true", () => {
+      process.env.NODE_ENV = "production";
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        expect(() => jwt({ secret: "x".repeat(32) })).not.toThrow();
+        expect(() => jwt({ secret: "short", allowWeakSecret: true })).not.toThrow();
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it("does not apply to asymmetric keys", () => {
+      process.env.NODE_ENV = "production";
+      expect(() => createJWTGuard({ jwksUri: "https://issuer.example/.well-known/jwks.json" })).not.toThrow();
+    });
   });
 
   it("does not warn for secrets of 32 bytes or more", async () => {

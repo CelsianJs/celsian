@@ -1,4 +1,6 @@
 import { CELSIAN_VERSION, DEPS, DEV_DEPS } from "../versions.js";
+import { agentsMd, CLAUDE_MD } from "./agents.js";
+import { START_ARGS, START_MODE } from "./node-start.js";
 import { NPMRC } from "./npmrc.js";
 
 export const rpcApiTemplate = {
@@ -11,7 +13,7 @@ export const rpcApiTemplate = {
         // tsx forwards --env-file to Node, so .env is loaded for PORT/CORS_ORIGIN
         dev: "npx tsx --env-file=.env --watch src/index.ts",
         build: "tsc",
-        start: "node --env-file=.env dist/index.js",
+        start: START_ARGS.join(" "),
         test: "npx vitest run",
         lint: "npx tsc --noEmit",
       },
@@ -25,6 +27,8 @@ export const rpcApiTemplate = {
         tsx: DEV_DEPS.tsx,
         vitest: DEV_DEPS.vitest,
         "@types/node": DEV_DEPS.typesNode,
+        // `npx celsian routes|openapi|validate` work offline, for people and agents.
+        "@celsian/cli": CELSIAN_VERSION,
       },
     },
     null,
@@ -71,6 +75,10 @@ await app.register(security({
 }));
 
 // ─── Routes ───
+
+// Health check for load balancers, and for the Fly and Railway configs that
+// \`celsian deploy\` writes.
+app.get('/health', () => ({ status: 'ok' }));
 
 const appRouter = router({
   greeting: {
@@ -136,15 +144,19 @@ describe('rpc procedures', () => {
   });
 });
 `,
-  ".env": `PORT=3000
+  ".env": `NODE_ENV=development
+PORT=3000
 CORS_ORIGIN=http://localhost:3000
 `,
+  "start-mode.cjs": START_MODE,
   ".npmrc": NPMRC,
   ".gitignore": `node_modules/
 dist/
 *.tsbuildinfo
 .env
 `,
+  "AGENTS.md": agentsMd("rpc-api"),
+  "CLAUDE.md": CLAUDE_MD,
   "README.md": `# {{name}}
 
 An RPC-first API built with [CelsianJS](https://github.com/CelsianJs/celsian) and \`@celsian/rpc\`.
@@ -175,7 +187,7 @@ The \`AppRouter\` type is exported from \`src/index.ts\` for end-to-end typed cl
 
 - \`npm run dev\` -- start the dev server with hot reload (loads \`.env\`)
 - \`npm run build\` -- compile TypeScript to \`dist/\`
-- \`npm start\` -- run the compiled server
+- \`npm start\` -- run the compiled server with host-provided settings. The default production bind is 0.0.0.0. Set \`HOST\` and \`PORT\` to override it. Only \`NODE_ENV=development\` opts in to development mode.
 - \`npm test\` -- run the Vitest suite in \`test/\`
 - \`npm run lint\` -- typecheck \`src/\` with \`tsc --noEmit\`
 

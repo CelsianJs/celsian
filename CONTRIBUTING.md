@@ -6,7 +6,7 @@ Thank you for your interest in contributing to CelsianJS. This guide covers setu
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 20+ (CI runs the suite on Node 20, 22, 24 and 26)
 - pnpm 9+
 
 ### Setup
@@ -28,21 +28,25 @@ packages/
   core/           # Router, hooks, context, errors, logger, plugins
   schema/         # Schema validation adapters (Zod, TypeBox, Valibot)
   rpc/            # Type-safe RPC layer
-  cli/            # CLI tooling (dev, build, create)
+  cli/            # CLI: dev, build, create, generate, routes, openapi, validate, deploy
+  mcp/            # MCP server (stdio, celsian-mcp)
+  celsian/        # Umbrella package re-exporting core and the common plugins
+  create-celsian/ # Project scaffolding
   jwt/            # JWT authentication plugin
   cache/          # Response and session caching
   compress/       # Compression middleware
   rate-limit/     # Rate limiting plugin
-  adapter-node/   # Node.js HTTP adapter
+  queue-redis/    # Redis-backed task queue
+  ws-redis/       # Redis fan-out for WebSocket broadcasts across nodes
+  adapter-node/        # Node.js HTTP adapter
+  adapter-bun/         # Bun adapter
+  adapter-deno/        # Deno adapter
   adapter-cloudflare/  # Cloudflare Workers adapter
   adapter-lambda/      # AWS Lambda adapter
   adapter-vercel/      # Vercel adapter
   adapter-fly/         # Fly.io adapter
   adapter-railway/     # Railway adapter
-  platform/       # Deployment providers
-  queue-redis/    # Redis-backed task queue
-  edge-router/    # Edge routing layer
-  create-celsian/ # Project scaffolding
+  edge-router/    # Edge routing layer (private, not published)
 ```
 
 ## Coding Standards
@@ -60,6 +64,7 @@ packages/
 - Tests live in `packages/*/test/` directories
 - Run all tests: `pnpm test`
 - Run tests in watch mode: `pnpm test:watch`
+- The `@celsian/queue-redis` and `@celsian/ws-redis` integration tests need a Redis server. They read `REDIS_URL` (default `redis://127.0.0.1:6379`) and skip with a warning when nothing answers there; CI fails instead of skipping. Start a throwaway one with `docker run --rm -p 6379:6379 redis:7-alpine`, or point `REDIS_URL` at any disposable instance: the tests write and flush their own keys.
 
 ### Test expectations
 
@@ -107,7 +112,7 @@ Use conventional-style messages:
 
 ## Code of Conduct
 
-Be respectful, constructive, and inclusive. We follow the [Contributor Covenant](https://www.contributor-covenant.org/).
+Be respectful, constructive, and inclusive. Participation in this project is governed by our [Code of Conduct](CODE_OF_CONDUCT.md) (based on the [Contributor Covenant](https://www.contributor-covenant.org/)).
 
 ## Questions?
 

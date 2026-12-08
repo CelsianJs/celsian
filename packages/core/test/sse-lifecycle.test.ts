@@ -29,6 +29,51 @@ describe("SSE framing", () => {
       channel.close();
     }
   });
+
+  it("sends heartbeat frames at the configured interval", async () => {
+    vi.useFakeTimers();
+    const channel = createSSEStream(new Request("http://localhost/events"), { pingInterval: 25 });
+    const reader = bodyOf(channel.response).getReader();
+    const received = vi.fn();
+    try {
+      void reader.read().then(received);
+      await vi.advanceTimersByTimeAsync(24);
+      expect(received).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(received).toHaveBeenCalledExactlyOnceWith({
+        value: new TextEncoder().encode(": ping\n\n"),
+        done: false,
+      });
+
+      void reader.read().then(received);
+      await vi.advanceTimersByTimeAsync(24);
+      expect(received).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(received).toHaveBeenCalledTimes(2);
+      expect(received).toHaveBeenLastCalledWith({
+        value: new TextEncoder().encode(": ping\n\n"),
+        done: false,
+      });
+    } finally {
+      await reader.cancel();
+      channel.close();
+    }
+  });
+});
+
+describe("SSE single-line fields", () => {
+  it.each(["\n", "\r\n", "\r"])("strips %j from event and id", async (newline) => {
+    const channel = createSSEStream(new Request("http://localhost/events"), { pingInterval: 0 });
+    const reader = bodyOf(channel.response).getReader();
+    try {
+      channel.send({ event: `tick${newline}data: forged`, id: `7${newline}retry: 1`, data: "ok" });
+      const { value } = await reader.read();
+      expect(new TextDecoder().decode(value)).toBe("event: tickdata: forged\nid: 7retry: 1\ndata: ok\n\n");
+    } finally {
+      await reader.cancel();
+      channel.close();
+    }
+  });
 });
 
 describe("SSE connection ownership", () => {

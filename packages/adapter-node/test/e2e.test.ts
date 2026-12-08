@@ -237,7 +237,7 @@ describe("E2E: Full Stack Integration", () => {
 
     // Load session with cookie
     const loadRes = await fetch(url("/api/session"), {
-      headers: { cookie: cookie! },
+      headers: { cookie: cookie ?? "" },
     });
     expect(loadRes.status).toBe(200);
     const loadData = await json<{ data: { user: string } }>(loadRes);

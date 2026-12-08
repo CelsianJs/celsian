@@ -11,7 +11,7 @@
 // package.json `exports` map exactly as a consumer's would. It therefore
 // requires a build first (CI runs `pnpm build` before `pnpm test`).
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -41,6 +41,17 @@ describe("published package surface", () => {
     expect(typeof core.createApp).toBe("function");
     expect(typeof core.serve).toBe("function");
     expect(typeof core.cors).toBe("function");
+  });
+
+  it("exports core's cross-package helpers only under ./internal/", () => {
+    const pkg = JSON.parse(readFileSync(join(repoRoot, "packages/core/package.json"), "utf8"));
+    const subpaths = Object.keys(pkg.exports);
+    expect(subpaths).toContain("./internal/node-request");
+    expect(subpaths).toContain("./internal/node-http");
+    expect(subpaths).toContain("./internal/fetch-representation");
+    expect(subpaths).not.toContain("./node-request");
+    // The 0.7.0 path stays as an alias of the internal one until the next major.
+    expect(pkg.exports["./fetch-representation"]).toEqual(pkg.exports["./internal/fetch-representation"]);
   });
 
   it("every @celsian/core exports subpath actually resolves", async () => {
@@ -97,5 +108,46 @@ describe("published package surface", () => {
     const res = await app.inject({ method: "GET", url: "/health" });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ status: "ok" });
+  });
+});
+
+describe("plugins and adapters share the app's @celsian/core", () => {
+  // A plugin that depends on its own copy of core gets a second copy on
+  // version skew, and `instanceof HttpError` in the app's error handler then
+  // fails for errors the plugin throws. A peer dependency resolves to the
+  // app's copy. The umbrella package and the CLI ship core themselves;
+  // adapter-fly and adapter-railway only generate deploy config files and have
+  // no runtime dependency on core at all.
+  const CONFIG_ONLY_ADAPTERS = new Set(["adapter-fly", "adapter-railway"]);
+  const NO_CORE_PEER = new Set([
+    "core",
+    "celsian",
+    "cli",
+    "create-celsian",
+    "mcp",
+    "schema",
+    "edge-router",
+    ...CONFIG_ONLY_ADAPTERS,
+  ]);
+  const packages = readdirSync(join(repoRoot, "packages")).filter((name) => !NO_CORE_PEER.has(name));
+
+  it.each(packages)("packages/%s declares @celsian/core as a workspace:^ peer, not a dependency", (name) => {
+    const manifest = JSON.parse(readFileSync(join(repoRoot, "packages", name, "package.json"), "utf8"));
+    expect(manifest.dependencies?.["@celsian/core"]).toBeUndefined();
+    expect(manifest.peerDependencies?.["@celsian/core"]).toBe("workspace:^");
+  });
+
+  it.each([...CONFIG_ONLY_ADAPTERS])("packages/%s has no unused @celsian/core runtime or peer dependency", (name) => {
+    const manifest = JSON.parse(readFileSync(join(repoRoot, "packages", name, "package.json"), "utf8"));
+    expect(manifest.dependencies?.["@celsian/core"]).toBeUndefined();
+    expect(manifest.peerDependencies?.["@celsian/core"]).toBeUndefined();
+  });
+
+  it("every public package declares prepublishOnly", () => {
+    for (const dir of readdirSync(join(repoRoot, "packages"))) {
+      const manifest = JSON.parse(readFileSync(join(repoRoot, "packages", dir, "package.json"), "utf8"));
+      if (manifest.private) continue;
+      expect(manifest.scripts?.prepublishOnly, manifest.name).toBe("tsc -b");
+    }
   });
 });

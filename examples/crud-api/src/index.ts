@@ -78,7 +78,7 @@ const PRIORITY_ORDER: Record<string, number> = { low: 0, medium: 1, high: 2 };
 function compareTodos(a: Todo, b: Todo, field: SortField, order: SortOrder): number {
   let cmp: number;
   if (field === "priority") {
-    cmp = PRIORITY_ORDER[a.priority]! - PRIORITY_ORDER[b.priority]!;
+    cmp = (PRIORITY_ORDER[a.priority] ?? 0) - (PRIORITY_ORDER[b.priority] ?? 0);
   } else if (field === "title") {
     cmp = a.title.localeCompare(b.title);
   } else {

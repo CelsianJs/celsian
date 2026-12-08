@@ -38,6 +38,11 @@
     "paths": {
       "celsian": ["./packages/celsian/src/index.ts"],
       "create-celsian": ["./packages/create-celsian/src/scaffold.ts"],
+      "@celsian/core/fetch-representation": ["./packages/core/src/fetch-representation.ts"],
+      "@celsian/core/internal/*": ["./packages/core/src/*.ts"],
+      "@celsian/core/plugins/*": ["./packages/core/src/plugins/*.ts"],
+      "@celsian/core/*": ["./packages/core/src/*.ts"],
+      "@celsian/rpc/client": ["./packages/rpc/src/client.ts"],
       "@celsian/*": ["./packages/*/src/index.ts"]
     }
   },

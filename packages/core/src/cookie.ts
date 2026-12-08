@@ -9,6 +9,11 @@ export interface CookieOptions {
   maxAge?: number;
   path?: string;
   sameSite?: "strict" | "lax" | "none";
+  /**
+   * Defaults from the request (see {@link resolveSecureDefault}), and is always
+   * on with `sameSite: "none"`: browsers drop a `SameSite=None` cookie that is
+   * not `Secure`, so `{ sameSite: "none", secure: false }` throws.
+   */
   secure?: boolean;
 }
 
@@ -43,14 +48,10 @@ export interface CookieSecurityContext {
  * and that is exactly the case where a `Secure` cookie is set, silently
  * dropped by the browser, and never sent back.
  *
- * The wildcard bind addresses `0.0.0.0` and `::` are deliberately NOT here.
- * They are not names a browser can ever address, they are what a server passes
- * to `listen()` to accept on every interface, and `serve()` picks exactly those
- * under `NODE_ENV=production`. Counting them as development is how every
- * production Node deployment briefly lost the `Secure` flag on its session
- * cookies: the request URL carried `http://0.0.0.0:3000`, which looked local.
- * A wildcard bind is evidence of a container, so it falls through to the
- * secure-by-default branch.
+ * The wildcard bind addresses `0.0.0.0` and `::` are not here. No browser
+ * addresses them; they are what a server passes to `listen()`, and `serve()`
+ * binds them in production. A request URL carrying one comes from a container,
+ * so it gets the secure default.
  */
 function isNonRoutableHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
@@ -132,8 +133,16 @@ export function resolveSecureDefault(contextOrUrl: CookieSecurityContext | strin
   const forwardedProto = headers?.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
   if (forwardedProto === "https" || forwardedProto === "wss") return true;
 
+  const hostHeader = headers?.get("host")?.trim();
+
+  // A plain `http://` URL string decides nothing below once a Host header is
+  // present: its protocol is `http:` (or it does not parse, which skips the
+  // same checks), and its host is only the fallback for a missing header. So
+  // the common shape, the Node adapter's request URL, is not parsed.
+  const plainHttpWithHost = !!hostHeader && typeof requestUrl === "string" && requestUrl.startsWith("http://");
+
   let url: URL | undefined;
-  if (requestUrl) {
+  if (requestUrl && !plainHttpWithHost) {
     try {
       url = typeof requestUrl === "string" ? new URL(requestUrl) : requestUrl;
     } catch {
@@ -154,7 +163,6 @@ export function resolveSecureDefault(contextOrUrl: CookieSecurityContext | strin
   // caller's own browser, since a browser sets `Host` from the URL it was given
   // and an attacker cannot make a victim's browser lie. There is no cross-user
   // downgrade here.
-  const hostHeader = headers?.get("host")?.trim();
   const browserFacingHost = hostHeader || url?.host;
   if (!browserFacingHost) return true;
 
@@ -219,7 +227,10 @@ export function parseCookies(header: string): Record<string, string> {
     if (idx === -1) continue;
     const key = pair.slice(0, idx).trim();
     const value = pair.slice(idx + 1).trim();
-    if (key && !BLOCKED_KEYS.has(key)) {
+    if (key && !BLOCKED_KEYS.has(key) && !(key in cookies)) {
+      // RFC 6265 first-wins: browsers list more-specific path matches first, so
+      // keeping the first pair stops a broader-path shadow cookie from
+      // overriding a more-specific session or CSRF cookie.
       // Malformed percent-escapes (e.g. `%ZZ`) throw URIError, fall back to the
       // raw value rather than letting one bad cookie crash request parsing.
       try {
@@ -283,11 +294,21 @@ export function serializeCookie(
   // reasons. It has to consult the request context (see resolveSecureDefault),
   // and `{ secure: undefined }` spread over a default would have overwritten
   // that default with `undefined`, which is not what an absent option means.
+  // Browsers reject `SameSite=None` without `Secure`, so the cookie would be
+  // set and then never stored. `localhost` counts as secure in browsers, so
+  // this holds in development too.
+  const sameSiteNone = options.sameSite === "none";
+  if (sameSiteNone && options.secure === false) {
+    throw new CelsianError(
+      `Cookie "${name}" has sameSite: "none" with secure: false. Browsers drop SameSite=None cookies ` +
+        'that are not Secure. Remove secure: false, or use sameSite: "lax".',
+    );
+  }
   const opts: CookieOptions = {
     httpOnly: true,
     sameSite: "lax",
     ...options,
-    secure: options.secure ?? resolveSecureDefault(context),
+    secure: options.secure ?? (sameSiteNone || resolveSecureDefault(context)),
   };
 
   let cookie = `${name}=${encodeURIComponent(value)}`;

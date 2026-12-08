@@ -1,6 +1,10 @@
 // @celsian/cache, HTTP response caching
 
-import { decodedRangeError, hasDecodedFetchBody, removeEncodedMetadata } from "@celsian/core/fetch-representation";
+import {
+  decodedRangeError,
+  hasDecodedFetchBody,
+  removeEncodedMetadata,
+} from "@celsian/core/internal/fetch-representation";
 import type { KVStore } from "./store.js";
 
 export interface CachedResponse {
@@ -661,8 +665,8 @@ export function createResponseCache(options: ResponseCacheOptions) {
       }
     }
 
-    // Stampede protection (single-flight). N concurrent requests for one cold
-    // key previously meant N origin executions. Wait for the in-flight one, then
+    // Stampede protection (single-flight): N concurrent requests for one cold
+    // key run the origin once, not N times. Wait for the in-flight one, then
     // re-read: if it stored an entry we serve that, otherwise (it turned out to
     // be non-storable) we fall through and execute the handler ourselves rather
     // than sharing a response that was never eligible for sharing.
@@ -774,9 +778,8 @@ export function createResponseCache(options: ResponseCacheOptions) {
    * Accepts either the full generated form (`GET:https//example.com:/data`) or
    * the host-less `GET:/data`, so call sites written before the scheme and host
    * became part of the key keep working. A key WITHOUT a query string purges
-   * every query variant of that path: it used to purge only the exact
-   * query-less entry while returning `true`, so a post-write purge reported
-   * success and left `?page=2` serving stale data.
+   * every query variant of that path, so a post-write purge of `/data` also
+   * clears `/data?page=2` rather than reporting success and leaving it stale.
    */
   async function invalidate(key: string): Promise<boolean> {
     const keys = await store.keys();
@@ -793,12 +796,12 @@ export function createResponseCache(options: ResponseCacheOptions) {
         // instance sharing this store must invalidate long paths too. Old entries
         // without metadata retain the readable-prefix matching they had before.
         const storedBase = marker >= 0 ? (await store.get<StoredResponse>(candidate))?.keyBase : undefined;
-        const base = storedBase ?? (marker >= 0 ? rest.slice(0, marker) : rest).split("|", 1)[0]!;
+        const base = storedBase ?? (marker >= 0 ? rest.slice(0, marker) : rest).split("|", 1)[0] ?? "";
         if (base === key) return store.delete(candidate);
 
         const parsed = splitBase(base);
         if (parsed.method === null || parsed.authority === null) return false;
-        const path = targetHasQuery ? parsed.path : parsed.path.split("?", 1)[0]!;
+        const path = targetHasQuery ? parsed.path : (parsed.path.split("?", 1)[0] ?? "");
         if (`${parsed.method}:${parsed.authority}:${path}` === key || `${parsed.method}:${path}` === key) {
           return store.delete(candidate);
         }

@@ -42,6 +42,61 @@ describe("Cron Expression Parser", () => {
   });
 });
 
+describe("cron syntax every unix crontab uses", () => {
+  it("reads 7 as Sunday, alone and at the end of a range", () => {
+    expect(parseCronExpression("0 0 * * 7").daysOfWeek).toEqual(new Set([0]));
+    expect(parseCronExpression("0 0 * * 5-7").daysOfWeek).toEqual(new Set([5, 6, 0]));
+    // Sunday as 7 must actually fire on a Sunday.
+    expect(shouldRun(parseCronExpression("0 0 * * 7"), new Date(2026, 0, 4, 0, 0))).toBe(true);
+  });
+
+  it("accepts day and month names in any case", () => {
+    expect(parseCronExpression("0 9 * * MON-FRI").daysOfWeek).toEqual(new Set([1, 2, 3, 4, 5]));
+    expect(parseCronExpression("0 9 * * sun,Sat").daysOfWeek).toEqual(new Set([0, 6]));
+    expect(parseCronExpression("0 0 1 JAN,jul *").months).toEqual(new Set([1, 7]));
+    expect(parseCronExpression("0 0 1 mar-may *").months).toEqual(new Set([3, 4, 5]));
+  });
+
+  it("rejects names in fields that have none, and unknown names", () => {
+    expect(() => parseCronExpression("0 0 * * monday")).toThrow(/Invalid cron field/);
+    expect(() => parseCronExpression("0 0 mon * *")).toThrow(/Invalid cron field/);
+    expect(() => parseCronExpression("0 0 * jan-foo *")).toThrow(/Invalid cron field/);
+  });
+
+  it("stops a stepped range at its end", () => {
+    expect(parseCronExpression("1-10/2 * * * *").minutes).toEqual(new Set([1, 3, 5, 7, 9]));
+  });
+
+  it("runs a stepped single value to the end of the field", () => {
+    expect(parseCronExpression("5/20 * * * *").minutes).toEqual(new Set([5, 25, 45]));
+  });
+
+  it("rejects a reversed range instead of never running", () => {
+    expect(() => parseCronExpression("0 0 * * 5-1")).toThrow(/runs backwards/);
+    expect(() => parseCronExpression("50-10 * * * *")).toThrow(/runs backwards/);
+  });
+
+  it("rejects values that are not plain integers", () => {
+    for (const expr of [
+      "5abc * * * *",
+      "1.5 * * * *",
+      "-1 * * * *",
+      "*/2x * * * *",
+      "*/0 * * * *",
+      "1-2-3 * * * *",
+      "1/2/3 * * * *",
+    ]) {
+      expect(() => parseCronExpression(expr), expr).toThrow(/Invalid cron field/);
+    }
+  });
+
+  it("still rejects out-of-range values", () => {
+    expect(() => parseCronExpression("60 * * * *")).toThrow(/out of range/);
+    expect(() => parseCronExpression("0 0 * * 8")).toThrow(/out of range/);
+    expect(() => parseCronExpression("0 0 0 * *")).toThrow(/out of range/);
+  });
+});
+
 describe("shouldRun", () => {
   it("should match every minute", () => {
     const parsed = parseCronExpression("* * * * *");
@@ -83,18 +138,6 @@ describe("CronScheduler", () => {
     const jobs = scheduler.getJobs();
     expect(jobs).toHaveLength(1);
     expect(jobs[0].name).toBe("test");
-  });
-
-  it("should start and stop", () => {
-    const scheduler = new CronScheduler();
-    scheduler.add({
-      name: "test",
-      schedule: "* * * * *",
-      handler: () => {},
-    });
-
-    scheduler.start();
-    scheduler.stop();
   });
 
   it("should register cron jobs via app", async () => {

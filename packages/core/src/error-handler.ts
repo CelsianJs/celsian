@@ -1,15 +1,29 @@
 // @celsian/core -- Default error handling and response building
 
+import { exposesErrorDetails } from "./env.js";
 import { HttpError, ValidationError } from "./errors.js";
 import type { Logger } from "./logger.js";
 import type { CelsianReply, CelsianRequest, OnErrorHandler } from "./types.js";
 
-/** Log an error through the structured logger when available, else console. */
-function logHandlerError(logger: Logger | null | undefined, message: string, err: unknown): void {
+/**
+ * Record a failure that cannot reach the client: a hook or error handler that
+ * threw while a response was already decided. Through the app's logger with
+ * the request id when the app has one, else on stderr with the request line,
+ * so it is never silent.
+ */
+export function reportHookError(
+  logger: Pick<Logger, "error"> | null | undefined,
+  message: string,
+  err: unknown,
+  request: CelsianRequest,
+): void {
   if (logger) {
-    logger.error(message, { error: err instanceof Error ? err.message : String(err) });
+    logger.error(message, {
+      requestId: request?.requestId,
+      error: err instanceof Error ? err.message : String(err),
+    });
   } else {
-    console.error("[celsian]", err);
+    console.error(`[celsian] ${message} (${describeRequest(request)}):`, err);
   }
 }
 
@@ -24,10 +38,9 @@ function describeRequest(request: CelsianRequest): string {
 /**
  * Make sure a server fault is recorded somewhere.
  *
- * `createApp()` with no `logger` option has a silent no-op logger, and in
- * production the 500 response is sanitized as well, so a thrown error left no
- * trace at all: not in the response, not on stderr. Three of the four
- * create-celsian templates start from a bare `createApp()`.
+ * `createApp()` with no `logger` option has a silent no-op logger, and a
+ * production 500 is sanitized, so without this a thrown error would leave no
+ * trace in the response or on stderr.
  *
  * With a logger, the app's request logger already records every failed request
  * ("request error"), so this stays quiet and nothing is logged twice. Only
@@ -52,7 +65,7 @@ export async function handleError(
   error: Error,
   request: CelsianRequest,
   reply: CelsianReply,
-  customHandler: ((error: Error, request: CelsianRequest, reply: CelsianReply) => Response | Promise<Response>) | null,
+  customHandler: OnErrorHandler | null,
   onErrorHooks: OnErrorHandler[],
   logger?: Logger | null,
 ): Promise<Response> {
@@ -61,7 +74,7 @@ export async function handleError(
       const result = await customHandler(error, request, reply);
       if (result instanceof Response) return result;
     } catch (handlerError) {
-      logHandlerError(logger, "custom error handler failed", handlerError);
+      reportHookError(logger, "custom error handler failed", handlerError, request);
     }
   }
 
@@ -72,7 +85,7 @@ export async function handleError(
         return result;
       }
     } catch (hookError) {
-      logHandlerError(logger, "onError hook failed", hookError);
+      reportHookError(logger, "onError hook failed", hookError, request);
     }
   }
 
@@ -99,17 +112,15 @@ export async function handleError(
   // leaking the raw message. Unknown errors are 500s, always sanitized in prod.
   const status = 500;
   reportServerError(logger, error, request, status);
-  const isProduction =
-    typeof process !== "undefined" &&
-    (process.env.NODE_ENV === "production" || process.env.CELSIAN_ENV === "production");
+  const details = exposesErrorDetails();
 
   const body: Record<string, unknown> = {
-    error: isProduction ? "Internal Server Error" : error.message || "Internal Server Error",
+    error: details ? error.message || "Internal Server Error" : "Internal Server Error",
     statusCode: status,
     code: (error as { code?: string }).code ?? "INTERNAL_SERVER_ERROR",
   };
 
-  if (!isProduction && error.stack) {
+  if (details && error.stack) {
     body.stack = error.stack;
   }
 

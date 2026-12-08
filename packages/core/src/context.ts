@@ -305,11 +305,19 @@ export class EncapsulationContext {
     };
 
     // Cast to PluginContext: the generic route method signatures are type-level only.
-    // At runtime, handlers always receive CelsianRequest<Record<string, string>>.
+    // Request validation applies the schema outputs before calling the handler.
     return {
       async register(plugin: PluginFunction, options: PluginOptions = {}) {
         if (options.encapsulate === false) {
-          // Non-encapsulated: plugin affects parent context directly
+          // Non-encapsulated: the plugin runs in this context directly, so a
+          // prefix would be silently dropped. Refuse the combination instead.
+          if (options.prefix) {
+            throw new CelsianError(
+              `register(): prefix "${options.prefix}" cannot be combined with { encapsulate: false }. ` +
+                "encapsulate: false runs the plugin in the parent scope, so its routes would not be under the prefix. " +
+                "Drop encapsulate: false to mount the plugin under the prefix, or drop prefix to make it app-wide.",
+            );
+          }
           await plugin(ctx.toPluginContext(), options as Record<string, unknown>);
         } else {
           const childCtx = ctx.createChild(options.prefix ?? "");
@@ -425,6 +433,6 @@ export class EncapsulationContext {
       getRoutes() {
         return ctx.router.getAllRoutes();
       },
-    } as unknown as PluginContext;
+    } as PluginContext;
   }
 }

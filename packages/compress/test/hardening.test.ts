@@ -219,6 +219,13 @@ describe("content-type handling", () => {
     }
   });
 
+  it("goes by the media-type essence, not by text inside a parameter", () => {
+    // A PNG whose parameter happens to end in +json is still a PNG.
+    expect(isCompressibleContentType("image/png; name=a+json")).toBe(false);
+    expect(isCompressibleContentType("application/zip; x=text/plain")).toBe(false);
+    expect(isCompressibleContentType("Application/JSON")).toBe(true);
+  });
+
   it("never double-encodes a body the handler already compressed", async () => {
     const app = createApp();
     await app.register(compress({ threshold: 10 }), { encapsulate: false });

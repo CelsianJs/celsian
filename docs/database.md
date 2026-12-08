@@ -179,7 +179,7 @@ app.addHook('onResponse', slowQueryLogger({ threshold: 200 }));
 
 ## Transactions
 
-CelsianJS provides automatic transaction lifecycle management. Transactions auto-commit on success and auto-rollback on error.
+CelsianJS provides automatic transaction lifecycle management. Transactions auto-commit on 1xx-3xx replies and auto-rollback on 4xx/5xx replies, thrown errors, failed commits, or aborted requests.
 
 ### Transaction-Capable Pool
 
@@ -236,8 +236,8 @@ app.route({
     await tx.query('UPDATE accounts SET balance = balance - $1 WHERE id = $2', [body.amount, body.from]);
     await tx.query('UPDATE accounts SET balance = balance + $1 WHERE id = $2', [body.amount, body.to]);
 
-    // Transaction auto-commits when the handler returns successfully.
-    // If an error is thrown, it auto-rollbacks.
+    // Transaction auto-commits on 1xx-3xx replies.
+    // Any 4xx/5xx reply, thrown error, or commit failure triggers rollback.
     return reply.json({ success: true });
   },
 });
@@ -246,9 +246,10 @@ app.route({
 How it works:
 
 1. `withTransaction()` is a `preHandler` hook. It calls `pool.beginTransaction()` and attaches the transaction client to `req.tx`.
-2. `transactionLifecycle()` registers two hooks:
-   - `onSend`: If `req.tx` exists and is pending, call `tx.commit()`.
-   - `onError`: If `req.tx` exists and is pending, call `tx.rollback()`.
+2. `transactionLifecycle()` registers three hooks to guarantee every transaction settles cleanly:
+   - `onSend`: If `req.tx` is pending and `reply.statusCode >= 400`, calls `tx.rollback()` even when the handler returned an error reply (such as `reply.badRequest()` or `reply.conflict()`) without throwing. For 1xx-3xx replies, calls `tx.commit()`. If `tx.commit()` itself throws, `transactionLifecycle()` attempts `tx.rollback()` and rethrows the original commit error so the client receives a `500` instead of a misleading `200`.
+   - `onError`: If `req.tx` is still pending when an exception is thrown, rolls back immediately.
+   - `onResponse`: Safety-net rollback if a transaction is still pending when the response finishes (for example after an early hook return, client abort, or request timeout), preventing leaked database connections.
 
 ### Tracked Transactions
 

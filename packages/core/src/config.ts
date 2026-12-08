@@ -1,5 +1,6 @@
 // @celsian/core -- Configuration
 
+import { isProduction } from "./env.js";
 import { CelsianError } from "./errors.js";
 
 /**
@@ -58,8 +59,7 @@ export function defineConfig(config: CelsianConfig): CelsianConfig {
 export function defaultHost(): string {
   const envHost = typeof process !== "undefined" ? process.env?.HOST : undefined;
   if (envHost) return envHost;
-  const nodeEnv = typeof process !== "undefined" ? process.env?.NODE_ENV : undefined;
-  return nodeEnv === "production" ? "0.0.0.0" : "127.0.0.1";
+  return isProduction() ? "0.0.0.0" : "127.0.0.1";
 }
 
 function buildDefaultConfig(): CelsianConfig {
@@ -75,7 +75,9 @@ function buildDefaultConfig(): CelsianConfig {
   };
 }
 
-export async function loadConfig(root: string = process.cwd()): Promise<CelsianConfig> {
+export async function loadConfig(
+  root: string = typeof process !== "undefined" && typeof process.cwd === "function" ? process.cwd() : ".",
+): Promise<CelsianConfig> {
   const configFiles = ["celsian.config.ts", "celsian.config.js", "celsian.config.mjs"];
   const defaults = buildDefaultConfig();
 

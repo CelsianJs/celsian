@@ -8,6 +8,7 @@ import {
   ValidationError,
   wrapNonError,
 } from "../src/errors.js";
+import type { PluginFunction } from "../src/types.js";
 import { json } from "./helpers/json.js";
 
 // ─── CelsianError ───
@@ -75,7 +76,8 @@ describe("HttpError", () => {
     const err = new HttpError(404);
     const json = err.toJSON();
     // In test env (not production), stack should be included
-    expect(json.stack).toBeDefined();
+    expect(json.stack).toBe(err.stack);
+    expect(json.stack).toContain("HttpError");
   });
 });
 
@@ -264,18 +266,20 @@ describe("wrapNonError", () => {
 describe("app.register() with non-function", () => {
   it("should throw CelsianError when registering a string", async () => {
     const app = createApp();
-    await expect(app.register("not-a-plugin" as any)).rejects.toThrow(CelsianError);
-    await expect(app.register("not-a-plugin" as any)).rejects.toThrow(/app\.register\(\) expects a plugin function/);
+    await expect(app.register("not-a-plugin" as unknown as PluginFunction)).rejects.toThrow(CelsianError);
+    await expect(app.register("not-a-plugin" as unknown as PluginFunction)).rejects.toThrow(
+      /app\.register\(\) expects a plugin function/,
+    );
   });
 
   it("should throw CelsianError when registering an object", async () => {
     const app = createApp();
-    await expect(app.register({ name: "plugin" } as any)).rejects.toThrow(CelsianError);
+    await expect(app.register({ name: "plugin" } as unknown as PluginFunction)).rejects.toThrow(CelsianError);
   });
 
   it("should throw CelsianError when registering null", async () => {
     const app = createApp();
-    await expect(app.register(null as any)).rejects.toThrow(/received null/);
+    await expect(app.register(null as unknown as PluginFunction)).rejects.toThrow(/received null/);
   });
 });
 

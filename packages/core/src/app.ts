@@ -1,23 +1,26 @@
 // @celsian/core, CelsianApp: hook-based server with plugin encapsulation
 
-import { fromSchema, type InferOutput, type StandardSchema } from "@celsian/schema";
+import { coerceToSchema, fromSchema, type InferOutput, type StandardSchema } from "@celsian/schema";
 import { parseBody } from "./body-parser.js";
 import { EncapsulationContext, type ScopeRegistry } from "./context.js";
-import { parseCookies } from "./cookie.js";
 import { type CronJob, CronScheduler } from "./cron.js";
-import { handleError as handleErrorFn } from "./error-handler.js";
+import { handleError as handleErrorFn, reportHookError } from "./error-handler.js";
 import { assertPlugin, CelsianError, HttpError, ValidationError, wrapNonError } from "./errors.js";
-import { fastResponse, getFastPayload, peekHeaders } from "./fast-response.js";
-import { runHooks, runHooksFireAndForget, runOnSendHooks } from "./hooks.js";
+import { defersResponseBody, fastResponse, getFastPayload, peekHeaders } from "./fast-response.js";
+import { isThenable, runHooks, runHooksFireAndForget, runHooksSyncFirst, runOnSendHooksSyncFirst } from "./hooks.js";
 import { createInject, type InjectOptions } from "./inject.js";
 import { createLogger, generateRequestId, type Logger } from "./logger.js";
+import { contentTypeParserKey, isJsonMediaType, mediaTypeEssence } from "./media-type.js";
 import { MemoryQueue, type QueueBackend } from "./queue.js";
-import { createReply, replyCookies } from "./reply.js";
+import { createReply, replyCookies, replyDefersBody, replySentResponse } from "./reply.js";
 import {
   applyForwardedAuthority,
   buildRequest,
   buildRequestFast,
+  type DeferredSignal,
+  deferTimeoutSignal,
   type ForwardedTrustOptions,
+  LAZY_COOKIES,
   remoteAddressFromServeContext,
   resolveClientIp,
   setRemoteAddress,
@@ -26,6 +29,7 @@ import { mergeReplyIntoResponse } from "./response-merge.js";
 import { resolveResponseSchema } from "./response-schema.js";
 import { Router } from "./router.js";
 import { createEnqueue, type TaskDefinition, TaskRegistry, TaskWorker, type TaskWorkerOptions } from "./task.js";
+import { TimeoutQueue } from "./timeout-queue.js";
 import {
   type CelsianAppOptions,
   type CelsianReply,
@@ -33,9 +37,11 @@ import {
   type ExtractRouteParams,
   type HookHandler,
   type HookName,
+  type InferParams,
   type InferQuery,
   type InternalRoute,
   type OnErrorHandler,
+  OPENAPI_DOCUMENT,
   type PluginContext,
   type PluginFunction,
   type PluginOptions,
@@ -43,6 +49,7 @@ import {
   ROUTE_SCOPE,
   type RouteHandler,
   type RouteManifestEntry,
+  type RouteMatch,
   type RouteMethod,
   type RouteOptions,
   type RouteSchemaOptions,
@@ -65,6 +72,45 @@ function prefixCoversPath(prefix: string, pathname: string): boolean {
   return pathname === base || pathname.startsWith(`${base}/`);
 }
 
+/**
+ * The answer to HEAD: `response`'s status and headers, no body. The body the
+ * route built is cancelled rather than dropped. Nobody else will read it, and
+ * a stream left unread keeps its producer running: an SSE channel stayed open
+ * for good, never ran `onClose`, queued every later frame and stayed in its
+ * hub. A fast response's body is already-serialized bytes, so it is skipped.
+ */
+function headResponse(response: Response): Response {
+  if (getFastPayload(response) === undefined) {
+    const body = response.body;
+    if (body !== null && !body.locked) void body.cancel().catch(() => {});
+  }
+  return new Response(null, { status: response.status, headers: response.headers });
+}
+
+/**
+ * Run one early-exit hook phase (onRequest, preParsing, preValidation,
+ * preHandler): the response a hook answered with, merged with the reply, or
+ * null to continue. Synchronous while the hooks are (see runHooksSyncFirst).
+ */
+function hookPhase(
+  hooks: HookHandler[],
+  request: CelsianRequest,
+  reply: CelsianReply,
+): Response | null | Promise<Response | null> {
+  if (hooks.length === 0) return null;
+  const answer = runHooksSyncFirst(hooks, request, reply);
+  if (answer === null) return null;
+  if (answer instanceof Response) return mergeReplyIntoResponse(answer, reply, null);
+  return mergeWhenSettled(answer, reply);
+}
+
+// Separate from hookPhase on purpose: a closure over `reply` inside hookPhase
+// makes V8 allocate a context on every call, hooks or not (about 150 bytes per
+// request across the four phases).
+async function mergeWhenSettled(answer: Promise<Response | null>, reply: CelsianReply): Promise<Response | null> {
+  const response = await answer;
+  return response === null ? null : mergeReplyIntoResponse(response, reply, null);
+}
 /**
  * The main application class. Provides routing, hooks, plugins, task queues, cron,
  * WebSocket, and request handling -- all built on Web Standard APIs.
@@ -92,7 +138,7 @@ export class CelsianApp {
     "content-type": "application/json; charset=utf-8",
   };
 
-  private router = new Router();
+  private readonly router: Router;
   private rootContext: EncapsulationContext;
   private pluginContext: PluginContext;
   /** Shared registry that resolves every route's hook chain from its context chain. */
@@ -113,9 +159,7 @@ export class CelsianApp {
 
   // Custom handlers
   private notFoundHandler: RouteHandler | null = null;
-  private errorHandler:
-    | ((error: Error, request: CelsianRequest, reply: CelsianReply) => Response | Promise<Response>)
-    | null = null;
+  private errorHandler: OnErrorHandler | null = null;
 
   // Custom content-type parsers
   private contentTypeParsers = new Map<string, (request: Request) => Promise<unknown>>();
@@ -134,6 +178,7 @@ export class CelsianApp {
   private readonly hasLogger: boolean;
   private readonly cachedBodyLimit: number;
   private readonly cachedRequestTimeout: number;
+  private readonly timeouts = new TimeoutQueue<DeferredSignal>();
   private readonly responseValidationEnabled: boolean;
 
   // True when the user supplied no logger and we fell back to the silent no-op.
@@ -141,6 +186,7 @@ export class CelsianApp {
   private readonly usingNoopLogger: boolean;
 
   constructor(private options: CelsianAppOptions = {}) {
+    this.router = new Router(options.router);
     this.rootContext = new EncapsulationContext(null, options.prefix ?? "", this.router);
     this.pluginContext = this.rootContext.toPluginContext();
     this.scopes = this.rootContext.scopes;
@@ -213,7 +259,9 @@ export class CelsianApp {
    * handler: overload resolution picks the first match, and the untyped
    * `RouteOptions` signature would otherwise always win and erase the inference.
    */
-  route<TBody, TQuery, TUrl extends string>(options: TypedRouteOptions<TBody, TQuery, TUrl>): void;
+  route<TBody, TQuery, TUrl extends string, TParamsSchema = undefined>(
+    options: TypedRouteOptions<TBody, TQuery, TUrl, InferParams<TUrl, TParamsSchema>, TParamsSchema>,
+  ): void;
   route(options: RouteOptions): void;
   route(options: RouteOptions | TypedRouteOptions): void {
     this.pluginContext.route(options as RouteOptions);
@@ -221,15 +269,15 @@ export class CelsianApp {
 
   // Overloaded route methods: (path, handler) and (path, options, handler)
   get<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  get<T extends string, TBody, TQuery>(
+  get<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  get<T extends string, TBody, TQuery>(
+  get<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
   get<T extends string>(
@@ -245,15 +293,15 @@ export class CelsianApp {
   }
 
   post<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  post<T extends string, TBody, TQuery>(
+  post<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  post<T extends string, TBody, TQuery>(
+  post<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
   post<T extends string>(
@@ -269,15 +317,15 @@ export class CelsianApp {
   }
 
   put<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  put<T extends string, TBody, TQuery>(
+  put<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  put<T extends string, TBody, TQuery>(
+  put<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
   put<T extends string>(
@@ -293,15 +341,15 @@ export class CelsianApp {
   }
 
   patch<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  patch<T extends string, TBody, TQuery>(
+  patch<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  patch<T extends string, TBody, TQuery>(
+  patch<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
   patch<T extends string>(
@@ -317,15 +365,15 @@ export class CelsianApp {
   }
 
   delete<T extends string>(url: T, handler: TypedRouteHandler<ExtractRouteParams<T>>): void;
-  delete<T extends string, TBody, TQuery>(
+  delete<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>>,
-    handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>,
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema>,
+    handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>,
   ): void;
-  delete<T extends string, TBody, TQuery>(
+  delete<T extends string, TBody, TQuery, TParamsSchema = undefined>(
     url: T,
-    options: RouteSchemaOptions<TBody, TQuery, ExtractRouteParams<T>> & {
-      handler: TypedSchemaHandler<ExtractRouteParams<T>, InferOutput<TBody>, InferQuery<TQuery>>;
+    options: RouteSchemaOptions<TBody, TQuery, InferParams<T, TParamsSchema>, TParamsSchema> & {
+      handler: TypedSchemaHandler<InferParams<T, TParamsSchema>, InferOutput<TBody>, InferQuery<TQuery>>;
     },
   ): void;
   delete<T extends string>(
@@ -360,7 +408,7 @@ export class CelsianApp {
       url,
       // Safe cast: at runtime, the request object will have parsedBody/parsedQuery
       // populated by validateRequest before the handler is called
-      handler: resolvedHandler as unknown as RouteHandler,
+      handler: resolvedHandler as RouteHandler,
       schema: opts.schema,
       openapi: opts.openapi,
       onRequest: opts.onRequest,
@@ -396,10 +444,9 @@ export class CelsianApp {
    * - `app.register(plugin)` -- transparent, applies app-wide, already folded
    *   into the root scope;
    * - `app.register(plugin, { prefix: '/api' })` -- encapsulated, so its hooks
-   *   live in a child scope the root scope cannot see. Returning only the root
-   *   scope (as this used to) meant an identical auth plugin gated
-   *   `ws://host/chat` but let `ws://host/api/chat` through with 101 Switching
-   *   Protocols, an authentication bypass that differed only by prefix.
+   *   live in a child scope the root scope cannot see, so they are collected
+   *   by path. Without that, an auth plugin under `/api` would not gate
+   *   `ws://host/api/chat`.
    *
    * Omitting `pathname` keeps the old root-only behaviour, for callers that
    * cannot say where the upgrade is aimed.
@@ -534,17 +581,19 @@ export class CelsianApp {
     this.notFoundHandler = handler;
   }
 
-  /** Set a custom error handler that receives thrown errors before the default handler. */
-  setErrorHandler(
-    handler: (error: Error, request: CelsianRequest, reply: CelsianReply) => Response | Promise<Response>,
-  ): void {
+  /** Set a custom error handler. Returning void defers to onError hooks and the default handler. */
+  setErrorHandler(handler: OnErrorHandler): void {
     this.errorHandler = handler;
   }
 
   // ─── Content-Type Parsers ───
 
   /**
-   * Register a custom body parser for a content-type (exact or prefix match).
+   * Register a custom body parser for a media type. Matching ignores case in
+   * the type/subtype and preserves the spelling and case of parameter text.
+   * Qualified registrations win over unqualified ones. An exact qualified
+   * match wins first, then a qualified prefix ending at a parameter boundary.
+   * Unqualified registrations match by type/subtype prefix in registration order.
    *
    * The app's `bodyLimit` is enforced for custom parsers: the body is pre-read
    * through a capped reader (the request is rejected with a 413 HttpError when
@@ -553,7 +602,7 @@ export class CelsianApp {
    * bytes. Set `bodyLimit: 0` on the app to disable the cap.
    */
   addContentTypeParser(contentType: string, parser: (request: Request) => Promise<unknown>): void {
-    this.contentTypeParsers.set(contentType, parser);
+    this.contentTypeParsers.set(contentTypeParserKey(contentType), parser);
   }
 
   // ─── Task System ───
@@ -808,15 +857,8 @@ export class CelsianApp {
       }
     }
 
-    // The URL the *browser* addressed, not the address this process bound to.
-    // `serve()` builds `request.url` as `http://${bindHost}:${port}`, so without
-    // this the app's own host-sensitive controls (CSRF same-origin, response
-    // cache keys, absolute redirects) all compare against `0.0.0.0`. The
-    // computed value used to be dropped on the floor: it was passed to
-    // `buildRequestFast` as `_fullUrl` and never read.
-    //
-    // Returns `rawUrl` itself when nothing overrides the transport authority,
-    // so the hot path stays allocation-free and `new URL()`-free.
+    // CSRF, response cache keys and redirects need the browser-facing URL.
+    // When the transport authority already matches, reuse `rawUrl`.
     const effectiveUrl = applyForwardedAuthority(rawUrl, authorityStart, authorityEnd, request.headers, this.options);
 
     let match: import("./types.js").RouteMatch | null;
@@ -838,7 +880,7 @@ export class CelsianApp {
         this.rootScope,
       );
       return this.finishMiss(
-        await this.applyOnSend(response, missContext.request, missContext.reply, this.rootScope.onSend),
+        await this.applyOnSend(response, missContext.request, missContext.reply, this.rootScope.onSend, true),
         missContext,
       );
     }
@@ -867,7 +909,10 @@ export class CelsianApp {
         allowed.length > 0 ? this.routeScopeHooks(pathname, allowed) : this.onRequestHooksForPath(pathname);
       const earlyResponse = await runHooks(missHooks, missContext.request, missContext.reply);
       if (earlyResponse)
-        return this.finishMiss(mergeReplyIntoResponse(earlyResponse, missContext.reply, null), missContext);
+        return this.finishMiss(
+          await this.applyOnSend(earlyResponse, missContext.request, missContext.reply, this.rootScope.onSend),
+          missContext,
+        );
 
       if (isMethodMismatch) {
         const r405 = new Response(CelsianApp.METHOD_NOT_ALLOWED_BODY, {
@@ -892,7 +937,10 @@ export class CelsianApp {
             );
           }
           const empty = new Response(null, { status: missContext.reply.sent ? missContext.reply.statusCode : 404 });
-          return this.finishMiss(mergeReplyIntoResponse(empty, missContext.reply, null), missContext);
+          return this.finishMiss(
+            await this.applyOnSend(empty, missContext.request, missContext.reply, this.rootScope.onSend),
+            missContext,
+          );
         } catch (error) {
           if (this.hasLogger) {
             this.log.error("notFound handler error", {
@@ -931,28 +979,19 @@ export class CelsianApp {
     const celsianRequest = buildRequestFast(request, pathname, queryString, match.params, effectiveUrl);
     if (celsianRequest.ip === undefined) celsianRequest.ip = resolveClientIp(request, this.options.clientIp);
 
-    // Apply request decorations (skip loop if none registered)
+    // Apply request decorations (skip loop if none registered). forEach, not
+    // for...of: no [key, value] entry array per decoration per request.
     if (scope.requestDecorations.size > 0) {
-      for (const [key, value] of scope.requestDecorations) {
+      scope.requestDecorations.forEach((value, key) => {
         if (!(key in celsianRequest)) {
-          (celsianRequest as unknown as Record<PropertyKey, unknown>)[key] =
+          (celsianRequest as CelsianRequest & Record<symbol, unknown>)[key] =
             typeof value === "function" ? value() : value;
         }
-      }
+      });
     }
 
-    // Lazy cookie parsing
-    let parsedCookies: Record<string, string> | null = null;
-    Object.defineProperty(celsianRequest, "cookies", {
-      get: () => {
-        if (!parsedCookies) {
-          parsedCookies = parseCookies(request.headers.get("cookie") ?? "");
-        }
-        return parsedCookies;
-      },
-      configurable: true,
-      enumerable: true,
-    });
+    // Lazy cookie parsing, from the source Request's headers
+    Object.defineProperty(celsianRequest, "cookies", LAZY_COOKIES);
 
     // Only generate requestId and child logger when logging is enabled
     if (this.hasLogger) {
@@ -963,15 +1002,15 @@ export class CelsianApp {
 
     // Hand the reply the URL *string* and let it parse lazily, and only if a
     // cookie is actually set. The hot path stays free of a `new URL()` call.
-    const reply = createReply(effectiveUrl, request.headers);
+    const reply = createReply(effectiveUrl, request.headers, defersResponseBody(request));
 
     // Apply reply decorations (skip loop if none registered)
     if (scope.replyDecorations.size > 0) {
-      for (const [key, value] of scope.replyDecorations) {
+      scope.replyDecorations.forEach((value, key) => {
         if (!(key in reply)) {
           (reply as Record<string, unknown>)[key] = typeof value === "function" ? value() : value;
         }
-      }
+      });
     }
 
     // Run lifecycle, inline timeout logic to avoid closure allocation
@@ -986,15 +1025,15 @@ export class CelsianApp {
 
       try {
         let response = await this.runWithTimeout(celsianRequest, reply, match.route, scope, timeout);
-        if (isHead) response = new Response(null, { status: response.status, headers: response.headers });
+        if (isHead) response = headResponse(response);
         const duration = Math.round(performance.now() - start);
         this.log.info("request completed", { method, url: pathname, statusCode: response.status, duration, requestId });
         return this.finish(response, celsianRequest, reply, scope.onResponse);
       } catch (thrown) {
         const error = wrapNonError(thrown);
         let response = await this.handleError(error, celsianRequest, reply, scope);
-        response = await this.applyOnSend(response, celsianRequest, reply, scope.onSend);
-        if (isHead) response = new Response(null, { status: response.status, headers: response.headers });
+        response = await this.applyOnSend(response, celsianRequest, reply, scope.onSend, true);
+        if (isHead) response = headResponse(response);
         const duration = Math.round(performance.now() - start);
         this.log.error("request error", {
           method,
@@ -1010,12 +1049,12 @@ export class CelsianApp {
 
     try {
       let response = await this.runWithTimeout(celsianRequest, reply, match.route, scope, timeout);
-      if (isHead) response = new Response(null, { status: response.status, headers: response.headers });
+      if (isHead) response = headResponse(response);
       return this.finish(response, celsianRequest, reply, scope.onResponse);
     } catch (thrown) {
       let response = await this.handleError(wrapNonError(thrown), celsianRequest, reply, scope);
-      response = await this.applyOnSend(response, celsianRequest, reply, scope.onSend);
-      if (isHead) response = new Response(null, { status: response.status, headers: response.headers });
+      response = await this.applyOnSend(response, celsianRequest, reply, scope.onSend, true);
+      if (isHead) response = headResponse(response);
       return this.finish(response, celsianRequest, reply, scope.onResponse);
     }
   }
@@ -1040,6 +1079,21 @@ export class CelsianApp {
       return routes.filter((r) => r.kind === filter.kind);
     }
     return routes;
+  }
+
+  /**
+   * Inspect routing for a normalized pathname without running request hooks or
+   * handlers. Like HTTP dispatch, HEAD falls back to GET.
+   */
+  inspectRoute(method: RouteMethod, pathname: string): { match: RouteMatch | null; allowedMethods: RouteMethod[] } {
+    const match =
+      this.router.match(method, pathname) ?? (method === "HEAD" ? this.router.match("GET", pathname) : null);
+    return { match, allowedMethods: match ? [] : this.router.allowedMethods(pathname) };
+  }
+
+  /** Return the document routes registered by the OpenAPI plugin. */
+  getOpenAPIRoutes(): InternalRoute[] {
+    return this.getRoutes().filter((route) => OPENAPI_DOCUMENT in route.handler);
   }
 
   /**
@@ -1075,13 +1129,40 @@ export class CelsianApp {
     if (timeout <= 0) {
       return this.runLifecycle(request, reply, route, scope);
     }
-    // Per-request AbortController: exposed as request.signal so handlers can
-    // observe cancellation, and aborted when the timeout fires (in addition to
-    // rejecting with 504) so in-flight work can stop promptly.
+    // request.signal also aborts when the timeout fires (in addition to the
+    // 504) so in-flight work can stop promptly. The timeout must not replace
+    // transport cancellation, including after a handler returns a streaming
+    // response whose producer retains this signal. For the requests handle()
+    // builds, the combined signal is created only if something reads it, and
+    // the app's TimeoutQueue times them all with one timer.
+    const deferred = deferTimeoutSignal(request);
+    if (deferred !== null) {
+      deferred.deadline = TimeoutQueue.deadline(timeout);
+      return this.timeouts.run(deferred, this.runLifecycle(request, reply, route, scope));
+    }
+    const fireAbort = this.combineSignalEagerly(request);
+    return new Promise<Response>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        fireAbort(new HttpError(504, "Gateway Timeout"));
+        reject(new HttpError(504, "Gateway Timeout"));
+      }, timeout);
+      this.runLifecycle(request, reply, route, scope).then(
+        (response) => {
+          clearTimeout(timer);
+          resolve(response);
+        },
+        (error: unknown) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  /** The pre-deferral behaviour, for a request object handle() did not build. */
+  private combineSignalEagerly(request: CelsianRequest): (reason: unknown) => void {
     const controller = new AbortController();
     const incomingSignal = request.signal;
-    // The timeout must not replace transport cancellation, including after a
-    // handler returns a streaming response whose producer retains this signal.
     if (typeof AbortSignal.any === "function") {
       (request as Record<string, unknown>).signal = AbortSignal.any([incomingSignal, controller.signal]);
     } else {
@@ -1097,16 +1178,7 @@ export class CelsianApp {
       }
       (request as Record<string, unknown>).signal = controller.signal;
     }
-    let timer: ReturnType<typeof setTimeout>;
-    return Promise.race([
-      this.runLifecycle(request, reply, route, scope).finally(() => clearTimeout(timer)),
-      new Promise<Response>((_, reject) => {
-        timer = setTimeout(() => {
-          controller.abort(new HttpError(504, "Gateway Timeout"));
-          reject(new HttpError(504, "Gateway Timeout"));
-        }, timeout);
-      }),
-    ]);
+    return (reason) => controller.abort(reason);
   }
 
   private async runLifecycle(
@@ -1115,48 +1187,53 @@ export class CelsianApp {
     route: InternalRoute,
     scope: ResolvedScope,
   ): Promise<Response> {
-    let earlyResponse: Response | null;
+    // Each hook phase below answers synchronously while its hooks do, and is
+    // awaited only when one returned a promise: an unconditional `await` would
+    // cost a microtask per phase on every request.
+    let early: Response | null | Promise<Response | null>;
 
-    // 1. onRequest hooks (skip if empty)
-    if (scope.onRequest.length > 0) {
-      earlyResponse = await runHooks(scope.onRequest, request, reply);
-      if (earlyResponse) return mergeReplyIntoResponse(earlyResponse, reply, null);
-    }
+    // 1. onRequest hooks
+    early = hookPhase(scope.onRequest, request, reply);
+    if (early !== null && !(early instanceof Response)) early = await early;
+    if (early !== null) return this.finishOnSend(early, request, reply, scope.onSend);
 
-    // 2. preParsing hooks (skip if empty)
-    if (scope.preParsing.length > 0) {
-      earlyResponse = await runHooks(scope.preParsing, request, reply);
-      if (earlyResponse) return mergeReplyIntoResponse(earlyResponse, reply, null);
-    }
+    // 2. preParsing hooks
+    early = hookPhase(scope.preParsing, request, reply);
+    if (early !== null && !(early instanceof Response)) early = await early;
+    if (early !== null) return this.finishOnSend(early, request, reply, scope.onSend);
 
-    // 3. Body parsing
-    await this.parseBody(request);
+    // 3. Body parsing. parseBody() reads nothing for GET and HEAD, so they
+    // skip the call and the promise it costs.
+    if (request.method !== "GET" && request.method !== "HEAD") await this.parseBody(request);
 
-    // 4. preValidation hooks (skip if empty)
-    if (scope.preValidation.length > 0) {
-      earlyResponse = await runHooks(scope.preValidation, request, reply);
-      if (earlyResponse) return mergeReplyIntoResponse(earlyResponse, reply, null);
-    }
+    // 4. preValidation hooks
+    early = hookPhase(scope.preValidation, request, reply);
+    if (early !== null && !(early instanceof Response)) early = await early;
+    if (early !== null) return this.finishOnSend(early, request, reply, scope.onSend);
 
     // 5. Schema validation
     if (route.schema) {
       this.validateRequest(request, route.schema);
     }
 
-    // 6. preHandler hooks (skip if empty)
-    if (scope.preHandler.length > 0) {
-      earlyResponse = await runHooks(scope.preHandler, request, reply);
-      if (earlyResponse) return mergeReplyIntoResponse(earlyResponse, reply, null);
-    }
+    // 6. preHandler hooks
+    early = hookPhase(scope.preHandler, request, reply);
+    if (early !== null && !(early instanceof Response)) early = await early;
+    if (early !== null) return this.finishOnSend(early, request, reply, scope.onSend);
 
     // 7. Handler
-    const handlerResult = await route.handler(request, reply);
+    // A handler that answers synchronously is not awaited, which would wrap its
+    // result in a promise only to unwrap it.
+    let handlerResult: unknown = route.handler(request, reply);
+    if (isThenable(handlerResult)) handlerResult = await handlerResult;
     let response: Response;
 
     if (handlerResult instanceof Response) {
       response = handlerResult;
     } else if (reply.sent) {
-      response = new Response(null, { status: reply.statusCode });
+      // `reply.json(x)` (or any send helper) called without `return`: the
+      // handler still chose the answer, so send it rather than an empty body.
+      response = replySentResponse(reply) ?? new Response(null, { status: reply.statusCode });
     } else if (handlerResult !== null && handlerResult !== undefined) {
       // Auto-serialize non-Response return values (strings → text, objects → JSON)
       if (typeof handlerResult === "string") {
@@ -1165,6 +1242,7 @@ export class CelsianApp {
           reply.statusCode || 200,
           { "content-type": "text/plain; charset=utf-8", ...reply.headers },
           replyCookies(reply) as string[],
+          replyDefersBody(reply),
         );
       } else {
         response = fastResponse(
@@ -1172,6 +1250,7 @@ export class CelsianApp {
           reply.statusCode || 200,
           { "content-type": "application/json; charset=utf-8", ...reply.headers },
           replyCookies(reply) as string[],
+          replyDefersBody(reply),
         );
       }
     } else {
@@ -1188,28 +1267,37 @@ export class CelsianApp {
       response = await this.validateResponse(response, handlerResult, route);
     }
 
-    // 9. preSerialization hooks (skip if empty)
+    // 9. Run preSerialization hooks and apply their headers and cookies.
     if (scope.preSerialization.length > 0) {
-      await runHooks(scope.preSerialization, request, reply);
+      const pending = runHooksSyncFirst(scope.preSerialization, request, reply);
+      if (pending !== null && !(pending instanceof Response)) await pending;
+      response = mergeReplyIntoResponse(response, reply, null);
     }
 
     // 10. onSend hooks, the resolved chain already runs root → plugin → route.
     // They are shown the status that will actually be sent.
-    reply.statusCode = response.status;
-    if (scope.onSend.length > 0) {
-      const shown = { ...reply.headers };
-      try {
-        await runOnSendHooks(scope.onSend, request, reply);
-      } catch (err) {
-        this.log.error("onSend hook error", { error: err instanceof Error ? err.message : String(err) });
-        return response;
-      }
-      response = mergeReplyIntoResponse(response, reply, shown);
-    }
+    // A hook that throws fails the request like any other lifecycle error:
+    // handle() sends the error response, through onSend once more.
+    return this.finishOnSend(response, request, reply, scope.onSend);
+  }
 
-    // onResponse runs in `handle()`, once the final response is known, so it
-    // also covers early returns, errors and timeouts.
-    return response;
+  /**
+   * Run the route's onSend chain against a lifecycle response (normal or early
+   * hook short-circuit). Stays synchronous when hooks are empty or synchronous.
+   */
+  private finishOnSend(
+    response: Response,
+    request: CelsianRequest,
+    reply: CelsianReply,
+    onSend: HookHandler[],
+  ): Response | Promise<Response> {
+    const merged = mergeReplyIntoResponse(response, reply, null);
+    reply.statusCode = merged.status;
+    if (onSend.length === 0) return merged;
+    const shown = { ...reply.headers };
+    const pending = runOnSendHooksSyncFirst(onSend, request, reply);
+    if (pending === undefined) return mergeReplyIntoResponse(merged, reply, shown);
+    return pending.then(() => mergeReplyIntoResponse(merged, reply, shown));
   }
 
   private async createMissContext(
@@ -1228,25 +1316,36 @@ export class CelsianApp {
     return { request: celsianRequest, reply };
   }
 
-  /** Run an already-resolved onSend chain against a response built outside the normal lifecycle. */
+  /**
+   * Run an already-resolved onSend chain against a response built outside the
+   * normal lifecycle: a 404 or 405, or an error response (`isError`). A hook
+   * that throws on a normal response turns it into the error response for
+   * that error, which the chain then runs on once more. A hook that throws on
+   * an error response is logged, and that response is sent as it is.
+   */
   private async applyOnSend(
     response: Response,
     request: CelsianRequest,
     reply: CelsianReply,
     hooks: HookHandler[],
+    isError = false,
   ): Promise<Response> {
-    let merged = mergeReplyIntoResponse(response, reply, null);
+    const merged = mergeReplyIntoResponse(response, reply, null);
     reply.statusCode = merged.status;
     if (hooks.length === 0) return merged;
     const shown = { ...reply.headers };
     try {
-      await runOnSendHooks(hooks, request, reply);
-    } catch (err) {
-      this.log.error("onSend hook error", { error: err instanceof Error ? err.message : String(err) });
-      return merged;
+      const pending = runOnSendHooksSyncFirst(hooks, request, reply);
+      if (pending !== undefined) await pending;
+    } catch (thrown) {
+      if (isError) {
+        reportHookError(this.hasLogger ? this.log : null, "onSend hook error", thrown, request);
+        return merged;
+      }
+      const failed = await this.handleError(wrapNonError(thrown), request, reply, this.rootScope);
+      return this.applyOnSend(failed, request, reply, hooks, true);
     }
-    merged = mergeReplyIntoResponse(merged, reply, shown);
-    return merged;
+    return mergeReplyIntoResponse(merged, reply, shown);
   }
 
   /**
@@ -1256,7 +1355,7 @@ export class CelsianApp {
    */
   private finish(response: Response, request: CelsianRequest, reply: CelsianReply, hooks: HookHandler[]): Response {
     reply.statusCode = response.status;
-    if (hooks.length > 0) runHooksFireAndForget(hooks, request, reply, this.log);
+    if (hooks.length > 0) runHooksFireAndForget(hooks, request, reply, this.hasLogger ? this.log : null);
     return response;
   }
 
@@ -1267,7 +1366,7 @@ export class CelsianApp {
 
   private validateRequest(request: CelsianRequest, schema: NonNullable<InternalRoute["schema"]>): void {
     if (schema.body) {
-      const bodySchema: StandardSchema = fromSchema(schema.body);
+      const bodySchema = adapted(schema.body);
       const result = bodySchema.validate(request.parsedBody);
       if (!result.success) {
         throw new ValidationError(result.issues ?? []);
@@ -1275,9 +1374,12 @@ export class CelsianApp {
       request.parsedBody = result.data;
     }
 
+    // Query strings and path params arrive as strings. A JSON Schema (TypeBox)
+    // that declares a number, integer or boolean gets them converted first;
+    // see coerceToSchema.
     if (schema.querystring) {
-      const querySchema: StandardSchema = fromSchema(schema.querystring);
-      const result = querySchema.validate(request.query);
+      const querySchema = adapted(schema.querystring);
+      const result = querySchema.validate(coerceToSchema(request.query, schema.querystring));
       if (!result.success) {
         throw new ValidationError(result.issues ?? []);
       }
@@ -1290,8 +1392,8 @@ export class CelsianApp {
     }
 
     if (schema.params) {
-      const paramsSchema: StandardSchema = fromSchema(schema.params);
-      const result = paramsSchema.validate(request.params);
+      const paramsSchema = adapted(schema.params);
+      const result = paramsSchema.validate(coerceToSchema(request.params, schema.params));
       if (!result.success) {
         throw new ValidationError(result.issues ?? []);
       }
@@ -1322,7 +1424,7 @@ export class CelsianApp {
       payload = handlerResult;
     } else {
       // The handler built its own Response (reply.json(...), reply.send(...)).
-      if (!(peekHeaders(response).get("content-type") ?? "").includes("json")) return response;
+      if (!isJsonMediaType(mediaTypeEssence(peekHeaders(response).get("content-type")))) return response;
 
       // Only a body that was already serialized in memory may be read here.
       // `response.clone().json()` looks harmless but it TEES the body stream and
@@ -1369,6 +1471,19 @@ export class CelsianApp {
   ): Promise<Response> {
     return handleErrorFn(error, request, reply, this.errorHandler, scope.onError, this.hasLogger ? this.log : null);
   }
+}
+
+/** The validator for each route schema, built once per schema object. */
+const ADAPTED = new WeakMap<object, StandardSchema>();
+
+function adapted(schema: unknown): StandardSchema {
+  if (schema === null || typeof schema !== "object") return fromSchema(schema);
+  let validator = ADAPTED.get(schema);
+  if (validator === undefined) {
+    validator = fromSchema(schema);
+    ADAPTED.set(schema, validator);
+  }
+  return validator;
 }
 
 /**

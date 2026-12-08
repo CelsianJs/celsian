@@ -20,7 +20,8 @@ async function statuses(
 ): Promise<number[]> {
   const result: number[] = [];
   for (let i = 0; i < n; i++) {
-    result.push((await app.inject({ url: "/api", headers: headers(i) })).status);
+    // The peer is one of the declared proxies, so the header is evidence.
+    result.push((await app.inject({ url: "/api", remoteAddress: "10.0.0.9", headers: headers(i) })).status);
   }
   return result;
 }
@@ -131,7 +132,7 @@ describe("the bucket key is the canonical address, not raw header text (M-2)", (
       trustedProxies: ["10.0.0.0/8"],
       trustXRealIp: true,
     });
-    const seen = await statuses(app, SPELLINGS.length, (i) => ({ "x-real-ip": SPELLINGS[i]! }));
+    const seen = await statuses(app, SPELLINGS.length, (i) => ({ "x-real-ip": SPELLINGS[i] ?? "" }));
     expect(seen).toEqual([200, 200, 200, 429, 429, 429]);
   });
 });

@@ -2,7 +2,7 @@
 
 import { fromSchema, type StandardSchema } from "@celsian/schema";
 import { isStatusKeyedResponseMap } from "../response-schema.js";
-import type { InternalRoute, PluginFunction } from "../types.js";
+import { type InternalRoute, OPENAPI_DOCUMENT, type PluginFunction, type RouteHandler } from "../types.js";
 
 export interface OpenAPIOptions {
   title?: string;
@@ -49,7 +49,8 @@ const SWAGGER_UI: SwaggerUIAssets = {
   cssIntegrity: "sha384-wxLW6kwyHktdDGr6Pv1zgm/VGJh99lfUbzSn6HNHBENZlCN7W602k9VkGdxuFvPn",
 };
 
-interface OpenAPISpec {
+/** An OpenAPI 3.1 document, as served by the {@link openapi} plugin. */
+export interface OpenAPIDocument {
   openapi: string;
   info: { title: string; version: string; description?: string };
   servers?: Array<{ url: string; description?: string }>;
@@ -75,15 +76,8 @@ function extractJsonSchema(schema: unknown): Record<string, unknown> | null {
     return s.toJsonSchema() as Record<string, unknown>;
   }
 
-  // Try the adapters BEFORE any structural guess. `fromSchema` recognizes
-  // TypeBox (by its Kind symbol), Zod, Valibot, and plain JSON Schema object
-  // schemas, and converts each one properly.
-  //
-  // Order matters: a `"type" in s` shortcut used to run first, and every
-  // Valibot schema natively carries `type: "object"`, so Valibot routes shipped
-  // their raw internal AST (`kind`, `expects`, `entries`, `~standard`) into the
-  // document verbatim. That is not JSON Schema, and Swagger UI rendered it as
-  // an empty model.
+  // Detect known schema libraries before falling back to structural JSON Schema.
+  // Valibot schemas also carry a `type` field, but need to be converted.
   try {
     const wrapped: StandardSchema = fromSchema(s);
     return wrapped.toJsonSchema() as Record<string, unknown>;
@@ -156,9 +150,8 @@ function toOpenAPIPath(url: string): string {
  * Derive a tag from a URL path (first meaningful segment).
  */
 function deriveTag(url: string): string {
-  const segments = url.split("/").filter(Boolean);
-  if (segments.length === 0) return "default";
-  const first = segments[0]!;
+  const first = url.split("/").filter(Boolean)[0];
+  if (!first) return "default";
   // Skip param/wildcard segments
   if (first.startsWith(":") || first.startsWith("*") || first.startsWith("{")) {
     return "default";
@@ -200,16 +193,8 @@ function responseObject(description: string, responseSchema: unknown): Record<st
 /**
  * Turn a route's `schema.response` into the OpenAPI `responses` object.
  *
- * `schema.response` has two accepted spellings (see `resolveResponseSchema` in
- * `response-schema.ts`): the status-keyed map `{ 200: schema }` and a bare
- * schema applied to 2xx. This used to iterate `Object.entries()` over whichever
- * one it got, so a bare Zod schema enumerated the Zod INSTANCE'S OWN METHODS as
- * status codes and emitted ~29 responses called `spa`, `_def`, `parse`,
- * `safeParse`, `refine`, and so on. That is not a valid OpenAPI document.
- *
- * `isStatusKeyedResponseMap` is the same guard the runtime validator uses, so
- * the document and the enforcement can no longer disagree about which spelling
- * a route used.
+ * Share the runtime validator's distinction between a status-keyed response
+ * map and a bare schema for successful responses.
  */
 function buildResponses(response: unknown): Record<string, unknown> {
   const fallback: Record<string, unknown> = { "200": { description: "Successful response" } };
@@ -249,10 +234,22 @@ function mergeParameters(parameters: Array<Record<string, unknown>>): Array<Reco
   return [...merged.values()];
 }
 
-function generateSpec(routes: InternalRoute[], options: OpenAPIOptions): OpenAPISpec {
+/**
+ * Build the OpenAPI 3.1 document for `routes`, exactly as the {@link openapi}
+ * plugin serves it. Exposed for tooling (`celsian openapi`) that needs the
+ * document without a running server or without the plugin registered. Only
+ * the document fields of `options` (title, version, description, servers,
+ * securitySchemes) are read.
+ */
+export function generateOpenAPISpec(routes: InternalRoute[], options: OpenAPIOptions = {}): OpenAPIDocument {
+  return generateSpec(routes, options);
+}
+
+function generateSpec(routes: InternalRoute[], options: OpenAPIOptions): OpenAPIDocument {
   const paths: Record<string, Record<string, unknown>> = {};
 
   for (const route of routes) {
+    if (route.openapi?.hidden === true) continue;
     const openAPIPath = toOpenAPIPath(route.url);
     const method = route.method.toLowerCase();
 
@@ -316,7 +313,7 @@ function generateSpec(routes: InternalRoute[], options: OpenAPIOptions): OpenAPI
     (paths[openAPIPath] as Record<string, unknown>)[method] = operation;
   }
 
-  const spec: OpenAPISpec = {
+  const spec: OpenAPIDocument = {
     openapi: "3.1.0",
     info: {
       title: options.title ?? "CelsianJS API",
@@ -386,27 +383,29 @@ export function openapi(options: OpenAPIOptions = {}): PluginFunction {
   const uiPath = options.uiPath ?? "/docs";
 
   return function openapiPlugin(app) {
-    // Serve the OpenAPI JSON spec
+    const serveDocument: RouteHandler = (_request, reply) => {
+      // Generate lazily so routes registered after the plugin are included.
+      const spec = generateSpec(app.getRoutes(), options);
+      return reply.header("content-type", "application/json; charset=utf-8").send(JSON.stringify(spec, null, 2));
+    };
+    Object.assign(serveDocument, { [OPENAPI_DOCUMENT]: true });
     app.route({
       method: "GET",
       url: jsonPath,
-      handler(_request, reply) {
-        // Lazily generate the spec at request time so all routes are registered
-        const routes = app.getRoutes().filter((r) => r.url !== jsonPath && r.url !== uiPath);
-        const spec = generateSpec(routes, options);
-        return reply.header("content-type", "application/json; charset=utf-8").send(JSON.stringify(spec, null, 2));
-      },
+      openapi: { hidden: true },
+      handler: serveDocument,
     });
 
-    // Serve the Swagger UI HTML page
     if (options.ui === false) return;
     const assets = options.swaggerUi ?? SWAGGER_UI;
     app.route({
       method: "GET",
       url: uiPath,
+      openapi: { hidden: true },
       handler(_request, reply) {
         const title = options.title ?? "CelsianJS API";
-        return reply.html(swaggerHTML(jsonPath, title, assets));
+        const documentUrl = app.getRoutes().find((route) => route.handler === serveDocument)?.url ?? jsonPath;
+        return reply.html(swaggerHTML(documentUrl, title, assets));
       },
     });
   };

@@ -23,8 +23,14 @@ await app.register(jwt({
 const token = await app.jwt.sign({ sub: 'user-1' });   // expires in 15m by default
 const payload = await app.jwt.verify(token);
 
-app.addHook('preHandler', createJWTGuard());
+app.addHook('onRequest', createJWTGuard());
 ```
+
+Register the guard as `onRequest`, globally, in a scope, or per route
+(`{ onRequest: guard }`). That hook runs before the body is read and
+validated, so an anonymous request gets 401. A `preHandler` guard runs after
+validation: an anonymous request with a bad body would get a 400 that lists the
+schema's fields instead.
 
 ## Claim verification
 
@@ -41,6 +47,11 @@ including one minted by a different service that happens to share the secret
 | `clockTolerance` | Skew allowance, e.g. `'30s'`. |
 | `maxTokenAge` | Maximum age since `iat`, e.g. `'1h'`. |
 | `algorithms` | Allowed signature algorithms. Always pinned; never inferred from the token header. |
+| `allowWeakSecret` | Accept an HS* `secret` shorter than 32 bytes in production. Default `false`. |
+
+## Secret length
+
+An HS* `secret` must be at least 32 bytes of random data (RFC 7518 section 3.2); a shorter one can be brute-forced offline from a captured token. In production (`NODE_ENV` or `CELSIAN_ENV` is `production`), `jwt()` and `createJWTGuard()` throw for a shorter secret unless you pass `allowWeakSecret: true`. Elsewhere they print a warning. Generate a secret with `node -e "console.log(crypto.randomBytes(32).toString('hex'))"`.
 
 ## Expiration
 
@@ -70,13 +81,13 @@ const tenantB = jwt({ secret: process.env.TENANT_B_SECRET!, issuer: 'tenant-b' }
 
 await app.register(async (t) => {
   await t.register(tenantA, { encapsulate: false });
-  t.addHook('preHandler', tenantA.guard());          // bound to tenant A
+  t.addHook('onRequest', tenantA.guard());          // bound to tenant A
   t.get('/me', handler);
 }, { prefix: '/tenant-a' });
 
 await app.register(async (t) => {
   await t.register(tenantB, { encapsulate: false });
-  t.addHook('preHandler', tenantB.guard());          // bound to tenant B
+  t.addHook('onRequest', tenantB.guard());          // bound to tenant B
   t.get('/me', handler);
 }, { prefix: '/tenant-b' });
 ```
@@ -110,7 +121,7 @@ await app.register(tenantB);                       // no prefix: app-wide
 // Throws: /a lies inside BOTH realms. Before this fix it authenticated against
 // whichever realm registered LAST, so tenant B's token was accepted here and
 // tenant A's own users were rejected.
-app.get('/a', { preHandler: createJWTGuard() }, handler);
+app.get('/a', { onRequest: createJWTGuard() }, handler);
 ```
 
 **Case 2, the route lies inside no realm at all.**
@@ -120,14 +131,14 @@ await app.register(tenantA, { prefix: '/tenant-a' });
 await app.register(tenantB, { prefix: '/tenant-b' });
 
 // Throws: this route belongs to no realm and there are two to choose from.
-app.get('/root', { preHandler: createJWTGuard() }, handler);
+app.get('/root', { onRequest: createJWTGuard() }, handler);
 ```
 
 Either way, say which realm you mean:
 
 ```typescript
-app.get('/root', { preHandler: tenantA.guard() }, handler);
-app.get('/root', { preHandler: createJWTGuard({ secret: TENANT_A_SECRET }) }, handler);
+app.get('/root', { onRequest: tenantA.guard() }, handler);
+app.get('/root', { onRequest: createJWTGuard({ secret: TENANT_A_SECRET }) }, handler);
 ```
 
 Or give each realm its own prefix so exactly one realm covers each route.

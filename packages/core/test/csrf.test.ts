@@ -92,7 +92,7 @@ describe("CSRF middleware", () => {
     // Extract the token value from the cookie
     const tokenMatch = setCookie.match(/_csrf=([^;]+)/);
     expect(tokenMatch).toBeTruthy();
-    const token = decodeURIComponent(tokenMatch![1]);
+    const token = decodeURIComponent(tokenMatch?.[1] ?? "");
 
     // Now POST with matching token
     const postRes = await app.inject({
@@ -153,7 +153,8 @@ describe("CSRF middleware", () => {
     expect(setCookie).toContain("my-csrf=");
 
     const tokenMatch = setCookie.match(/my-csrf=([^;]+)/);
-    const token = decodeURIComponent(tokenMatch![1]);
+    expect(tokenMatch).toBeTruthy();
+    const token = decodeURIComponent(tokenMatch?.[1] ?? "");
 
     // POST with custom header name should succeed
     const postRes = await app.inject({

@@ -20,13 +20,17 @@ app.ws("/ok", {
 });
 
 if (mode === "conversion") {
+  // The adapter builds the Web Request from Headers (and, eagerly or lazily,
+  // a Request). Whichever it constructs first fails, once.
   const OriginalRequest = globalThis.Request;
-  globalThis.Request = new Proxy(OriginalRequest, {
-    construct() {
-      globalThis.Request = OriginalRequest;
-      throw new TypeError("request conversion failed");
-    },
-  });
+  const OriginalHeaders = globalThis.Headers;
+  const fail = () => {
+    globalThis.Request = OriginalRequest;
+    globalThis.Headers = OriginalHeaders;
+    throw new TypeError("request conversion failed");
+  };
+  globalThis.Request = new Proxy(OriginalRequest, { construct: fail });
+  globalThis.Headers = new Proxy(OriginalHeaders, { construct: fail });
 }
 if (mode === "static-write") {
   const original = ServerResponse.prototype.setHeader;

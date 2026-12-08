@@ -1,4 +1,5 @@
 import { CELSIAN_VERSION } from "../versions.js";
+import { agentsMd, CLAUDE_MD } from "./agents.js";
 
 export const bunTemplate = {
   "package.json": JSON.stringify(
@@ -41,6 +42,8 @@ test('GET /health', async () => {
 });
 `,
   ".gitignore": "node_modules/\n.env\n",
+  "AGENTS.md": agentsMd("bun"),
+  "CLAUDE.md": CLAUDE_MD,
   "README.md": `# {{name}}
 
 Install dependencies with \`bun install\`, then run \`bun run dev\`.

@@ -361,7 +361,7 @@ describe("cache key hygiene", () => {
 
     const keys = await store.keys();
     expect(keys.length).toBe(1);
-    expect(keys[0]!.length).toBeLessThanOrEqual(64);
+    expect(keys[0]?.length).toBeLessThanOrEqual(64);
     store.destroy();
   });
 
@@ -499,7 +499,7 @@ describe("session store integrity", () => {
     expect(cookieHeader).toContain(encodeURIComponent(customId));
 
     const restored = await sessions.fromRequest(
-      new Request("https://app.example/", { headers: { cookie: cookieHeader.split(";")[0]! } }),
+      new Request("https://app.example/", { headers: { cookie: cookieHeader.split(";")[0] ?? "" } }),
     );
     expect(restored.id).toBe(customId);
     expect(restored.get("user")).toBe("alice");

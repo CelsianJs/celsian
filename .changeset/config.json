@@ -8,6 +8,7 @@
       "create-celsian",
       "@celsian/core",
       "@celsian/cli",
+      "@celsian/mcp",
       "@celsian/schema",
       "@celsian/rpc",
       "@celsian/cache",

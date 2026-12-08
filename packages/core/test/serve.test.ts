@@ -1,12 +1,12 @@
 // @celsian/core -- serve() tests: listen race, real bound port, WS + loopback warnings (CORE-01/07/08)
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { serve } from "../src/serve.js";
 
 describe("serve (Node)", () => {
-  let logSpy: ReturnType<typeof vi.spyOn>;
-  let warnSpy: ReturnType<typeof vi.spyOn>;
+  let logSpy: MockInstance<typeof console.log>;
+  let warnSpy: MockInstance<typeof console.warn>;
 
   beforeEach(() => {
     logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -36,11 +36,12 @@ describe("serve (Node)", () => {
     try {
       // onReady must have fired by the time serve() resolves, with the REAL port
       expect(readyInfo).toBeDefined();
-      expect(readyInfo!.port).toBeGreaterThan(0);
-      expect(readyInfo!.host).toBe("127.0.0.1");
+      if (!readyInfo) throw new Error("Expected onReady info");
+      expect(readyInfo.port).toBeGreaterThan(0);
+      expect(readyInfo.host).toBe("127.0.0.1");
 
       // No ECONNREFUSED race: connect immediately after serve() resolves
-      const res = await fetch(`http://127.0.0.1:${readyInfo!.port}/ping`);
+      const res = await fetch(`http://127.0.0.1:${readyInfo.port}/ping`);
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ pong: true });
     } finally {
@@ -132,13 +133,15 @@ describe("serve (Node)", () => {
   });
 
   it("warns that WebSocket routes are not supported on Bun (CORE-07)", async () => {
-    vi.stubGlobal("Bun", { serve: () => ({ stop: () => {} }) });
+    vi.stubGlobal("Bun", { serve: () => ({ port: 12345, stop: () => {} }) });
 
     const app = createApp();
     app.ws("/chat", { message: () => {} });
 
-    const { close } = await serve(app, { port: 0, host: "127.0.0.1" });
+    const onReady = vi.fn();
+    const { close } = await serve(app, { port: 0, host: "127.0.0.1", onReady });
     try {
+      expect(onReady).toHaveBeenCalledWith({ port: 12345, host: "127.0.0.1" });
       const bunWarnings = warnSpy.mock.calls.map((c) => String(c[0])).filter((m) => m.includes("not supported on Bun"));
       expect(bunWarnings.length).toBe(1);
     } finally {
@@ -191,8 +194,9 @@ describe("serve (Node)", () => {
       },
     });
     try {
-      expect(readyInfo!.host).toBe("127.0.0.1");
-      const res = await fetch(`http://127.0.0.1:${readyInfo!.port}/x`);
+      if (!readyInfo) throw new Error("Expected onReady info");
+      expect(readyInfo.host).toBe("127.0.0.1");
+      const res = await fetch(`http://127.0.0.1:${readyInfo.port}/x`);
       expect(res.status).toBe(200);
     } finally {
       await close();

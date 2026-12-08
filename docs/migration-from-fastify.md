@@ -214,7 +214,9 @@ app.post("/users", {
   },
 }, async (req) => {
   // Validated body is on req.parsedBody (typed as { name: string; email: string }).
-  // The raw, unparsed Web Request body stream is req.body.
+  // req.body is the Web Request body stream. Once Celsian has parsed the body it is
+  // already read (req.bodyUsed is true); for a content type Celsian does not parse,
+  // it is unread.
   return createUser(req.parsedBody);
 });
 ```
@@ -328,7 +330,7 @@ app.register(jwt({ secret: "supersecret" }));
 
 const guard = createJWTGuard();
 
-app.get("/protected", { preHandler: [guard] }, async (req) => {
+app.get("/protected", { onRequest: [guard] }, async (req) => {
   return { user: req.user }; // typed via declaration merging
 });
 ```

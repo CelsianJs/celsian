@@ -16,19 +16,16 @@ describe("HookStore", () => {
     expect(store.onError).toEqual([]);
   });
 
-  it("should clone hook store (shallow)", () => {
+  it("copies all hook arrays while keeping handler references", () => {
     const store = createHookStore();
-    const handler = () => {};
-    store.onRequest.push(handler as any);
+    const names = Object.keys(store) as Array<keyof typeof store>;
+    for (const name of names) store[name].push(() => {});
 
     const clone = cloneHookStore(store);
-    expect(clone.onRequest).toHaveLength(1);
-    expect(clone.onRequest[0]).toBe(handler);
-
-    // Modifying clone shouldn't affect original
-    clone.onRequest.push((() => {}) as any);
-    expect(store.onRequest).toHaveLength(1);
-    expect(clone.onRequest).toHaveLength(2);
+    for (const name of names) {
+      expect(clone[name], name).toEqual(store[name]);
+      expect(clone[name], name).not.toBe(store[name]);
+    }
   });
 });
 
@@ -47,7 +44,7 @@ describe("runHooks", () => {
       },
     ];
 
-    const result = await runHooks(hooks as any[], makeRequest(), createReply());
+    const result = await runHooks(hooks, makeRequest(), createReply());
     expect(result).toBeNull();
     expect(order).toEqual([1, 2, 3]);
   });
@@ -67,7 +64,7 @@ describe("runHooks", () => {
       },
     ];
 
-    const result = await runHooks(hooks as any[], makeRequest(), createReply());
+    const result = await runHooks(hooks, makeRequest(), createReply());
     expect(result).toBeInstanceOf(Response);
     expect(result?.status).toBe(401);
     expect(order).toEqual([1, 2]);
@@ -84,7 +81,7 @@ describe("runHooksFireAndForget", () => {
     ];
 
     expect(() => {
-      runHooksFireAndForget(hooks as any[], makeRequest(), createReply());
+      runHooksFireAndForget(hooks, makeRequest(), createReply());
     }).not.toThrow();
   });
 });

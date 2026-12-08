@@ -2,6 +2,7 @@
 
 import type { CelsianApp } from "@celsian/core";
 import { CelsianError, setRemoteAddress } from "@celsian/core";
+import { runCronJobs, selectCronJobs, unmatchedTriggerWarning } from "@celsian/core/internal/platform";
 
 /**
  * Cloudflare Workers environment bindings (KV, D1, R2, etc.)
@@ -39,9 +40,15 @@ export interface CloudflareWorkerExport {
   scheduled: (controller: ScheduledController, env: CloudflareEnv, ctx: ExecutionContext) => Promise<void>;
 }
 
-/** Normalize a cron expression for comparison (collapse whitespace). */
-function normalizeCron(expr: string): string {
-  return expr.trim().replace(/\s+/g, " ");
+/** Options for {@link createCloudflareHandler}. */
+export interface CloudflareHandlerOptions {
+  /**
+   * Run every `app.cron()` job when a Cron Trigger fires with a schedule no job
+   * has. Off by default: a `*\/5 * * * *` trigger would otherwise run a daily
+   * job every five minutes. Turn it on only when one trigger deliberately
+   * drives jobs registered with other schedules.
+   */
+  runAllCronJobsOnUnmatchedTrigger?: boolean;
 }
 
 /**
@@ -51,8 +58,9 @@ function normalizeCron(expr: string): string {
  *
  * The returned object includes a `scheduled` handler that bridges
  * Cloudflare Cron Triggers to `app.cron()` jobs: jobs whose schedule matches
- * the firing trigger's cron expression run; if no job matches (e.g. a single
- * trigger drives all jobs), every registered job runs.
+ * the firing trigger's cron expression run. When none matches, nothing runs
+ * and a warning names the registered schedules (see
+ * {@link CloudflareHandlerOptions.runAllCronJobsOnUnmatchedTrigger}).
  *
  * @example
  * ```ts
@@ -61,13 +69,17 @@ function normalizeCron(expr: string): string {
  * // wrangler.toml: [triggers] crons = ["0 3 * * *"]
  * ```
  */
-export function createCloudflareHandler(app: CelsianApp): CloudflareWorkerExport {
+export function createCloudflareHandler(
+  app: CelsianApp,
+  options: CloudflareHandlerOptions = {},
+): CloudflareWorkerExport {
   return {
     async fetch(request: Request, env: CloudflareEnv, ctx: ExecutionContext): Promise<Response> {
       try {
         // Attach Cloudflare env and ctx to request for handler access
-        (request as unknown as Record<string, unknown>).env = env;
-        (request as unknown as Record<string, unknown>).ctx = ctx;
+        const slots = request as Request & { env?: CloudflareEnv; ctx?: ExecutionContext };
+        slots.env = env;
+        slots.ctx = ctx;
         // A Worker never sees a socket. Cloudflare's edge sets CF-Connecting-IP
         // to the client address and overwrites any value the client sent, so it
         // is the peer address here, and only here.
@@ -75,10 +87,13 @@ export function createCloudflareHandler(app: CelsianApp): CloudflareWorkerExport
         return await app.handle(request);
       } catch (error) {
         console.error("[celsian] Unhandled error in Cloudflare handler:", error);
-        return new Response(JSON.stringify({ error: "Internal Server Error", statusCode: 500 }), {
-          status: 500,
-          headers: { "content-type": "application/json; charset=utf-8" },
-        });
+        return new Response(
+          JSON.stringify({ error: "Internal Server Error", statusCode: 500, code: "INTERNAL_SERVER_ERROR" }),
+          {
+            status: 500,
+            headers: { "content-type": "application/json; charset=utf-8" },
+          },
+        );
       }
     },
 
@@ -89,22 +104,14 @@ export function createCloudflareHandler(app: CelsianApp): CloudflareWorkerExport
         return;
       }
 
-      const trigger = controller?.cron ? normalizeCron(controller.cron) : "";
-      const matching = trigger ? jobs.filter((job) => normalizeCron(job.schedule) === trigger) : [];
-      // No exact match (or no trigger expression): run all registered jobs
-      const toRun = matching.length > 0 ? matching : jobs;
+      const trigger = controller?.cron || undefined;
+      const toRun = selectCronJobs(jobs, trigger, options.runAllCronJobsOnUnmatchedTrigger);
+      if (toRun.length === 0) {
+        console.warn(unmatchedTriggerWarning(trigger ?? "", jobs));
+        return;
+      }
 
-      // async wrapper so synchronously-throwing handlers are captured too
-      const results = await Promise.allSettled(toRun.map(async (job) => job.handler()));
-
-      const failures: string[] = [];
-      results.forEach((result, i) => {
-        if (result.status === "rejected") {
-          const jobName = toRun[i]?.name ?? "unknown";
-          failures.push(jobName);
-          console.error(`[celsian] Cron job "${jobName}" failed:`, result.reason);
-        }
-      });
+      const { failed: failures } = await runCronJobs(toRun);
 
       // Surface failures so Cloudflare marks the invocation as failed
       if (failures.length > 0) {
@@ -113,3 +120,5 @@ export function createCloudflareHandler(app: CelsianApp): CloudflareWorkerExport
     },
   };
 }
+
+export default createCloudflareHandler;

@@ -3,7 +3,6 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const requiredPrivateNames = new Set([
-  '@celsian/platform',
   '@celsian/edge-router',
 ]);
 const allowedPublicNames = new Set([
@@ -20,6 +19,7 @@ const allowedPublicNames = new Set([
   '@celsian/compress',
   '@celsian/core',
   '@celsian/jwt',
+  '@celsian/mcp',
   '@celsian/queue-redis',
   '@celsian/rate-limit',
   '@celsian/rpc',

@@ -32,8 +32,7 @@ describe("ProcedureBuilder", () => {
     };
 
     const proc = procedure.input(zodLike).query(async ({ input }) => input);
-    expect(proc.inputSchema).toBeDefined();
-    expect(proc.inputSchema?.validate("test").success).toBe(true);
+    expect(proc.inputSchema?.validate("test")).toMatchObject({ success: true, data: "test" });
   });
 
   it("should add output schema", () => {
@@ -47,19 +46,19 @@ describe("ProcedureBuilder", () => {
     };
 
     const proc = procedure.output(zodLike).query(async () => "test");
-    expect(proc.outputSchema).toBeDefined();
+    expect(proc.outputSchema?.validate("test")).toMatchObject({ success: true, data: "test" });
   });
 
   it("should add middleware", () => {
-    const mw = async ({ next }: { ctx: any; next: () => Promise<unknown> }) => next();
+    const mw = async ({ next }: { ctx: Record<string, unknown>; next: () => Promise<unknown> }) => next();
 
     const proc = procedure.use(mw).query(async () => "test");
     expect(proc.middlewares).toHaveLength(1);
   });
 
   it("should chain multiple middlewares", () => {
-    const mw1 = async ({ next }: { ctx: any; next: () => Promise<unknown> }) => next();
-    const mw2 = async ({ next }: { ctx: any; next: () => Promise<unknown> }) => next();
+    const mw1 = async ({ next }: { ctx: Record<string, unknown>; next: () => Promise<unknown> }) => next();
+    const mw2 = async ({ next }: { ctx: Record<string, unknown>; next: () => Promise<unknown> }) => next();
 
     const proc = procedure
       .use(mw1)
@@ -70,15 +69,18 @@ describe("ProcedureBuilder", () => {
 
   it("should execute handler", async () => {
     const proc = procedure.query(async ({ input }) => {
-      return { result: (input as any)?.value * 2 };
+      return { result: ((input as { value?: number } | undefined)?.value ?? 0) * 2 };
     });
 
-    const result = await proc.handler({ input: { value: 21 } as any, ctx: { request: null as any } });
+    const result = await proc.handler({
+      input: { value: 21 } as unknown as void,
+      ctx: { request: new Request("http://localhost/") },
+    });
     expect(result).toEqual({ result: 42 });
   });
 
   it("should create procedure with shared middlewares", () => {
-    const mw = async ({ next }: { ctx: any; next: () => Promise<unknown> }) => next();
+    const mw = async ({ next }: { ctx: Record<string, unknown>; next: () => Promise<unknown> }) => next();
     const builder = createProcedure(mw);
 
     const proc1 = builder.query(async () => "a");

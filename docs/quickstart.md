@@ -4,7 +4,7 @@ Get a CelsianJS API running from zero to deployed in under 10 minutes.
 
 ## Prerequisites
 
-- Node.js 20+ (every package declares `engines.node: ">=20"`), or Bun, or Deno
+- Node.js 20+ (every package declares `engines.node: ">=20"`, and CI tests Node 20, 22, 24 and 26), or Bun, or Deno
 - npm, pnpm, or yarn
 
 ## Scaffold a Project
@@ -100,7 +100,8 @@ app.route({
     }),
   },
   handler(req, reply) {
-    const { name, email } = req.parsedBody as { name: string; email: string };
+    // req.parsedBody is typed from the schema: { name: string; email: string }
+    const { name, email } = req.parsedBody;
     return reply.status(201).json({ id: '1', name, email });
   },
 });
@@ -151,7 +152,7 @@ const requireAuth = createJWTGuard();
 app.route({
   method: 'GET',
   url: '/me',
-  preHandler: [requireAuth],
+  onRequest: [requireAuth],
   handler(req, reply) {
     return reply.json({ user: req.user });
   },
@@ -194,6 +195,20 @@ npm install @celsian/queue-redis
 ```typescript
 import { RedisQueue } from '@celsian/queue-redis';
 app.queue = new RedisQueue({ url: process.env.REDIS_URL! });
+```
+
+`@celsian/queue-redis` executes `nack()` and `redriveDeadLetters()` through atomic Redis Lua scripts, preserving lease tokens and preventing partial moves or duplicate deliveries when Redis rejects a write or cleanup.
+
+## CLI Workflow
+
+Install `@celsian/cli` (included in scaffolded projects) for local development, code generation, route inspection, and deployment scaffolding:
+
+```bash
+npx celsian dev                      # tsx runner, .env auto-load, debounced src/ reload, -H for host
+npx celsian generate route orders    # writes src/routes/orders.ts (never overwrites)
+npx celsian generate rpc billing     # checks @celsian/rpc is resolvable before writing src/routes/billing.ts
+npx celsian routes --json            # inspect registered routes
+npx celsian deploy --platform fly    # generate platform config and non-root production Dockerfile
 ```
 
 ## Add a Cron Job

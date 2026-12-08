@@ -24,6 +24,28 @@ async function hashBody(str: string): Promise<string> {
   return hex;
 }
 
+/** Strip optional weak indicator (`W/`) for RFC 9110 weak ETag comparison. */
+function weakOpaqueTag(tag: string): string {
+  return tag.startsWith("W/") ? tag.slice(2) : tag;
+}
+
+/**
+ * Evaluate `If-None-Match` against `etagValue` per RFC 9110 section 13.1.2:
+ * supports `*`, comma-separated lists of entity-tags, and weak comparison.
+ */
+function matchesIfNoneMatch(header: string | null, etagValue: string): boolean {
+  if (!header) return false;
+  const trimmed = header.trim();
+  if (trimmed === "*") return true;
+  const target = weakOpaqueTag(etagValue);
+  for (const part of trimmed.split(",")) {
+    const candidate = part.trim();
+    if (!candidate) continue;
+    if (candidate === "*" || weakOpaqueTag(candidate) === target) return true;
+  }
+  return false;
+}
+
 /**
  * Helper to create a conditional response with ETag support.
  * Use this in route handlers for fine-grained control:
@@ -41,9 +63,9 @@ export async function withETag(request: Request, data: unknown, options?: ETagOp
   const hash = await hashBody(body);
   const etagValue = weak ? `W/"${hash}"` : `"${hash}"`;
 
-  // Check If-None-Match
+  // Check If-None-Match (RFC 9110 weak comparison, lists, and wildcard '*')
   const ifNoneMatch = request.headers.get("if-none-match");
-  if (ifNoneMatch === etagValue) {
+  if (matchesIfNoneMatch(ifNoneMatch, etagValue)) {
     return new Response(null, {
       status: 304,
       headers: { etag: etagValue },

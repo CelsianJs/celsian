@@ -6,6 +6,42 @@ const VALID_HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HE
 const MAX_PATTERN_LENGTH = 500;
 
 /**
+ * The `Bearer` scheme and the spaces before the token. An auth scheme is
+ * case-insensitive (RFC 9110 section 11.1), the same rule `@celsian/jwt` uses.
+ */
+const BEARER_SCHEME = /^bearer +/i;
+
+const encoder = new TextEncoder();
+
+/**
+ * Whether `token` equals `apiKey`, in time that depends on neither their
+ * lengths nor their contents: both are hashed to 32 bytes and every byte is
+ * compared. Web Crypto, so it runs on Workers and in Node alike.
+ */
+async function matchesApiKey(token: string, apiKey: string): Promise<boolean> {
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(token)),
+    crypto.subtle.digest("SHA-256", encoder.encode(apiKey)),
+  ]);
+  const x = new Uint8Array(a);
+  const y = new Uint8Array(b);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+/**
+ * Whether the request carries `Authorization: Bearer <apiKey>`. A bare key
+ * without the scheme, another scheme and an empty configured key never match.
+ */
+export async function isAuthorized(request: Request, apiKey: string): Promise<boolean> {
+  const header = request.headers.get("Authorization");
+  const scheme = header === null ? null : BEARER_SCHEME.exec(header);
+  if (scheme === null || apiKey === "") return false;
+  return matchesApiKey((header as string).slice(scheme[0].length), apiKey);
+}
+
+/**
  * Validate a single route entry. Returns an error message string or null if valid.
  */
 function validateRouteEntry(route: RouteEntry): string | null {
@@ -49,6 +85,31 @@ function validateRouteEntry(route: RouteEntry): string | null {
     return `Route origin must not be an internal address: "${route.origin}"`;
   }
 
+  // Optional rewrite must be a relative path starting with "/" and not "//"
+  if (route.rewrite !== undefined) {
+    if (typeof route.rewrite !== "string") {
+      return "Route rewrite must be a string";
+    }
+    if (!route.rewrite.startsWith("/") || route.rewrite.startsWith("//")) {
+      return `Route rewrite must start with "/" and not "//", got "${route.rewrite}"`;
+    }
+  }
+
+  // Optional custom headers must be a plain string map and must not override Host
+  if (route.headers !== undefined) {
+    if (typeof route.headers !== "object" || route.headers === null || Array.isArray(route.headers)) {
+      return "Route headers must be an object";
+    }
+    for (const [key, value] of Object.entries(route.headers)) {
+      if (key.trim().toLowerCase() === "host") {
+        return 'Route headers must not set "host"';
+      }
+      if (typeof value !== "string") {
+        return `Route header "${key}" value must be a string`;
+      }
+    }
+  }
+
   return null;
 }
 
@@ -56,24 +117,34 @@ function validateRouteEntry(route: RouteEntry): string | null {
  * Handle a POST to /__routes -- updates the routing table at runtime.
  *
  * Expects JSON body: { routes: RouteEntry[] }
- * Optionally protected by an API key via the `apiKey` parameter.
+ * Fails closed: returns 503 when `apiKey` is undefined (ROUTER_API_KEY unset),
+ * and 401 when `apiKey` is empty or the request does not carry a matching
+ * `Authorization: Bearer <apiKey>`. The body is never read before auth passes.
  */
 export async function handleUpdateRoutes(
   request: Request,
   _currentRoutes: CompiledRoute[],
   apiKey?: string,
 ): Promise<{ response: Response; routes?: CompiledRoute[] }> {
-  // Verify API key if configured
-  if (apiKey) {
-    const authHeader = request.headers.get("Authorization");
-    const token = authHeader?.replace(/^Bearer\s+/, "");
-    if (token !== apiKey) {
-      return {
-        response: Response.json({ success: false, error: "Unauthorized", routeCount: 0 } satisfies UpdateRoutesResult, {
-          status: 401,
-        }),
-      };
-    }
+  if (apiKey === undefined) {
+    return {
+      response: Response.json(
+        {
+          success: false,
+          error: "Service Unavailable: ROUTER_API_KEY is not configured",
+          routeCount: 0,
+        } satisfies UpdateRoutesResult,
+        { status: 503 },
+      ),
+    };
+  }
+
+  if (!(await isAuthorized(request, apiKey))) {
+    return {
+      response: Response.json({ success: false, error: "Unauthorized", routeCount: 0 } satisfies UpdateRoutesResult, {
+        status: 401,
+      }),
+    };
   }
 
   try {

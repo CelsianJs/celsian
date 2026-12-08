@@ -8,7 +8,7 @@ describe("decorateReply", () => {
     app.decorateReply("appName", "celsian");
 
     app.get("/test", (_req, reply) => {
-      return reply.json({ name: (reply as any).appName });
+      return reply.json({ name: (reply as unknown as Record<string, unknown>).appName });
     });
 
     const response = await app.handle(new Request("http://localhost/test"));
@@ -25,7 +25,7 @@ describe("decorateReply", () => {
     });
 
     app.get("/test", (_req, reply) => {
-      return reply.json({ num: (reply as any).reqNum });
+      return reply.json({ num: (reply as unknown as Record<string, unknown>).reqNum });
     });
 
     const r1 = await app.handle(new Request("http://localhost/test"));
@@ -56,7 +56,9 @@ describe("decorateReply", () => {
     app.decorateReply("version", "v1");
 
     app.setNotFoundHandler((_req, reply) => {
-      return reply.status(404).json({ version: (reply as any).version, error: "not found" });
+      return reply
+        .status(404)
+        .json({ version: (reply as unknown as Record<string, unknown>).version, error: "not found" });
     });
 
     const response = await app.handle(new Request("http://localhost/missing"));
@@ -72,7 +74,7 @@ describe("decorateReply", () => {
       async (ctx) => {
         ctx.decorateReply("pluginValue", "from-plugin");
         ctx.get("/check", (_req, reply) => {
-          return reply.json({ val: (reply as any).pluginValue });
+          return reply.json({ val: (reply as unknown as Record<string, unknown>).pluginValue });
         });
       },
       { encapsulate: false },

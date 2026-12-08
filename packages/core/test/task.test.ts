@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import type { Logger } from "../src/logger.js";
 import { createLogger } from "../src/logger.js";
@@ -76,7 +76,7 @@ describe("Task System", () => {
     expect(results).toEqual([{ data: 42 }]);
   });
 
-  it("should retry failed tasks", async () => {
+  it("retries failed tasks after exactly one and two seconds", async () => {
     let attempts = 0;
     const logger = createLogger({ destination: () => {} });
     const queue = new MemoryQueue();
@@ -104,14 +104,25 @@ describe("Task System", () => {
     });
 
     const worker = new TaskWorker(registry, queue, logger, { pollInterval: 50 });
-    worker.start();
-
-    // Exponential backoff: attempt 0 → 1s delay, attempt 1 → 2s delay
-    // Need to wait long enough for all retries
-    await new Promise((r) => setTimeout(r, 4000));
-    await worker.stop();
-
-    expect(attempts).toBe(3);
+    vi.useFakeTimers();
+    try {
+      worker.start();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toBe(2);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(attempts).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toBe(3);
+      expect(await queue.size()).toBe(0);
+      expect(await queue.inFlightSize()).toBe(0);
+    } finally {
+      const stopped = worker.stop();
+      await vi.advanceTimersByTimeAsync(100);
+      await stopped;
+      vi.useRealTimers();
+    }
   });
 
   it("should respect task timeout", async () => {
@@ -119,13 +130,23 @@ describe("Task System", () => {
     const queue = new MemoryQueue();
     const registry = new TaskRegistry();
     let completed = false;
+    let aborted = false;
+    let abortReason = "";
 
     registry.register({
       name: "slow-task",
       timeout: 50,
-      handler: async () => {
-        await new Promise((r) => setTimeout(r, 5000));
-        completed = true;
+      handler: async (_input, ctx) => {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 5000);
+          ctx.signal.addEventListener("abort", () => {
+            aborted = true;
+            abortReason = String((ctx.signal.reason as Error | undefined)?.message);
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        if (!aborted) completed = true;
       },
     });
 
@@ -143,9 +164,18 @@ describe("Task System", () => {
     worker.start();
 
     await new Promise((r) => setTimeout(r, 300));
-    await worker.stop();
+    // Read before stop(): shutting the worker down also aborts the signal.
+    const abortedByTimeout = aborted;
+    const queuedAfterTimeout = await queue.size();
+    await worker.stop(100);
 
+    // `completed` alone was false after 300ms whether or not the timeout fired
+    // (the handler sleeps 5s), so also require the timeout's own abort, and
+    // that the job left the queue as a failure rather than staying leased.
+    expect(abortedByTimeout).toBe(true);
+    expect(abortReason).toContain("timed out after 50ms");
     expect(completed).toBe(false);
+    expect(queuedAfterTimeout).toBe(0);
   });
 
   it("should integrate with app", async () => {

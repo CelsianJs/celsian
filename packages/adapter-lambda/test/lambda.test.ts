@@ -44,7 +44,7 @@ describe("@celsian/adapter-lambda", () => {
     const result = await handler(createEvent());
 
     expect(result.statusCode).toBe(200);
-    expect(JSON.parse(result.body!)).toEqual({ message: "hello" });
+    expect(JSON.parse(result.body ?? "")).toEqual({ message: "hello" });
   });
 
   it("should parse URL params", async () => {
@@ -55,7 +55,7 @@ describe("@celsian/adapter-lambda", () => {
     const result = await handler(createEvent({ rawPath: "/users/42" }));
 
     expect(result.statusCode).toBe(200);
-    expect(JSON.parse(result.body!)).toEqual({ id: "42" });
+    expect(JSON.parse(result.body ?? "")).toEqual({ id: "42" });
   });
 
   it("should handle POST with JSON body", async () => {
@@ -79,7 +79,7 @@ describe("@celsian/adapter-lambda", () => {
     );
 
     expect(result.statusCode).toBe(200);
-    expect(JSON.parse(result.body!)).toEqual({ received: { name: "test" } });
+    expect(JSON.parse(result.body ?? "")).toEqual({ received: { name: "test" } });
   });
 
   it("should return 404 for unmatched routes", async () => {
@@ -160,7 +160,7 @@ describe("@celsian/adapter-lambda", () => {
     );
 
     expect(result.statusCode).toBe(200);
-    expect(JSON.parse(result.body!)).toEqual({ received: { encoded: true } });
+    expect(JSON.parse(result.body ?? "")).toEqual({ received: { encoded: true } });
   });
 
   it("should handle query string parameters", async () => {
@@ -171,7 +171,7 @@ describe("@celsian/adapter-lambda", () => {
     const result = await handler(createEvent({ rawPath: "/search", rawQueryString: "q=hello" }));
 
     expect(result.statusCode).toBe(200);
-    expect(JSON.parse(result.body!)).toEqual({ q: "hello" });
+    expect(JSON.parse(result.body ?? "")).toEqual({ q: "hello" });
   });
 
   it("should reject oversized body", async () => {
@@ -278,8 +278,7 @@ describe("@celsian/adapter-lambda", () => {
     const handler = createLambdaHandler(app);
     const result = (await handler(createEvent({ rawPath: "/cookie" }))) as { cookies?: string[]; statusCode: number };
     expect(result.statusCode).toBe(200);
-    expect(result.cookies).toBeDefined();
-    expect(result.cookies?.length).toBeGreaterThan(0);
+    expect(result.cookies).toHaveLength(1);
     expect(result.cookies?.[0]).toContain("session=abc123");
   });
 
@@ -297,7 +296,7 @@ describe("@celsian/adapter-lambda", () => {
     );
 
     expect(result.statusCode).toBe(200);
-    expect(JSON.parse(result.body!)).toEqual({ cookie: "session=abc123; theme=dark" });
+    expect(JSON.parse(result.body ?? "")).toEqual({ cookie: "session=abc123; theme=dark" });
   });
 
   // ADP-02: base64 bodies must not be round-tripped through utf-8
@@ -330,7 +329,7 @@ describe("@celsian/adapter-lambda", () => {
 
     expect(result.statusCode).toBe(200);
     expect(result.isBase64Encoded).toBe(true);
-    const roundTripped = Buffer.from(result.body!, "base64");
+    const roundTripped = Buffer.from(result.body ?? "", "base64");
     expect(roundTripped.equals(pngHeader)).toBe(true);
   });
 });
@@ -362,7 +361,7 @@ describe("@celsian/adapter-lambda (API Gateway v1 / REST)", () => {
     const result = await handler(createV1Event());
 
     expect(result.statusCode).toBe(200);
-    expect(JSON.parse(result.body!)).toEqual({ message: "hello" });
+    expect(JSON.parse(result.body ?? "")).toEqual({ message: "hello" });
   });
 
   it("should handle v1 POST with body and query params", async () => {
@@ -381,7 +380,7 @@ describe("@celsian/adapter-lambda (API Gateway v1 / REST)", () => {
     );
 
     expect(result.statusCode).toBe(200);
-    expect(JSON.parse(result.body!)).toEqual({ received: { name: "v1" }, q: "hello" });
+    expect(JSON.parse(result.body ?? "")).toEqual({ received: { name: "v1" }, q: "hello" });
   });
 
   it("should merge multiValueHeaders and multiValueQueryStringParameters", async () => {
@@ -402,7 +401,7 @@ describe("@celsian/adapter-lambda (API Gateway v1 / REST)", () => {
     );
 
     expect(result.statusCode).toBe(200);
-    const body = JSON.parse(result.body!);
+    const body = JSON.parse(result.body ?? "");
     expect(body.accept).toBe("text/html, application/json");
     expect(body.tags).toEqual(["a", "b"]);
   });
@@ -415,7 +414,7 @@ describe("@celsian/adapter-lambda (API Gateway v1 / REST)", () => {
     const result = (await handler(createV1Event({ path: "/cookie" }))) as APIGatewayProxyResultV1;
 
     expect(result.statusCode).toBe(200);
-    expect(result.multiValueHeaders?.["set-cookie"]).toBeDefined();
+    expect(result.multiValueHeaders?.["set-cookie"]).toHaveLength(1);
     expect(result.multiValueHeaders?.["set-cookie"]?.[0]).toContain("session=v1cookie");
     // v1/ALB results must not use the v2 cookies array
     expect((result as { cookies?: string[] }).cookies).toBeUndefined();
@@ -441,7 +440,7 @@ describe("@celsian/adapter-lambda (API Gateway v1 / REST)", () => {
     );
 
     expect(result.statusCode).toBe(200);
-    expect(Buffer.from(result.body!, "base64").equals(pngHeader)).toBe(true);
+    expect(Buffer.from(result.body ?? "", "base64").equals(pngHeader)).toBe(true);
   });
 });
 
@@ -470,7 +469,7 @@ describe("@celsian/adapter-lambda (ALB)", () => {
 
     expect(result.statusCode).toBe(200);
     expect(result.isBase64Encoded).toBe(false);
-    expect(JSON.parse(result.body!)).toEqual({ message: "alb" });
+    expect(JSON.parse(result.body ?? "")).toEqual({ message: "alb" });
   });
 
   it("should handle ALB POST with JSON body", async () => {
@@ -488,7 +487,7 @@ describe("@celsian/adapter-lambda (ALB)", () => {
     );
 
     expect(result.statusCode).toBe(200);
-    expect(JSON.parse(result.body!)).toEqual({ received: { name: "alb" } });
+    expect(JSON.parse(result.body ?? "")).toEqual({ received: { name: "alb" } });
   });
 
   it("should put set-cookie in plain headers for single-value ALB events", async () => {
@@ -500,6 +499,36 @@ describe("@celsian/adapter-lambda (ALB)", () => {
 
     expect(result.statusCode).toBe(200);
     expect(result.headers?.["set-cookie"]).toContain("session=albcookie");
+  });
+
+  it("keeps both cookies when a single-value ALB event gets more than one", async () => {
+    // Plain headers cannot repeat a key, so the first cookie goes there as a
+    // fallback and the full list goes in multiValueHeaders.
+    const app = createApp();
+    app.get("/cookies", (_req, reply) => reply.cookie("a", "1").cookie("b", "2").json({ ok: true }));
+
+    const result = (await createLambdaHandler(app)(createALBEvent({ path: "/cookies" }))) as APIGatewayProxyResultV1;
+
+    expect(result.headers?.["set-cookie"]).toContain("a=1");
+    const all = result.multiValueHeaders?.["set-cookie"];
+    expect(all).toHaveLength(2);
+    expect(all?.[1]).toContain("b=2");
+  });
+
+  it("prefers every multiValueHeaders value over the single last value in headers", async () => {
+    // API Gateway sends a repeated header twice: all values in multiValueHeaders,
+    // only the LAST in headers. The single value must not overwrite the list.
+    const app = createApp();
+    app.get("/hello", (req) => ({ accept: req.headers.get("accept") }));
+
+    const result = (await createLambdaHandler(app)(
+      createALBEvent({
+        headers: { host: "alb.example.com", accept: "text/html" },
+        multiValueHeaders: { host: ["alb.example.com"], accept: ["application/json", "text/html"] },
+      }),
+    )) as APIGatewayProxyResultV1;
+
+    expect(JSON.parse(result.body ?? "{}")).toEqual({ accept: "application/json, text/html" });
   });
 
   it("should put set-cookie in multiValueHeaders for multi-value ALB events", async () => {
@@ -520,5 +549,32 @@ describe("@celsian/adapter-lambda (ALB)", () => {
     expect(setCookies).toHaveLength(2);
     expect(setCookies?.[0]).toContain("a=1");
     expect(setCookies?.[1]).toContain("b=2");
+  });
+
+  it("preserves empty-string header values and returns 400 for malformed hosts", async () => {
+    const app = createApp();
+    app.get("/hdr", (req) => ({
+      present: req.headers.has("x-empty"),
+      value: req.headers.get("x-empty"),
+    }));
+
+    const handler = createLambdaHandler(app);
+    const emptyHeaderRes = (await handler(
+      createALBEvent({
+        path: "/hdr",
+        headers: { host: "alb.example.com", "x-empty": "" },
+      }),
+    )) as APIGatewayProxyResultV1;
+    expect(emptyHeaderRes.statusCode).toBe(200);
+    expect(JSON.parse(emptyHeaderRes.body ?? "{}")).toEqual({ present: true, value: "" });
+
+    const malformedRes = (await handler(
+      createALBEvent({
+        path: "/hdr",
+        headers: { host: "[broken-host" },
+      }),
+    )) as APIGatewayProxyResultV1;
+    expect(malformedRes.statusCode).toBe(400);
+    expect(JSON.parse(malformedRes.body ?? "{}")).toMatchObject({ statusCode: 400, code: "BAD_REQUEST" });
   });
 });

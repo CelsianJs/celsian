@@ -1,7 +1,8 @@
 // @celsian/core -- CORS plugin
 
 import { CelsianError } from "../errors.js";
-import type { HookHandler, PluginFunction } from "../types.js";
+import { MATCH_ONLY_WILDCARD } from "../router.js";
+import type { HookHandler, PluginFunction, RouteHandler } from "../types.js";
 
 export interface CORSOptions {
   origin?: string | string[] | ((origin: string) => boolean);
@@ -29,9 +30,10 @@ function isOriginAllowed(requestOrigin: string, option: CORSOptions["origin"]): 
   return false;
 }
 
+/** The `Access-Control-Allow-Origin` value. `*` never meets credentials: cors() refuses that pair. */
 function resolveOriginHeader(origin: string, opts: Required<CORSOptions>): string {
   if (!isOriginAllowed(origin, opts.origin)) return "";
-  return opts.origin === "*" && !opts.credentials ? "*" : origin;
+  return opts.origin === "*" ? "*" : origin;
 }
 
 /** Append "Origin" to an existing Vary header value (no duplicates). */
@@ -58,49 +60,54 @@ export function cors(options: CORSOptions = {}): PluginFunction {
   }
 
   return function corsPlugin(app) {
-    // Register catch-all OPTIONS route for preflight
+    const preflight: RouteHandler = (request) => {
+      const origin = request.headers.get("origin") ?? "";
+      const allowOrigin = resolveOriginHeader(origin, opts);
+
+      // Don't leak CORS headers to disallowed origins
+      if (!allowOrigin) {
+        return new Response(null, {
+          status: 204,
+          headers: varyByOrigin ? { vary: "Origin" } : undefined,
+        });
+      }
+
+      const headers: Record<string, string> = {};
+      if (varyByOrigin) headers.vary = "Origin";
+      headers["access-control-allow-origin"] = allowOrigin;
+      headers["access-control-allow-methods"] = opts.methods.join(", ");
+
+      if (opts.allowedHeaders.length > 0) {
+        headers["access-control-allow-headers"] = opts.allowedHeaders.join(", ");
+      } else {
+        // The response depends on this field even when the request omits it.
+        headers.vary = varyByOrigin ? "Origin, Access-Control-Request-Headers" : "Access-Control-Request-Headers";
+        const requestedHeaders = request.headers.get("access-control-request-headers");
+        if (requestedHeaders) {
+          headers["access-control-allow-headers"] = requestedHeaders;
+        }
+      }
+
+      // Access-Control-Allow-Credentials comes from the onSend hook below,
+      // which runs for this response as for every other.
+
+      if (opts.maxAge > 0) {
+        headers["access-control-max-age"] = String(opts.maxAge);
+      }
+
+      return new Response(null, { status: 204, headers });
+    };
+    // `/*path` needs at least one segment, so `/` gets its own route. An app
+    // that registered its own `OPTIONS /` first keeps it.
     app.route({
       method: "OPTIONS",
       url: "/*path",
-      handler(request, _reply) {
-        const origin = request.headers.get("origin") ?? "";
-        const allowOrigin = resolveOriginHeader(origin, opts);
-
-        // Don't leak CORS headers to disallowed origins
-        if (!allowOrigin) {
-          return new Response(null, {
-            status: 204,
-            headers: varyByOrigin ? { vary: "Origin" } : undefined,
-          });
-        }
-
-        const headers: Record<string, string> = {};
-        if (varyByOrigin) headers.vary = "Origin";
-        headers["access-control-allow-origin"] = allowOrigin;
-        headers["access-control-allow-methods"] = opts.methods.join(", ");
-
-        if (opts.allowedHeaders.length > 0) {
-          headers["access-control-allow-headers"] = opts.allowedHeaders.join(", ");
-        } else {
-          // The response depends on this field even when the request omits it.
-          headers.vary = varyByOrigin ? "Origin, Access-Control-Request-Headers" : "Access-Control-Request-Headers";
-          const requestedHeaders = request.headers.get("access-control-request-headers");
-          if (requestedHeaders) {
-            headers["access-control-allow-headers"] = requestedHeaders;
-          }
-        }
-
-        if (opts.credentials) {
-          headers["access-control-allow-credentials"] = "true";
-        }
-
-        if (opts.maxAge > 0) {
-          headers["access-control-max-age"] = String(opts.maxAge);
-        }
-
-        return new Response(null, { status: 204, headers });
-      },
+      handler: Object.assign(preflight, { [MATCH_ONLY_WILDCARD]: true }),
+      openapi: { hidden: true },
     });
+    if (!app.getRoutes().some((route) => route.method === "OPTIONS" && route.url === "/")) {
+      app.route({ method: "OPTIONS", url: "/", handler: preflight, openapi: { hidden: true } });
+    }
 
     // Actual request CORS headers
     const sendHook: HookHandler = (request, reply) => {

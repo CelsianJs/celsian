@@ -164,16 +164,15 @@ describe("CronScheduler timer.unref()", () => {
 
     // Spy on setInterval to capture the returned timer
     const originalSetInterval = globalThis.setInterval;
-    let timerRef: ReturnType<typeof setInterval> | null = null;
     const unrefSpy = vi.fn();
     globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
-      timerRef = originalSetInterval(...args);
-      const originalUnref = timerRef.unref?.bind(timerRef);
-      timerRef.unref = (...uArgs: []) => {
+      const timer = originalSetInterval(...args);
+      const originalUnref = timer.unref?.bind(timer);
+      timer.unref = (...uArgs: []) => {
         unrefSpy();
-        return originalUnref?.(...uArgs) ?? timerRef!;
+        return originalUnref?.(...uArgs) ?? timer;
       };
-      return timerRef;
+      return timer;
     }) as typeof setInterval;
 
     try {
@@ -277,7 +276,7 @@ describe("runHooksFireAndForget structured logging", () => {
       },
     ];
 
-    runHooksFireAndForget(hooks as any[], makeRequest(), createReply(), logger);
+    runHooksFireAndForget(hooks, makeRequest(), createReply(), logger);
 
     // Wait for the async catch to fire
     await new Promise((r) => setTimeout(r, 50));
@@ -296,11 +295,11 @@ describe("runHooksFireAndForget structured logging", () => {
       },
     ];
 
-    runHooksFireAndForget(hooks as any[], makeRequest(), createReply());
+    runHooksFireAndForget(hooks, makeRequest(), createReply());
 
     await new Promise((r) => setTimeout(r, 50));
 
-    expect(consoleSpy).toHaveBeenCalledWith("[celsian] fire-and-forget hook error:", expect.any(Error));
+    expect(consoleSpy).toHaveBeenCalledWith("[celsian] fire-and-forget hook error (GET /test):", expect.any(Error));
     consoleSpy.mockRestore();
   });
 });

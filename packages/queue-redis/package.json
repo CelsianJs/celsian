@@ -15,10 +15,10 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -b"
+    "build": "tsc -b",
+    "prepublishOnly": "tsc -b"
   },
   "dependencies": {
-    "@celsian/core": "workspace:*",
     "ioredis": "^5.11.1"
   },
   "license": "MIT",
@@ -44,5 +44,11 @@
     "queue",
     "tasks"
   ],
-  "sideEffects": false
+  "sideEffects": false,
+  "peerDependencies": {
+    "@celsian/core": "workspace:^"
+  },
+  "devDependencies": {
+    "@celsian/core": "workspace:*"
+  }
 }

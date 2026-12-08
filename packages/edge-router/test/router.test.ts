@@ -128,9 +128,10 @@ describe("isOriginAllowed", () => {
 });
 
 describe("corsHeaders", () => {
-  it("returns empty headers for disallowed origin", () => {
+  it("omits ACAO and preserves Vary: Origin for disallowed non-wildcard origin", () => {
     const headers = corsHeaders("https://evil.com", { origin: "https://app.com" });
-    expect(Object.keys(headers)).toHaveLength(0);
+    expect(headers["Access-Control-Allow-Origin"]).toBeUndefined();
+    expect(headers.Vary).toBe("Origin");
   });
 
   it("returns ACAO for allowed origin", () => {
@@ -161,6 +162,10 @@ describe("preflightResponse", () => {
 
 // ── Router integration ──────────────────────────────────────────
 describe("createEdgeRouter", () => {
+  const apiKey = "test-router-api-key";
+  const env = { ROUTER_API_KEY: apiKey };
+  const authHeaders = { Authorization: `Bearer ${apiKey}` };
+
   const router = createEdgeRouter({
     routes: [
       { pattern: "/api/users", methods: ["GET"], origin: "http://users-svc:3000" },
@@ -178,9 +183,10 @@ describe("createEdgeRouter", () => {
     expect(body.routes).toBe(2);
   });
 
-  it("responds to GET /__routes", async () => {
-    const req = new Request("https://edge.example.com/__routes");
-    const res = await router.fetch(req);
+  it("responds to authenticated GET /__routes", async () => {
+    const req = new Request("https://edge.example.com/__routes", { headers: authHeaders });
+    const res = await router.fetch(req, env);
+    expect(res.status).toBe(200);
     const body = (await res.json()) as { routes: unknown[] };
     expect(body.routes).toHaveLength(2);
   });
@@ -201,22 +207,23 @@ describe("createEdgeRouter", () => {
     expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
   });
 
-  it("updates routes via POST /__routes", async () => {
+  it("updates routes via authenticated POST /__routes", async () => {
     const req = new Request("https://edge.example.com/__routes", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         routes: [{ pattern: "/v2/health", methods: ["GET"], origin: "http://new-svc:4000" }],
       }),
     });
-    const res = await router.fetch(req);
+    const res = await router.fetch(req, env);
+    expect(res.status).toBe(200);
     const body = (await res.json()) as { success: boolean; routeCount: number };
     expect(body.success).toBe(true);
     expect(body.routeCount).toBe(1);
 
     // Verify the new route shows up
-    const listReq = new Request("https://edge.example.com/__routes");
-    const listRes = await router.fetch(listReq);
+    const listReq = new Request("https://edge.example.com/__routes", { headers: authHeaders });
+    const listRes = await router.fetch(listReq, env);
     const listBody = (await listRes.json()) as { routes: unknown[] };
     expect(listBody.routes).toHaveLength(1);
   });
@@ -224,10 +231,10 @@ describe("createEdgeRouter", () => {
   it("rejects invalid route update", async () => {
     const req = new Request("https://edge.example.com/__routes", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({ routes: [{ pattern: "/x" }] }),
     });
-    const res = await router.fetch(req);
+    const res = await router.fetch(req, env);
     expect(res.status).toBe(400);
   });
 });

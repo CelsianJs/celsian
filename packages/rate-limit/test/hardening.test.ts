@@ -6,6 +6,7 @@ import { json } from "../../core/test/helpers/json.js";
 import {
   createRedisRateLimitStore,
   ipInCidr,
+  isTrustedProxy,
   MemoryRateLimitStore,
   parseCidr,
   parseIp,
@@ -21,15 +22,19 @@ async function buildApp(options: RateLimitOptions) {
   return app;
 }
 
-/** Count how many of `n` requests were blocked with 429. */
+/** The connecting peer: one of the declared proxies, so the header is evidence. */
+const PROXY = "10.0.0.9";
+
+/** Count how many of `n` requests from `peer` were blocked with 429. */
 async function countBlocked(
   app: Awaited<ReturnType<typeof buildApp>>,
   n: number,
   headers: (i: number) => Record<string, string>,
+  peer = PROXY,
 ): Promise<number> {
   let blocked = 0;
   for (let i = 0; i < n; i++) {
-    const response = await app.inject({ url: "/api", headers: headers(i) });
+    const response = await app.inject({ url: "/api", remoteAddress: peer, headers: headers(i) });
     if (response.status === 429) blocked++;
   }
   return blocked;
@@ -68,9 +73,12 @@ describe("trustedProxies declares a real trust boundary (H-8)", () => {
     const app = await buildApp({ max: 2, window: 60_000, trustedProxies: ["2001:db8::/32"] });
     // The two rightmost entries are our IPv6 proxies, so the client is the
     // fixed 203.0.113.5 and the rotating attacker prefix is ignored.
-    const blocked = await countBlocked(app, 10, (i) => ({
-      "x-forwarded-for": `dead::${i}, 203.0.113.5, 2001:db8::1, 2001:db8:ffff::2`,
-    }));
+    const blocked = await countBlocked(
+      app,
+      10,
+      (i) => ({ "x-forwarded-for": `dead::${i}, 203.0.113.5, 2001:db8::1, 2001:db8:ffff::2` }),
+      "2001:db8::9",
+    );
     expect(blocked).toBe(8);
   });
 
@@ -102,6 +110,7 @@ describe("X-Real-IP is never a silent fallback (M-5/M-6)", () => {
     // The victim (identified through the verified XFF chain) is unaffected.
     const victim = await app.inject({
       url: "/api",
+      remoteAddress: PROXY,
       headers: { "x-forwarded-for": "203.0.113.99, 10.0.0.7" },
     });
     expect(victim.status).toBe(200);
@@ -219,20 +228,35 @@ describe("eviction does not punish the victim", () => {
 
 describe("Retry-After", () => {
   it("is never 0 even when the window is about to roll over", async () => {
-    const app = await buildApp({ max: 1, window: 1, keyGenerator: () => "k" });
+    // A store whose window has already rolled over by the time the 429 is
+    // built: the raw ceil((resetAt - now) / 1000) is 0 or negative here. The
+    // previous version raced a real 1 ms window and only asserted inside
+    // `if (status === 429)`, so on most runs no 429 came back and the test
+    // ended with zero assertions.
+    const store = {
+      async increment() {
+        return { count: 2, resetAt: Date.now() - 5 };
+      },
+    };
+    const app = await buildApp({ max: 1, window: 1, keyGenerator: () => "k", store });
 
-    await app.inject({ url: "/api" });
-    // With a 1 ms window the reset time is already in the past by the time the
-    // second request is handled, so the raw computation yields 0 or negative.
-    for (let i = 0; i < 5; i++) {
-      const response = await app.inject({ url: "/api" });
-      if (response.status === 429) {
-        const retryAfter = Number(response.headers.get("retry-after"));
-        expect(retryAfter).toBeGreaterThanOrEqual(1);
-        expect((await json<{ retryAfter: number }>(response)).retryAfter).toBeGreaterThanOrEqual(1);
-        return;
-      }
-    }
+    const response = await app.inject({ url: "/api" });
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("1");
+    expect((await json<{ retryAfter: number }>(response)).retryAfter).toBe(1);
+  });
+
+  it("rounds a partial second up", async () => {
+    const store = {
+      async increment() {
+        return { count: 2, resetAt: Date.now() + 1_200 };
+      },
+    };
+    const app = await buildApp({ max: 1, window: 60_000, keyGenerator: () => "k", store });
+
+    const response = await app.inject({ url: "/api" });
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("2");
   });
 });
 
@@ -310,25 +334,50 @@ describe("IP / CIDR parsing", () => {
     expect(parseIp("nonsense")).toBeNull();
   });
 
+  it("accepts octets up to 255 and refuses 256, which would alias the next address", () => {
+    expect(parseIp("255.255.255.255")).toEqual({ version: 4, value: 0xffffffff });
+    // 1.1.1.256 read as a number is 1.1.2.0: one host under two spellings,
+    // and a way to land inside or outside a trusted CIDR by spelling.
+    expect(parseIp("1.1.1.256")).toBeNull();
+    expect(parseIp("10.255.255.256")).toBeNull();
+    const cidr = parseCidr("10.0.0.0/8");
+    if (!cidr) throw new Error("Expected parsed CIDR");
+    expect(isTrustedProxy("9.255.255.256", [cidr])).toBe(false);
+  });
+
   it("matches IPv4 prefixes", () => {
-    const cidr = parseCidr("10.0.0.0/8")!;
-    expect(ipInCidr(parseIp("10.4.5.6")!, cidr)).toBe(true);
-    expect(ipInCidr(parseIp("11.0.0.1")!, cidr)).toBe(false);
-    expect(ipInCidr(parseIp("2001:db8::1")!, cidr)).toBe(false);
+    const cidr = parseCidr("10.0.0.0/8");
+    const inside = parseIp("10.4.5.6");
+    const outside = parseIp("11.0.0.1");
+    const v6 = parseIp("2001:db8::1");
+    if (!cidr || !inside || !outside || !v6) throw new Error("Expected parsed IP/CIDR");
+    expect(ipInCidr(inside, cidr)).toBe(true);
+    expect(ipInCidr(outside, cidr)).toBe(false);
+    expect(ipInCidr(v6, cidr)).toBe(false);
   });
 
   it("matches IPv6 prefixes and exact addresses", () => {
-    const cidr = parseCidr("2001:db8::/32")!;
-    expect(ipInCidr(parseIp("2001:db8:1234::9")!, cidr)).toBe(true);
-    expect(ipInCidr(parseIp("2001:db9::1")!, cidr)).toBe(false);
+    const cidr = parseCidr("2001:db8::/32");
+    const inside = parseIp("2001:db8:1234::9");
+    const outside = parseIp("2001:db9::1");
+    const exact = parseCidr("203.0.113.5");
+    const exactHit = parseIp("203.0.113.5");
+    const exactMiss = parseIp("203.0.113.6");
+    if (!cidr || !inside || !outside || !exact || !exactHit || !exactMiss) {
+      throw new Error("Expected parsed IP/CIDR");
+    }
+    expect(ipInCidr(inside, cidr)).toBe(true);
+    expect(ipInCidr(outside, cidr)).toBe(false);
 
-    const exact = parseCidr("203.0.113.5")!;
     expect(exact.prefix).toBe(32);
-    expect(ipInCidr(parseIp("203.0.113.5")!, exact)).toBe(true);
-    expect(ipInCidr(parseIp("203.0.113.6")!, exact)).toBe(false);
+    expect(ipInCidr(exactHit, exact)).toBe(true);
+    expect(ipInCidr(exactMiss, exact)).toBe(false);
   });
 
   it("treats /0 as matching everything of the same family", () => {
-    expect(ipInCidr(parseIp("8.8.8.8")!, parseCidr("0.0.0.0/0")!)).toBe(true);
+    const ip = parseIp("8.8.8.8");
+    const allV4 = parseCidr("0.0.0.0/0");
+    if (!ip || !allV4) throw new Error("Expected parsed IP/CIDR");
+    expect(ipInCidr(ip, allV4)).toBe(true);
   });
 });

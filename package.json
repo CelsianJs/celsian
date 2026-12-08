@@ -9,10 +9,12 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "typecheck": "tsc -p tsconfig.typecheck.json && pnpm typecheck:edge && pnpm typecheck:bench",
-    "typecheck:edge": "tsc -p packages/edge-router/tsconfig.json --noEmit",
+    "typecheck:edge": "tsc -p packages/edge-router/tsconfig.typecheck.json --noEmit",
     "typecheck:bench": "tsc -p benchmarks/tsconfig.json",
     "typecheck:src": "tsc -p tsconfig.typecheck.src.json",
     "changeset": "changeset",
+    "version-packages": "node scripts/version-packages.mjs",
+    "check:changeset-plan": "node scripts/version-packages.mjs --check",
     "release": "changeset publish",
     "bench": "pnpm --filter celsian-benchmarks exec tsx run.ts",
     "test:bench": "CELSIAN_INCLUDE_BENCH=1 vitest run packages/cache/test/bench.test.ts",
@@ -26,6 +28,9 @@
     "check:changesets-compat": "node scripts/check-changesets-action-compat.mjs",
     "assert:public-metadata": "node scripts/assert-public-metadata.mjs",
     "docs": "typedoc",
+    "docs:build": "node site/build.mjs",
+    "docs:snapshot": "node scripts/docs-snapshot.mjs",
+    "check:docs-versions": "node scripts/check-docs-versions.mjs",
     "size": "size-limit",
     "prepare": "husky"
   },
@@ -34,12 +39,13 @@
   },
   "pnpm": {
     "overrides": {
-      "vitest@3>tinypool": "^2.1.2",
       "proxy-addr@<2.0.8": "^2.0.8",
       "qs@<6.15.2": "^6.15.2",
       "path-to-regexp@>=8.0.0 <8.4.0": "^8.4.0",
       "fast-uri@<3.1.4": "^3.1.4",
-      "hyperid@<4.0.0": "^4.0.0"
+      "hyperid@<4.0.0": "^4.0.0",
+      "ws@<8.23.0": "^8.23.0",
+      "minimatch@>=7.0.0 <11.0.8": "^11.0.8"
     }
   },
   "devDependencies": {
@@ -49,7 +55,7 @@
     "@size-limit/preset-small-lib": "^12.1.0",
     "@types/autocannon": "^7.12.7",
     "@types/node": "^26.1.2",
-    "@vitest/coverage-v8": "^3.2.7",
+    "@vitest/coverage-v8": "^4.1.12",
     "autocannon": "^8.0.0",
     "esbuild": "^0.28.2",
     "husky": "^9.1.7",
@@ -59,9 +65,9 @@
     "typedoc": "^0.28.20",
     "typedoc-plugin-markdown": "^4.12.0",
     "typescript": "^6.0.3",
-    "vitest": "^3.2.7",
-    "ws": "^8.21.1",
-    "zod": "^3.23.0"
+    "vitest": "^4.1.12",
+    "ws": "^8.23.0",
+    "zod": "^4.6.7"
   },
   "engines": {
     "node": ">=20",

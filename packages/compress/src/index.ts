@@ -1,6 +1,7 @@
 // @celsian/compress, Response compression plugin
 
 import type { CelsianReply, CelsianRequest, HookHandler, PluginFunction } from "@celsian/core";
+import { isJsonMediaType, mediaTypeEssence } from "@celsian/core";
 
 export type CompressionEncoding = "gzip" | "deflate";
 
@@ -30,12 +31,17 @@ const DEFAULT_ENCODINGS: CompressionEncoding[] = ["gzip", "deflate"];
  * already-compressed payloads) is left alone: compressing them wastes CPU and
  * widens the BREACH exposure for no bandwidth gain.
  */
-const COMPRESSIBLE_TYPE =
-  /^(?:text\/|application\/(?:json|xml|javascript|x-javascript|ld\+json|manifest\+json)|image\/svg\+xml)|(?:\+json|\+xml)(?:\s*;|$)/i;
+const COMPRESSIBLE_TYPES = new Set(["application/xml", "application/javascript", "application/x-javascript"]);
 
-/** Default {@link CompressFilter} predicate: a conservative textual allow-list. */
+/** Default {@link CompressFilter} predicate: a conservative textual allow-list, matched on the media-type essence. */
 export function isCompressibleContentType(contentType: string): boolean {
-  return COMPRESSIBLE_TYPE.test(contentType.trim());
+  const essence = mediaTypeEssence(contentType);
+  return (
+    essence.startsWith("text/") ||
+    isJsonMediaType(essence) ||
+    COMPRESSIBLE_TYPES.has(essence) ||
+    essence.endsWith("+xml")
+  );
 }
 
 interface AcceptedEncoding {

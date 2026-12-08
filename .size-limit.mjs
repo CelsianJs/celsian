@@ -25,6 +25,17 @@
 // (2.01 kB -> 902 B) because the unimplemented build adapter was removed, so
 // its budget is tightened rather than left as dead headroom.
 //
+// Re-baselined 2026-12-08 for security and deploy-output hardening:
+// adapter-fly (1.24 kB -> 1.50 kB) and adapter-railway (991 B -> 1.28 kB)
+// now honor buildEnd({ serverEntry }), validate interpolated TOML/Dockerfile/
+// Procfile fields against injection, and run Railway Docker images as non-root
+// USER celsian; adapter-lambda (1.08 kB -> 1.40 kB) validates malformed
+// hosts/URLs with 400 Bad Request and preserves empty-string headers;
+// adapter-vercel (1.02 kB -> 1.23 kB) gates forwarded host/proto behind
+// trustProxy/trustedHosts with 400 authority validation and guards process.env.
+// adapter-node shrank (902 B -> 667 B) after delegating static/serve paths to
+// core, so its limit is tightened to 850 B.
+//
 // Re-baseline procedure: run `pnpm size`, then set each limit ~15-20% above
 // the reported figure and record the date and the reason here. Do not raise a
 // budget without an entry above saying what was added.
@@ -34,11 +45,11 @@ const adapters = [
   ["adapter-bun", "1.15 KB"],
   ["adapter-cloudflare", "620 B"],
   ["adapter-deno", "540 B"],
-  ["adapter-fly", "1.5 KB"],
-  ["adapter-lambda", "1.3 KB"],
-  ["adapter-node", "1.1 KB"],
-  ["adapter-railway", "1.2 KB"],
-  ["adapter-vercel", "1.25 KB"],
+  ["adapter-fly", "1.8 KB"],
+  ["adapter-lambda", "1.65 KB"],
+  ["adapter-node", "850 B"],
+  ["adapter-railway", "1.55 KB"],
+  ["adapter-vercel", "1.5 KB"],
 ];
 
 export default [

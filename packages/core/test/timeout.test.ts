@@ -92,19 +92,29 @@ describe("Request Timeout", () => {
     expect(response.status).toBe(200);
   });
 
-  it("default requestTimeout is 30000ms", () => {
-    // The CelsianApp constructor defaults requestTimeout to 30_000.
-    // We verify by creating an app with no options and checking behavior.
-    // Since the source sets: this.cachedRequestTimeout = options.requestTimeout ?? 30_000
-    // we can verify the default by ensuring a request that completes
-    // well within 30s succeeds.
-    const app = createApp();
-    app.get("/default-timeout", (_req, reply) => reply.json({ ok: true }));
+  it("default requestTimeout is 30000ms", async () => {
+    // It used to check that a fast handler returned 200, which any default
+    // (or none) passes. Drive the clock instead.
+    vi.useFakeTimers();
+    try {
+      const app = createApp();
+      app.get("/hang", () => new Promise<Response>(() => {}));
 
-    // A fast handler should succeed under the default 30s timeout
-    return app.inject({ url: "/default-timeout" }).then((response) => {
-      expect(response.status).toBe(200);
-    });
+      let settled = false;
+      const pending = app.inject({ url: "/hang" }).then((response) => {
+        settled = true;
+        return response;
+      });
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      // Checked before awaiting, so a wrong default fails here instead of
+      // hanging with fake timers still installed.
+      expect(settled).toBe(true);
+      expect((await pending).status).toBe(504);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("504 response includes Gateway Timeout error code", async () => {

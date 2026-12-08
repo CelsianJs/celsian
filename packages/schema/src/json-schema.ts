@@ -10,10 +10,10 @@
  *   runtime, and Celsian must keep working when it is not installed.
  * - Valibot has `@valibot/to-json-schema`, a separate package.
  *
- * Both adapters therefore used to answer `{ type: "object" }`, and the OpenAPI
- * plugin published exactly that: a documented API with zero documented fields.
- * This module converts the two libraries' internal schema representations
- * directly, with no dependency on either package being installed.
+ * Without a converter both adapters could only answer `{ type: "object" }`, and
+ * the OpenAPI plugin would publish an API with zero documented fields. This
+ * module converts the two libraries' internal schema representations directly,
+ * with no dependency on either package being installed.
  *
  * Anything the converters do not recognize becomes `{}` (JSON Schema for "any
  * value") rather than throwing: an OpenAPI document with one under-described

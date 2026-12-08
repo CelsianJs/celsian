@@ -1,21 +1,20 @@
 // @celsian/cli -- Locate and inspect the user's exported CelsianApp
 
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { NO_APP_MARKER, type ProbeRequest, RESULT_MARKER, type RouteSummary } from "../probe/protocol.js";
+
+import { resolveTsxImport } from "./tsx.js";
+
+const execFileAsync = promisify(execFile);
 
 /** Entry files probed, in order, when no explicit entry is given. */
 export const DEFAULT_ENTRY_CANDIDATES = ["src/index.ts", "src/app.ts", "src/server.ts", "index.ts"];
 
-const NO_APP_MARKER = "__CELSIAN_NO_APP__";
-const RESULT_MARKER = "__CELSIAN_APP__:";
-
-export interface RouteInfo {
-  method: string;
-  url: string;
-  kind: string;
-}
+export type RouteInfo = RouteSummary;
 
 export interface AppProbeResult {
   /** Absolute path of the entry file that was loaded. */
@@ -53,53 +52,45 @@ export function findDefaultEntry(cwd: string): string | null {
 }
 
 /**
- * Load the user's entry module with tsx and report which export holds the
- * CelsianApp plus the routes it registered.
- *
- * Runs in a child process because the entry is TypeScript, may use top-level
- * await, and commonly calls `serve()` on import.
+ * The loader that runs inside the project. From `dist/` it is the compiled
+ * `.js`; when this module runs from source (the test suite), the `.ts`.
  */
-export function probeApp(entryPath: string, cwd: string): AppProbeResult {
-  // Written to a temp .mts file rather than passed via `tsx --eval`, because
-  // --eval compiles to CJS, which rejects the top-level await needed here
-  // ("Top-level await is currently not supported with the cjs output format").
-  const loaderScript = `const mod = await import(${JSON.stringify(`file://${entryPath}`)});
-const isApp = (v) => !!v && typeof v.getRoutes === 'function';
-const exportName = isApp(mod.default) ? 'default' : isApp(mod.app) ? 'app' : null;
-if (!exportName) {
-  console.error(${JSON.stringify(NO_APP_MARKER)});
-  process.exit(1);
+function loaderPath(): string {
+  const js = fileURLToPath(new URL("../probe/loader.js", import.meta.url));
+  return existsSync(js) ? js : fileURLToPath(new URL("../probe/loader.ts", import.meta.url));
 }
-const app = exportName === 'default' ? mod.default : mod.app;
-console.log(${JSON.stringify(RESULT_MARKER)} + JSON.stringify({ exportName, routes: app.getRoutes() }));
-// The entry may have called serve(app), leaving a listening server that keeps
-// the event loop alive -- exit explicitly now that the data is printed.
-process.exit(0);
-`;
 
-  const tmpDir = mkdtempSync(join(tmpdir(), "celsian-probe-"));
-  const loaderPath = join(tmpDir, "probe-app.mts");
-
-  let output: string;
+/**
+ * Load the user's entry module with tsx in a child process and answer one
+ * query about the CelsianApp it exports.
+ *
+ * A child process because the entry is TypeScript, may use top-level await,
+ * and commonly calls `serve()` on import.
+ */
+export async function runProbe<T>(
+  entryPath: string,
+  cwd: string,
+  request: ProbeRequest,
+): Promise<{ exportName: "default" | "app"; result: T }> {
+  let stdout: string;
   try {
-    writeFileSync(loaderPath, loaderScript, "utf-8");
-    output = execFileSync("npx", ["tsx", loaderPath], {
+    ({ stdout } = await execFileAsync(process.execPath, ["--import", resolveTsxImport(cwd), loaderPath()], {
       cwd,
       encoding: "utf-8",
-      stdio: ["pipe", "pipe", "pipe"],
-      // This budget covers an `npx tsx` COLD START, not the user's app doing
-      // work, so it has to absorb module resolution and a TypeScript transpile
-      // on a machine that may be busy. Unloaded it completes in well under a
-      // second; on a loaded CI runner (or a laptop mid-build) it was observed
-      // hitting the old 30s ceiling and failing a green build for no reason.
-      // Overshooting here costs nothing in the normal case: the process exits
-      // as soon as it has answered, and the timeout is only ever reached when
-      // something is genuinely wrong.
+      // Bound the trusted entry's initialization, including apps that start
+      // a server and install their own SIGTERM handler.
       timeout: 120_000,
-      // If the entry calls serve(), bind an ephemeral port so this never fails
-      // with EADDRINUSE while the real dev server is running.
-      env: { ...process.env, PORT: "0" },
-    });
+      killSignal: "SIGKILL",
+      maxBuffer: 64 * 1024 * 1024,
+      env: {
+        ...process.env,
+        // If the entry calls serve(), bind an ephemeral port so this never
+        // fails with EADDRINUSE while the real dev server is running.
+        PORT: "0",
+        CELSIAN_PROBE_ENTRY: pathToFileURL(entryPath).href,
+        CELSIAN_PROBE_REQUEST: JSON.stringify(request),
+      },
+    }));
   } catch (error) {
     const err = error as Error & { stderr?: string };
     const stderr = err.stderr ?? "";
@@ -107,13 +98,11 @@ process.exit(0);
       throw new AppProbeError({ reason: "no-app" });
     }
     throw new AppProbeError({ reason: "load-failed", detail: stderr.trim() || err.message });
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
   }
 
   // Find our marked JSON line; other lines may be console output from the
   // user's app initialization.
-  const jsonLine = output
+  const jsonLine = stdout
     .split("\n")
     .reverse()
     .find((line) => line.startsWith(RESULT_MARKER));
@@ -121,12 +110,26 @@ process.exit(0);
   if (!jsonLine) throw new AppProbeError({ reason: "bad-output" });
 
   try {
-    const parsed = JSON.parse(jsonLine.slice(RESULT_MARKER.length)) as {
-      exportName: "default" | "app";
-      routes: RouteInfo[];
-    };
-    return { entryPath, exportName: parsed.exportName, routes: parsed.routes };
+    return JSON.parse(jsonLine.slice(RESULT_MARKER.length)) as { exportName: "default" | "app"; result: T };
   } catch {
     throw new AppProbeError({ reason: "bad-output" });
+  }
+}
+
+/** Which export holds the app, and the routes it registered. */
+export async function probeApp(entryPath: string, cwd: string): Promise<AppProbeResult> {
+  const { exportName, result } = await runProbe<{ routes: RouteInfo[] }>(entryPath, cwd, { mode: "routes" });
+  return { entryPath, exportName, routes: result.routes };
+}
+
+/** A one-line, actionable description of a probe failure. */
+export function describeProbeFailure(error: AppProbeError, entry: string): string {
+  switch (error.failure.reason) {
+    case "no-app":
+      return `${entry} does not export a CelsianApp. Export it as the default export or as a named "app" export.`;
+    case "bad-output":
+      return `Loaded ${entry} but could not read its route table from the output.`;
+    default:
+      return `Failed to load ${entry}:\n${error.failure.detail}`;
   }
 }
