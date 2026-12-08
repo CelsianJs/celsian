@@ -145,10 +145,10 @@ export function createBunWebSocketHandler(app: CelsianApp, options: BunAdapterOp
 
     close(ws, code, reason) {
       const conn = connections.get(ws);
-      const { pathname, ip } = ws.data;
-      limiter.release(ip);
       if (!conn) return;
       connections.delete(ws);
+      const { pathname, ip } = ws.data;
+      limiter.release(ip);
       app.wsRegistry.getHandler(pathname)?.close?.(conn, code, reason);
       app.wsRegistry.removeConnection(pathname, conn);
     },
@@ -239,8 +239,15 @@ export function createBunHandler(app: CelsianApp, options: BunAdapterOptions = {
  * Bun.serve(createBunServeOptions(app, { port: 3000 }));
  * ```
  */
+function parseEnvPort(): number {
+  const raw = typeof process !== "undefined" ? process.env?.PORT : undefined;
+  if (!raw) return 3000;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isNaN(parsed) || parsed < 0 || parsed > 65535 ? 3000 : parsed;
+}
+
 export function createBunServeOptions(app: CelsianApp, options: BunAdapterOptions = {}): BunServeOptions {
-  const port = options.port ?? parseInt(process.env.PORT || "3000", 10);
+  const port = options.port ?? parseEnvPort();
   const hostname = options.hostname ?? "0.0.0.0";
 
   const serveOptions: BunServeOptions = {

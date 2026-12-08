@@ -10,19 +10,83 @@ import {
   unmatchedTriggerWarning,
 } from "@celsian/core/internal/platform";
 
+/** Options for {@link createVercelHandler}. */
+export interface VercelHandlerOptions {
+  /**
+   * Trust `x-forwarded-proto` and `x-forwarded-host` when constructing the
+   * request URL. Default `false` so spoofed forwarding headers cannot poison
+   * the request origin unless explicitly opted in (or configured on `createApp`).
+   */
+  trustProxy?: boolean;
+  /**
+   * Allowlist of hostnames accepted from `x-forwarded-host` when `trustProxy` is `true`.
+   * When provided, forwarded hosts outside this list are ignored in favor of `Host`.
+   */
+  trustedHosts?: string[];
+}
+
+/** Extract the first comma-separated token from a Node HTTP header value. */
+function firstHeaderToken(value: string | string[] | undefined): string | undefined {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (!raw) return undefined;
+  const first = raw.split(",")[0]?.trim();
+  return first || undefined;
+}
+
+/** True when `host` is a bare authority (`host` or `host:port`) with no path, userinfo, or control chars. */
+function isValidAuthority(host: string): boolean {
+  if (!host || host.length > 255) return false;
+  if (/[\s/\\@?#]/.test(host)) return false;
+  for (let i = 0; i < host.length; i++) {
+    const code = host.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  return true;
+}
+
 /**
  * Create a Vercel Serverless Function handler (Node.js runtime).
  * Converts Node.js IncomingMessage to Web Request, processes via app.handle(),
  * and writes the Web Response back to ServerResponse.
  */
-export function createVercelHandler(app: CelsianApp) {
+export function createVercelHandler(app: CelsianApp, options: VercelHandlerOptions = {}) {
+  const trustProxy = options.trustProxy === true;
+  const trustedHosts = options.trustedHosts ? new Set(options.trustedHosts.map((h) => h.toLowerCase())) : null;
+
   return async (req: IncomingMessage, res: ServerResponse) => {
     try {
-      const proto = req.headers["x-forwarded-proto"] ?? "https";
-      const host = req.headers["x-forwarded-host"] ?? req.headers.host ?? "localhost";
-      const url = new URL(req.url ?? "/", `${proto}://${host}`);
+      const forwardedProto = trustProxy ? firstHeaderToken(req.headers["x-forwarded-proto"])?.toLowerCase() : undefined;
+      const proto = forwardedProto === "http" || forwardedProto === "https" ? forwardedProto : "https";
+
+      const rawForwardedHost = trustProxy ? firstHeaderToken(req.headers["x-forwarded-host"]) : undefined;
+      const forwardedHost =
+        rawForwardedHost !== undefined && (trustedHosts === null || trustedHosts.has(rawForwardedHost.toLowerCase()))
+          ? rawForwardedHost
+          : undefined;
+      const host = forwardedHost ?? firstHeaderToken(req.headers.host) ?? "localhost";
+
+      const target = req.url ?? "/";
+      if (!isValidAuthority(host) || target.includes("#") || target.includes("\\")) {
+        res.statusCode = 400;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ error: "Bad Request", statusCode: 400, code: "BAD_REQUEST" }));
+        return;
+      }
+
+      let url: URL;
+      try {
+        url = new URL(target, `${proto}://${host}`);
+      } catch {
+        res.statusCode = 400;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ error: "Bad Request", statusCode: 400, code: "BAD_REQUEST" }));
+        return;
+      }
 
       const webRequest = nodeToWebRequest(req, url);
+      if (forwardedHost !== undefined) {
+        webRequest.headers.set("host", forwardedHost);
+      }
       const response = await app.handle(webRequest);
       await writeWebResponse(res, response);
     } catch (error) {
@@ -106,7 +170,8 @@ export interface VercelCronOptions {
  */
 export function createVercelCronHandler(app: CelsianApp, cronSecret?: string, options: VercelCronOptions = {}) {
   return async (request: Request): Promise<Response> => {
-    const secret = (cronSecret ?? process.env.CRON_SECRET ?? "").trim();
+    const envSecret = typeof process !== "undefined" ? process.env?.CRON_SECRET : undefined;
+    const secret = (cronSecret ?? envSecret ?? "").trim();
     if (!secret) {
       console.error("[celsian] CRON_SECRET not set -- rejecting all cron requests");
       return new Response(
@@ -181,3 +246,5 @@ function jsonResponse(body: unknown, status: number): Response {
     headers: { "content-type": "application/json; charset=utf-8" },
   });
 }
+
+export default createVercelHandler;

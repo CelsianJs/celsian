@@ -257,6 +257,11 @@ function resolveConfig(options: JWTOptions): ResolvedJWTConfig {
   let getSignKey: () => Promise<SignKey>;
 
   if (options.secret !== undefined) {
+    if (options.secret === "") {
+      throw new CelsianError(
+        "[@celsian/jwt] `secret` cannot be empty. Pass a non-empty HMAC secret (at least 32 bytes recommended).",
+      );
+    }
     const secretKey = new TextEncoder().encode(options.secret);
     checkHmacSecret(secretKey, algorithms, options.allowWeakSecret === true);
     getVerifyKey = () => Promise.resolve(secretKey as VerifyKey);

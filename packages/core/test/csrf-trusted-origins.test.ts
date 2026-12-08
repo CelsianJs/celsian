@@ -141,6 +141,16 @@ describe("CSRF trustedOrigins with Sec-Fetch-Site", () => {
     expect(res.status).toBe(403);
   });
 
+  it("rejects Origin: null even when Sec-Fetch-Site is absent", async () => {
+    const app = await setupApp({ trustedOrigins: [TRUSTED, "null"] });
+    const token = await mintToken(app);
+
+    const res = await post(app, { origin: "null" }, token);
+
+    expect(res.status).toBe(403);
+    expect(await json(res)).toMatchObject({ code: "CSRF_ORIGIN_MISMATCH" });
+  });
+
   it("rejects a cross-site request whose Origin matches this host but is not trusted", async () => {
     // inject() addresses the app as http://localhost, so this Origin names the
     // app's own host. The browser still says the initiator is another site

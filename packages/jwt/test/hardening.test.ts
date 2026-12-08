@@ -261,6 +261,10 @@ describe("configuration guards", () => {
   it("rejects an empty algorithm list rather than leaving the algorithm unpinned", () => {
     expect(() => jwt({ secret: SECRET, algorithms: [] })).toThrow(/non-empty/);
   });
+
+  it("rejects an empty HMAC secret string in all environments", () => {
+    expect(() => jwt({ secret: "" })).toThrow(/cannot be empty/);
+  });
 });
 
 describe("JWKS", () => {

@@ -232,7 +232,14 @@ export function csrf(options: CSRFOptions = {}): PluginFunction {
       if (checkOrigin) {
         const secFetchSite = request.headers.get("sec-fetch-site");
         const origin = request.headers.get("origin");
-        const usableOrigin = origin !== null && origin !== "" && origin !== "null" ? origin : null;
+        // An opaque "null" Origin (e.g. sandboxed iframe or data: URL) is never
+        // same-origin and must be rejected even when Sec-Fetch-Site is absent.
+        if (origin === "null") {
+          return reply
+            .status(403)
+            .json({ error: "CSRF origin mismatch", statusCode: 403, code: "CSRF_ORIGIN_MISMATCH" });
+        }
+        const usableOrigin = origin !== null && origin !== "" ? origin : null;
         let originHost: string | null = null;
         if (usableOrigin !== null) {
           try {

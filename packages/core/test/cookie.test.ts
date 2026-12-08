@@ -31,6 +31,11 @@ describe("Cookie parsing", () => {
     expect(cookies.good).toBe("ok");
     expect(cookies.bad).toBe("%ZZ");
   });
+
+  it("uses RFC 6265 first-wins semantics for duplicate cookie names", () => {
+    const cookies = parseCookies("session=specific-path-token; session=shadow-root-token");
+    expect(cookies.session).toBe("specific-path-token");
+  });
 });
 
 describe("Cookie serialization", () => {

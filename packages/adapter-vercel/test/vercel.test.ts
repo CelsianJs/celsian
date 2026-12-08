@@ -1,11 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { IncomingMessage, ServerResponse } from "node:http";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cors, createApp } from "@celsian/core";
 import { build } from "esbuild";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { createVercelCronHandler, createVercelEdgeHandler } from "../src/index.js";
+import { createVercelCronHandler, createVercelEdgeHandler, createVercelHandler } from "../src/index.js";
 
 function makeRequest(path: string, init?: RequestInit) {
   return new Request(`http://localhost${path}`, init);
@@ -373,6 +375,134 @@ describe("@celsian/adapter-vercel (Cron Handler)", () => {
     } else {
       delete process.env.CRON_SECRET;
     }
+  });
+
+  it("works safely on edge runtimes where globalThis.process is undefined", async () => {
+    const app = createApp();
+    app.cron("edge-job", "0 * * * *", async () => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    let missingStatus = 0;
+    let explicitStatus = 0;
+    let explicitBody: unknown;
+
+    vi.stubGlobal("process", undefined);
+    try {
+      const noSecret = createVercelCronHandler(app);
+      missingStatus = (await noSecret(makeCronRequest("/api/cron"))).status;
+
+      const withSecret = createVercelCronHandler(app, "explicit-edge-secret");
+      const res = await withSecret(makeCronRequest("/api/cron", "explicit-edge-secret"));
+      explicitStatus = res.status;
+      explicitBody = await res.json();
+    } finally {
+      vi.unstubAllGlobals();
+      errorSpy.mockRestore();
+    }
+
+    expect(missingStatus).toBe(503);
+    expect(explicitStatus).toBe(200);
+    expect(explicitBody).toEqual({ ran: ["edge-job"], failed: [] });
+  });
+});
+
+describe("@celsian/adapter-vercel (Node Serverless Handler)", () => {
+  async function invokeNodeHandler(
+    handler: ReturnType<typeof createVercelHandler>,
+    options: { url?: string; headers?: Record<string, string | string[]>; remoteAddress?: string },
+  ): Promise<{ status: number; body: string }> {
+    const socket = new Socket();
+    if (options.remoteAddress) {
+      Object.defineProperty(socket, "remoteAddress", { value: options.remoteAddress, configurable: true });
+    }
+    const req = new IncomingMessage(socket);
+    req.method = "GET";
+    req.url = options.url ?? "/whoami";
+    req.headers = options.headers ?? {};
+    req.push(null);
+
+    const res = new ServerResponse(req);
+    const chunks: Buffer[] = [];
+    const origWrite = res.write.bind(res);
+    res.write = ((chunk: unknown) => {
+      if (chunk !== undefined && chunk !== null) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      }
+      return true;
+    }) as typeof res.write;
+    const origEnd = res.end.bind(res);
+    res.end = ((chunk?: unknown) => {
+      if (chunk !== undefined && chunk !== null && typeof chunk !== "function") {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      }
+      return origEnd();
+    }) as typeof res.end;
+    void origWrite;
+
+    await handler(req, res);
+    socket.destroy();
+    return { status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") };
+  }
+
+  it("ignores spoofed x-forwarded-host and x-forwarded-proto by default", async () => {
+    const app = createApp();
+    app.get("/whoami", (req) => ({ url: req.url, ip: req.ip }));
+    await app.ready();
+
+    const handler = createVercelHandler(app);
+    const result = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: {
+        host: "app.example.com",
+        "x-forwarded-host": "evil.attacker.com",
+        "x-forwarded-proto": "http",
+      },
+      remoteAddress: "203.0.113.10",
+    });
+
+    expect(result.status).toBe(200);
+    expect(JSON.parse(result.body)).toEqual({
+      url: "https://app.example.com/whoami",
+      ip: "203.0.113.10",
+    });
+  });
+
+  it("honors validated forwarded headers only when trustProxy is explicitly enabled", async () => {
+    const app = createApp();
+    app.get("/whoami", (req) => ({ url: req.url }));
+    await app.ready();
+
+    const handler = createVercelHandler(app, { trustProxy: true });
+    const result = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: {
+        host: "internal.local",
+        "x-forwarded-host": "public.example.com, proxy.internal",
+        "x-forwarded-proto": "http, https",
+      },
+    });
+
+    expect(result.status).toBe(200);
+    expect(JSON.parse(result.body)).toEqual({ url: "http://public.example.com/whoami" });
+  });
+
+  it("returns 400 on malformed host or target with fragment/backslash instead of 500", async () => {
+    const app = createApp();
+    app.get("/whoami", () => ({ ok: true }));
+    await app.ready();
+
+    const handler = createVercelHandler(app, { trustProxy: true });
+    const badHost = await invokeNodeHandler(handler, {
+      url: "/whoami",
+      headers: { "x-forwarded-host": "evil.com/path@user" },
+    });
+    expect(badHost.status).toBe(400);
+
+    const badTarget = await invokeNodeHandler(handler, {
+      url: "/whoami\\evil",
+      headers: { host: "app.example.com" },
+    });
+    expect(badTarget.status).toBe(400);
   });
 });
 

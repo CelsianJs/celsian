@@ -153,23 +153,28 @@ describe("compileRoute -- regex escaping", () => {
 
 // ── Route validation ───────────────────────────────────────────
 describe("handleUpdateRoutes -- validation", () => {
+  const TEST_API_KEY = "validation-test-api-key";
+
   function makeRequest(routes: unknown[]): Request {
     return new Request("https://edge.example.com/__routes", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
       body: JSON.stringify({ routes }),
     });
   }
 
   it("rejects routes with missing fields", async () => {
     const req = makeRequest([{ pattern: "/api" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
   });
 
   it("rejects pattern that does not start with /", async () => {
     const req = makeRequest([{ pattern: "api/users", methods: ["GET"], origin: "https://api.example.com" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
     const body = (await result.response.json()) as { error: string };
     expect(body.error).toContain('start with "/"');
@@ -178,7 +183,7 @@ describe("handleUpdateRoutes -- validation", () => {
   it("rejects pattern exceeding 500 chars", async () => {
     const longPattern = `/${"a".repeat(501)}`;
     const req = makeRequest([{ pattern: longPattern, methods: ["GET"], origin: "https://api.example.com" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
     const body = (await result.response.json()) as { error: string };
     expect(body.error).toContain("maximum length");
@@ -186,7 +191,7 @@ describe("handleUpdateRoutes -- validation", () => {
 
   it("rejects invalid HTTP methods", async () => {
     const req = makeRequest([{ pattern: "/api", methods: ["HACK"], origin: "https://api.example.com" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
     const body = (await result.response.json()) as { error: string };
     expect(body.error).toContain("Invalid HTTP method");
@@ -194,13 +199,13 @@ describe("handleUpdateRoutes -- validation", () => {
 
   it("accepts valid HTTP methods (case-insensitive)", async () => {
     const req = makeRequest([{ pattern: "/api", methods: ["get", "POST", "put"], origin: "https://api.example.com" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(200);
   });
 
   it("rejects non-URL origins", async () => {
     const req = makeRequest([{ pattern: "/api", methods: ["GET"], origin: "not-a-url" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
     const body = (await result.response.json()) as { error: string };
     expect(body.error).toContain("not a valid URL");
@@ -208,7 +213,7 @@ describe("handleUpdateRoutes -- validation", () => {
 
   it("rejects non-http/https origins", async () => {
     const req = makeRequest([{ pattern: "/api", methods: ["GET"], origin: "ftp://files.example.com" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
     const body = (await result.response.json()) as { error: string };
     expect(body.error).toContain("http or https");
@@ -216,7 +221,7 @@ describe("handleUpdateRoutes -- validation", () => {
 
   it("rejects internal origins (SSRF via route update)", async () => {
     const req = makeRequest([{ pattern: "/api", methods: ["GET"], origin: "http://127.0.0.1:3000" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
     const body = (await result.response.json()) as { error: string };
     expect(body.error).toContain("internal address");
@@ -224,13 +229,13 @@ describe("handleUpdateRoutes -- validation", () => {
 
   it("rejects 10.x internal origins", async () => {
     const req = makeRequest([{ pattern: "/api", methods: ["GET"], origin: "http://10.0.0.5:8080" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
   });
 
   it("rejects 192.168.x internal origins", async () => {
     const req = makeRequest([{ pattern: "/api", methods: ["GET"], origin: "http://192.168.1.1" }]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(400);
   });
 
@@ -239,7 +244,7 @@ describe("handleUpdateRoutes -- validation", () => {
       { pattern: "/api/users", methods: ["GET", "POST"], origin: "https://api.example.com" },
       { pattern: "/api/posts/:id", methods: ["GET"], origin: "https://api.example.com" },
     ]);
-    const result = await handleUpdateRoutes(req, []);
+    const result = await handleUpdateRoutes(req, [], TEST_API_KEY);
     expect(result.response.status).toBe(200);
     const body = (await result.response.json()) as { success: boolean; routeCount: number };
     expect(body.success).toBe(true);

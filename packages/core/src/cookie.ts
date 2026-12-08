@@ -227,7 +227,10 @@ export function parseCookies(header: string): Record<string, string> {
     if (idx === -1) continue;
     const key = pair.slice(0, idx).trim();
     const value = pair.slice(idx + 1).trim();
-    if (key && !BLOCKED_KEYS.has(key)) {
+    if (key && !BLOCKED_KEYS.has(key) && !(key in cookies)) {
+      // RFC 6265 first-wins: browsers list more-specific path matches first, so
+      // keeping the first pair stops a broader-path shadow cookie from
+      // overriding a more-specific session or CSRF cookie.
       // Malformed percent-escapes (e.g. `%ZZ`) throw URIError, fall back to the
       // raw value rather than letting one bad cookie crash request parsing.
       try {

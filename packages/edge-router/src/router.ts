@@ -3,7 +3,7 @@ import { corsHeaders, preflightResponse } from "./cors.js";
 import { compileRoutes, matchRoute } from "./match.js";
 import { proxyRequest } from "./proxy.js";
 import type { CompiledRoute, EdgeRouterConfig } from "./types.js";
-import { handleUpdateRoutes } from "./update-routes.js";
+import { handleUpdateRoutes, isAuthorized } from "./update-routes.js";
 
 export { corsHeaders, isOriginAllowed, preflightResponse } from "./cors.js";
 export { applyRewrite, compileRoute, compileRoutes, matchRoute } from "./match.js";
@@ -27,8 +27,8 @@ export class RouteCache<K, V> {
   set(key: K, value: V): void {
     if (!this.map.has(key)) {
       if (this.keys.length >= MAX_CACHE_SIZE) {
-        const oldest = this.keys.shift()!;
-        this.map.delete(oldest);
+        const oldest = this.keys.shift();
+        if (oldest !== undefined) this.map.delete(oldest);
       }
       this.keys.push(key);
     }
@@ -100,8 +100,15 @@ export function createEdgeRouter(config: EdgeRouterConfig) {
         return result.response;
       }
 
-      // Route listing
+      // Route listing (authenticated; hides internal backend origins from public callers)
       if (url.pathname === "/__routes" && request.method === "GET") {
+        const apiKey = env?.ROUTER_API_KEY;
+        if (apiKey === undefined) {
+          return Response.json({ error: "Service Unavailable: ROUTER_API_KEY is not configured" }, { status: 503 });
+        }
+        if (!(await isAuthorized(request, apiKey))) {
+          return Response.json({ error: "Unauthorized" }, { status: 401 });
+        }
         return Response.json({
           routes: routes.map((r) => ({
             pattern: r.entry.pattern,
@@ -137,9 +144,28 @@ export function createEdgeRouter(config: EdgeRouterConfig) {
         const origin = request.headers.get("Origin") ?? "";
         const cors = corsHeaders(origin, config.cors);
         if (Object.keys(cors).length > 0) {
-          const newHeaders = new Headers(response.headers);
+          const newHeaders = new Headers();
+          for (const [key, value] of response.headers.entries()) {
+            if (key.toLowerCase() !== "set-cookie") newHeaders.append(key, value);
+          }
+          const setCookies = typeof response.headers.getSetCookie === "function" ? response.headers.getSetCookie() : [];
+          for (const cookie of setCookies) {
+            newHeaders.append("set-cookie", cookie);
+          }
           for (const [key, value] of Object.entries(cors)) {
-            newHeaders.set(key, value);
+            if (key.toLowerCase() === "vary") {
+              const existing = newHeaders.get("vary");
+              if (!existing) {
+                newHeaders.set("vary", value);
+              } else {
+                const parts = existing.split(",").map((part) => part.trim().toLowerCase());
+                if (!parts.includes("origin") && !parts.includes("*")) {
+                  newHeaders.set("vary", `${existing}, ${value}`);
+                }
+              }
+            } else {
+              newHeaders.set(key, value);
+            }
           }
           response = copyResponseWithHeaders(response, newHeaders);
         }

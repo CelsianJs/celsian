@@ -81,17 +81,59 @@ describe("POST /__routes with an API key", () => {
     for (const [algorithm] of digest.mock.calls) expect(algorithm).toBe("SHA-256");
   });
 
+  it("fails closed with 503 when ROUTER_API_KEY is unset on POST and GET /__routes", async () => {
+    const router = createEdgeRouter({
+      routes: [{ pattern: "/api", methods: ["GET"], origin: "https://internal-origin.example.com" }],
+    });
+
+    const postNoEnv = await router.fetch(update(`Bearer ${KEY}`));
+    expect(postNoEnv.status).toBe(503);
+
+    const postEmptyEnv = await router.fetch(update(`Bearer ${KEY}`), {});
+    expect(postEmptyEnv.status).toBe(503);
+
+    const getNoEnv = await router.fetch(new Request("https://edge.example.com/__routes"));
+    expect(getNoEnv.status).toBe(503);
+    expect(await getNoEnv.text()).not.toContain("internal-origin");
+  });
+
+  it("requires Bearer auth on GET /__routes so backend origins are not publicly disclosed", async () => {
+    const router = createEdgeRouter({
+      routes: [{ pattern: "/api", methods: ["GET"], origin: "https://secret-backend.example.com" }],
+    });
+    const env = { ROUTER_API_KEY: KEY };
+
+    const unauth = await router.fetch(new Request("https://edge.example.com/__routes"), env);
+    expect(unauth.status).toBe(401);
+    expect(await unauth.text()).not.toContain("secret-backend");
+
+    const wrong = await router.fetch(
+      new Request("https://edge.example.com/__routes", { headers: { Authorization: "Bearer wrong" } }),
+      env,
+    );
+    expect(wrong.status).toBe(401);
+
+    const ok = await router.fetch(
+      new Request("https://edge.example.com/__routes", { headers: { Authorization: `Bearer ${KEY}` } }),
+      env,
+    );
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as { routes: unknown[] }).routes).toHaveLength(1);
+  });
+
   it("leaves the routing table unchanged when the key is wrong, through the Worker", async () => {
     const router = createEdgeRouter({ routes: [] });
     const env = { ROUTER_API_KEY: KEY };
+    const authHeaders = { Authorization: `Bearer ${KEY}` };
+
     const denied = await router.fetch(update(KEY), env);
     expect(denied.status).toBe(401);
-    const listed = await router.fetch(new Request("https://edge.example.com/__routes"), env);
+    const listed = await router.fetch(new Request("https://edge.example.com/__routes", { headers: authHeaders }), env);
     expect(((await listed.json()) as { routes: unknown[] }).routes).toEqual([]);
 
     const allowed = await router.fetch(update(`bearer ${KEY}`), env);
     expect(allowed.status).toBe(200);
-    const after = await router.fetch(new Request("https://edge.example.com/__routes"), env);
+    const after = await router.fetch(new Request("https://edge.example.com/__routes", { headers: authHeaders }), env);
     expect(((await after.json()) as { routes: unknown[] }).routes).toHaveLength(1);
   });
 });

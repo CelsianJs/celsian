@@ -34,7 +34,7 @@ async function matchesApiKey(token: string, apiKey: string): Promise<boolean> {
  * Whether the request carries `Authorization: Bearer <apiKey>`. A bare key
  * without the scheme, another scheme and an empty configured key never match.
  */
-async function isAuthorized(request: Request, apiKey: string): Promise<boolean> {
+export async function isAuthorized(request: Request, apiKey: string): Promise<boolean> {
   const header = request.headers.get("Authorization");
   const scheme = header === null ? null : BEARER_SCHEME.exec(header);
   if (scheme === null || apiKey === "") return false;
@@ -92,23 +92,34 @@ function validateRouteEntry(route: RouteEntry): string | null {
  * Handle a POST to /__routes -- updates the routing table at runtime.
  *
  * Expects JSON body: { routes: RouteEntry[] }
- * When `apiKey` is set (an empty string included), the request must send
- * `Authorization: Bearer <apiKey>`; anything else gets a 401 and the body is
- * not read.
+ * Fails closed: returns 503 when `apiKey` is undefined (ROUTER_API_KEY unset),
+ * and 401 when `apiKey` is empty or the request does not carry a matching
+ * `Authorization: Bearer <apiKey>`. The body is never read before auth passes.
  */
 export async function handleUpdateRoutes(
   request: Request,
   _currentRoutes: CompiledRoute[],
   apiKey?: string,
 ): Promise<{ response: Response; routes?: CompiledRoute[] }> {
-  if (apiKey !== undefined) {
-    if (!(await isAuthorized(request, apiKey))) {
-      return {
-        response: Response.json({ success: false, error: "Unauthorized", routeCount: 0 } satisfies UpdateRoutesResult, {
-          status: 401,
-        }),
-      };
-    }
+  if (apiKey === undefined) {
+    return {
+      response: Response.json(
+        {
+          success: false,
+          error: "Service Unavailable: ROUTER_API_KEY is not configured",
+          routeCount: 0,
+        } satisfies UpdateRoutesResult,
+        { status: 503 },
+      ),
+    };
+  }
+
+  if (!(await isAuthorized(request, apiKey))) {
+    return {
+      response: Response.json({ success: false, error: "Unauthorized", routeCount: 0 } satisfies UpdateRoutesResult, {
+        status: 401,
+      }),
+    };
   }
 
   try {

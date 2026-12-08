@@ -188,6 +188,19 @@ describe("createBunServeOptions", () => {
       else process.env.PORT = previous;
     }
   });
+  it("falls back to port 3000 when PORT env var is not a valid number", async () => {
+    const app = createApp();
+    await app.ready();
+
+    const previous = process.env.PORT;
+    process.env.PORT = "not-a-port";
+    try {
+      expect(createBunServeOptions(app).port).toBe(3000);
+    } finally {
+      if (previous === undefined) delete process.env.PORT;
+      else process.env.PORT = previous;
+    }
+  });
 });
 
 describe("createBunHandler, WebSocket upgrade gate", () => {
@@ -366,6 +379,43 @@ describe("createBunWebSocketHandler, registry bridge", () => {
 
     expect(opened).toBe(1);
     expect(second.closed).toEqual([{ code: 1013, reason: "Too many connections" }]);
+  });
+
+  it("does not release an active slot when a rejected socket closes (cap bypass regression)", async () => {
+    const app = createApp();
+    let opened = 0;
+    app.ws("/live", { open: () => opened++ });
+    await app.ready();
+
+    const bridge = createBunWebSocketHandler(app, { maxConnectionsPerIP: 1 });
+    const first = fakeWS(data("9.9.9.9"));
+    bridge.open(first);
+    expect(opened).toBe(1);
+
+    // Rejected open triggers close() in Bun; that close MUST NOT decrement the active count.
+    const rejected = fakeWS(data("9.9.9.9"));
+    bridge.open(rejected);
+    expect(rejected.closed).toEqual([{ code: 1013, reason: "Too many connections" }]);
+    bridge.close(rejected, 1013, "Too many connections");
+    bridge.close(rejected, 1013, "Too many connections");
+
+    // A third socket from the same IP must still be rejected while `first` is open.
+    const third = fakeWS(data("9.9.9.9"));
+    bridge.open(third);
+    expect(opened).toBe(1);
+    expect(third.closed).toEqual([{ code: 1013, reason: "Too many connections" }]);
+
+    // Closing `first` twice must only free one slot.
+    bridge.close(first, 1000, "bye");
+    bridge.close(first, 1000, "bye");
+
+    const replacement = fakeWS(data("9.9.9.9"));
+    bridge.open(replacement);
+    expect(opened).toBe(2);
+    const overCap = fakeWS(data("9.9.9.9"));
+    bridge.open(overCap);
+    expect(opened).toBe(2);
+    expect(overCap.closed).toEqual([{ code: 1013, reason: "Too many connections" }]);
   });
 
   it("exposes maxPayloadLength with a 1 MiB default", async () => {

@@ -357,4 +357,36 @@ describe("ETag: Migrated withETag from @celsian/server to @celsian/core", () => 
     const second = await withETag(new Request("http://localhost/data", { headers: { "if-none-match": etag } }), data);
     expect(second.status).toBe(304);
   });
+
+  it("supports RFC 9110 If-None-Match lists, wildcard '*', and weak comparison", async () => {
+    const data = { hello: "world" };
+    const weakRes = await withETag(new Request("http://localhost/data"), data);
+    const weakTag = weakRes.headers.get("etag") ?? "";
+    const strongTag = weakTag.replace(/^W\//, "");
+
+    // Comma-separated list with non-matching tag first
+    const listRes = await withETag(
+      new Request("http://localhost/data", { headers: { "if-none-match": `"other", ${weakTag}` } }),
+      data,
+    );
+    expect(listRes.status).toBe(304);
+
+    // Wildcard '*'
+    const starRes = await withETag(new Request("http://localhost/data", { headers: { "if-none-match": "*" } }), data);
+    expect(starRes.status).toBe(304);
+
+    // Weak comparison: strong tag in If-None-Match matches weak ETag and vice versa
+    const weakVsStrong = await withETag(
+      new Request("http://localhost/data", { headers: { "if-none-match": strongTag } }),
+      data,
+    );
+    expect(weakVsStrong.status).toBe(304);
+
+    const strongVsWeak = await withETag(
+      new Request("http://localhost/data", { headers: { "if-none-match": weakTag } }),
+      data,
+      { weak: false },
+    );
+    expect(strongVsWeak.status).toBe(304);
+  });
 });
