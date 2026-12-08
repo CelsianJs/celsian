@@ -127,10 +127,13 @@ describe("getFilesForTarget", () => {
       expect(content).toContain("FROM node:24-alpine");
     });
 
-    it("Dockerfile runs as non-root user", () => {
+    it("Dockerfile runs as non-root user and installs production-only dependencies", () => {
       const files = getFilesForTarget("docker");
       const content = files.find(([p]) => p === "Dockerfile")?.[1] ?? "";
       expect(content).toContain("USER celsian");
+      expect(content).toContain("AS deps");
+      expect(content).toContain("--omit=dev");
+      expect(content).toContain("--chown=celsian:celsian");
     });
 
     it(".dockerignore excludes node_modules and .git", () => {

@@ -72,5 +72,47 @@ describe("flyAdapter", () => {
       // Node 20 reached end of life on 2026-04-30.
       expect(readFileSync(join(TMP_DIR, "Dockerfile"), "utf8")).toContain("FROM node:24-alpine AS base");
     });
+
+    it("honors custom serverEntry and copies its output directory", async () => {
+      await flyAdapter({ appName: "custom-app", healthCheckPath: "/ready", primaryRegion: "lhr" }).buildEnd({
+        serverEntry: "dist/index.js",
+        clientDir: "dist/client",
+        staticDir: "public",
+        outDir: TMP_DIR,
+      });
+
+      const dockerfile = readFileSync(join(TMP_DIR, "Dockerfile"), "utf8");
+      const flyToml = readFileSync(join(TMP_DIR, "fly.toml"), "utf8");
+      expect(dockerfile).toContain('CMD ["node", "dist/index.js"]');
+      expect(dockerfile).toContain("COPY --chown=celsian:celsian dist/ ./dist/");
+      expect(dockerfile).toContain("USER celsian");
+      expect(flyToml).toContain("path = '/ready'");
+      expect(flyToml).toContain("primary_region = 'lhr'");
+
+      await flyAdapter().buildEnd({
+        serverEntry: "./build/server.mjs",
+        clientDir: "build/client",
+        staticDir: "public",
+        outDir: TMP_DIR,
+      });
+      const customDocker = readFileSync(join(TMP_DIR, "Dockerfile"), "utf8");
+      expect(customDocker).toContain('CMD ["node", "build/server.mjs"]');
+      expect(customDocker).toContain("COPY --chown=celsian:celsian build/ ./build/");
+    });
+
+    it("rejects unsafe characters in appName, primaryRegion, healthCheckPath, nodeVersion, and serverEntry", async () => {
+      expect(() => flyAdapter({ appName: "bad'\n[env]" })).toThrow(/Invalid appName/);
+      expect(() => flyAdapter({ primaryRegion: "iad'\n" })).toThrow(/Invalid primaryRegion/);
+      expect(() => flyAdapter({ healthCheckPath: "/health'\n" })).toThrow(/Invalid healthCheckPath/);
+      expect(() => flyAdapter({ nodeVersion: "24\nRUN evil" })).toThrow(/Invalid nodeVersion/);
+      await expect(
+        flyAdapter().buildEnd({
+          serverEntry: "../escape.js",
+          clientDir: "dist/client",
+          staticDir: "public",
+          outDir: TMP_DIR,
+        }),
+      ).rejects.toThrow(/Invalid serverEntry/);
+    });
   });
 });

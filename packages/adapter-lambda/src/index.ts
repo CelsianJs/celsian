@@ -1,7 +1,7 @@
 // @celsian/adapter-lambda -- AWS Lambda adapter (API Gateway v2, v1/REST, and ALB)
 
 import type { CelsianApp } from "@celsian/core";
-import { isJsonMediaType, mediaTypeEssence, setRemoteAddress } from "@celsian/core";
+import { HttpError, isJsonMediaType, mediaTypeEssence, setRemoteAddress } from "@celsian/core";
 
 /** `application/*` types whose bodies are text, returned to API Gateway unencoded. */
 const TEXT_APPLICATION_TYPES = new Set([
@@ -120,10 +120,29 @@ function decodeBody(
   return body;
 }
 
+function buildValidatedLambdaRequest(
+  url: string,
+  method: string,
+  headers: Headers,
+  body: string | Uint8Array | undefined,
+): Request {
+  const hasBody = method !== "GET" && method !== "HEAD";
+  try {
+    new URL(url);
+    return new Request(url, {
+      method,
+      headers,
+      body: hasBody ? body : undefined,
+    });
+  } catch {
+    throw new HttpError(400, "Bad Request");
+  }
+}
+
 function v2EventToRequest(event: APIGatewayProxyEventV2): Request {
   const headers = new Headers();
   for (const [key, value] of Object.entries(event.headers)) {
-    if (value) headers.set(key, value);
+    if (value !== undefined) headers.set(key, value);
   }
 
   // APIGW v2 delivers request cookies in event.cookies, not in headers
@@ -131,21 +150,15 @@ function v2EventToRequest(event: APIGatewayProxyEventV2): Request {
     headers.set("cookie", event.cookies.join("; "));
   }
 
-  const host = headers.get("host") ?? "localhost";
+  const host = headers.get("host") || "localhost";
   const rawProto = headers.get("x-forwarded-proto") ?? "https";
   const proto = rawProto === "http" || rawProto === "https" ? rawProto : "https";
   const queryString = event.rawQueryString ? `?${event.rawQueryString}` : "";
   const url = `${proto}://${host}${event.rawPath}${queryString}`;
   const method = event.requestContext.http.method;
-
   const body = decodeBody(event.body, event.isBase64Encoded);
-  const hasBody = method !== "GET" && method !== "HEAD";
 
-  return new Request(url, {
-    method,
-    headers,
-    body: hasBody ? body : undefined,
-  });
+  return buildValidatedLambdaRequest(url, method, headers, body);
 }
 
 /**
@@ -187,26 +200,20 @@ function v1EventToRequest(event: APIGatewayProxyEventV1 | ALBEvent, encodedQuery
   }
   if (event.headers) {
     for (const [key, value] of Object.entries(event.headers)) {
-      if (value && !headers.has(key)) headers.set(key, value);
+      if (value !== undefined && !headers.has(key)) headers.set(key, value);
     }
   }
 
-  const host = headers.get("host") ?? "localhost";
+  const host = headers.get("host") || "localhost";
   const rawProto = headers.get("x-forwarded-proto") ?? "https";
   const proto = rawProto === "http" || rawProto === "https" ? rawProto : "https";
 
   const queryString = v1QueryString(event, encodedQuery);
   const url = `${proto}://${host}${event.path}${queryString ? `?${queryString}` : ""}`;
   const method = event.httpMethod;
-
   const body = decodeBody(event.body, event.isBase64Encoded);
-  const hasBody = method !== "GET" && method !== "HEAD";
 
-  return new Request(url, {
-    method,
-    headers,
-    body: hasBody ? body : undefined,
-  });
+  return buildValidatedLambdaRequest(url, method, headers, body);
 }
 
 /**
@@ -314,6 +321,13 @@ export function createLambdaHandler(app: CelsianApp) {
       const usesMultiValueHeaders = shape === "alb" ? (event as ALBEvent).multiValueHeaders != null : true;
       return await responseToV1Result(response, usesMultiValueHeaders);
     } catch (error) {
+      if (error instanceof HttpError && error.statusCode === 400) {
+        return {
+          statusCode: 400,
+          headers: { "content-type": "application/json; charset=utf-8" },
+          body: JSON.stringify({ error: "Bad Request", statusCode: 400, code: "BAD_REQUEST" }),
+        };
+      }
       console.error("[celsian] Unhandled error in Lambda handler:", error);
       return {
         statusCode: 500,
@@ -323,3 +337,5 @@ export function createLambdaHandler(app: CelsianApp) {
     }
   };
 }
+
+export default createLambdaHandler;

@@ -88,13 +88,16 @@ export function createDenoHandler(app: CelsianApp): DenoFetchHandler {
  * serveDeno(app, { port: 3000 });
  * ```
  */
-export function serveDeno(app: CelsianApp, options: DenoAdapterOptions = {}): void {
+export function serveDeno(app: CelsianApp, options: DenoAdapterOptions = {}): unknown {
   // Read PORT via globalThis so the file type-checks under both Deno (no Node types)
   // and Node (`tsc`), without a bare `process` identifier.
   const proc = (globalThis as Record<string, unknown>).process as
     | { env?: Record<string, string | undefined> }
     | undefined;
-  const port = options.port ?? parseInt(proc?.env?.PORT ?? "3000", 10);
+  const rawPort = proc?.env?.PORT;
+  const parsedPort = rawPort ? Number.parseInt(rawPort, 10) : 3000;
+  const fallbackPort = Number.isNaN(parsedPort) || parsedPort < 0 || parsedPort > 65535 ? 3000 : parsedPort;
+  const port = options.port ?? fallbackPort;
   const hostname = options.hostname ?? "0.0.0.0";
 
   const handler = createDenoHandler(app);
@@ -102,7 +105,7 @@ export function serveDeno(app: CelsianApp, options: DenoAdapterOptions = {}): vo
   // Call Deno.serve, we use globalThis to avoid needing Deno types at compile time
   const Deno = (globalThis as Record<string, unknown>).Deno as
     | {
-        serve: (opts: DenoServeOptions, handler: DenoFetchHandler) => void;
+        serve: (opts: DenoServeOptions, handler: DenoFetchHandler) => unknown;
       }
     | undefined;
 
@@ -113,7 +116,7 @@ export function serveDeno(app: CelsianApp, options: DenoAdapterOptions = {}): vo
     );
   }
 
-  Deno.serve(
+  return Deno.serve(
     {
       port,
       hostname,

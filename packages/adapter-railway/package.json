@@ -42,9 +42,6 @@
     "deployment"
   ],
   "sideEffects": false,
-  "peerDependencies": {
-    "@celsian/core": "workspace:^"
-  },
   "devDependencies": {
     "@celsian/core": "workspace:*"
   }

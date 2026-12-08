@@ -115,13 +115,39 @@ describe("plugins and adapters share the app's @celsian/core", () => {
   // A plugin that depends on its own copy of core gets a second copy on
   // version skew, and `instanceof HttpError` in the app's error handler then
   // fails for errors the plugin throws. A peer dependency resolves to the
-  // app's copy. The umbrella package and the CLI ship core themselves.
-  const OWN_CORE = new Set(["core", "celsian", "cli", "create-celsian", "mcp", "schema", "edge-router"]);
-  const packages = readdirSync(join(repoRoot, "packages")).filter((name) => !OWN_CORE.has(name));
+  // app's copy. The umbrella package and the CLI ship core themselves;
+  // adapter-fly and adapter-railway only generate deploy config files and have
+  // no runtime dependency on core at all.
+  const CONFIG_ONLY_ADAPTERS = new Set(["adapter-fly", "adapter-railway"]);
+  const NO_CORE_PEER = new Set([
+    "core",
+    "celsian",
+    "cli",
+    "create-celsian",
+    "mcp",
+    "schema",
+    "edge-router",
+    ...CONFIG_ONLY_ADAPTERS,
+  ]);
+  const packages = readdirSync(join(repoRoot, "packages")).filter((name) => !NO_CORE_PEER.has(name));
 
-  it.each(packages)("packages/%s declares @celsian/core as a peer, not a dependency", (name) => {
+  it.each(packages)("packages/%s declares @celsian/core as a workspace:^ peer, not a dependency", (name) => {
     const manifest = JSON.parse(readFileSync(join(repoRoot, "packages", name, "package.json"), "utf8"));
     expect(manifest.dependencies?.["@celsian/core"]).toBeUndefined();
-    expect(manifest.peerDependencies?.["@celsian/core"]).toMatch(/^workspace:/);
+    expect(manifest.peerDependencies?.["@celsian/core"]).toBe("workspace:^");
+  });
+
+  it.each([...CONFIG_ONLY_ADAPTERS])("packages/%s has no unused @celsian/core runtime or peer dependency", (name) => {
+    const manifest = JSON.parse(readFileSync(join(repoRoot, "packages", name, "package.json"), "utf8"));
+    expect(manifest.dependencies?.["@celsian/core"]).toBeUndefined();
+    expect(manifest.peerDependencies?.["@celsian/core"]).toBeUndefined();
+  });
+
+  it("every public package declares prepublishOnly", () => {
+    for (const dir of readdirSync(join(repoRoot, "packages"))) {
+      const manifest = JSON.parse(readFileSync(join(repoRoot, "packages", dir, "package.json"), "utf8"));
+      if (manifest.private) continue;
+      expect(manifest.scripts?.prepublishOnly, manifest.name).toBe("tsc -b");
+    }
   });
 });

@@ -70,7 +70,41 @@ describe("railwayAdapter", () => {
       const dockerfile = readFileSync(join(TMP_DIR, "Dockerfile"), "utf8");
       expect(dockerfile).toContain("FROM node:24-alpine AS base");
       expect(dockerfile).toContain("CMD wget -qO- http://localhost:3000/ready || exit 1");
+      expect(dockerfile).toContain("USER celsian");
+      expect(dockerfile).toContain("--chown=celsian:celsian");
       expect(dockerfile).not.toContain("--production");
+    });
+
+    it("honors custom serverEntry across Procfile, railway.json, and Dockerfile", async () => {
+      await railwayAdapter({ dockerfile: true, healthCheckPath: "/healthz" }).buildEnd({
+        serverEntry: "dist/index.js",
+        clientDir: "dist/client",
+        staticDir: "public",
+        outDir: TMP_DIR,
+      });
+
+      expect(readFileSync(join(TMP_DIR, "Procfile"), "utf8")).toBe("web: node dist/index.js\n");
+      const railwayJson = JSON.parse(readFileSync(join(TMP_DIR, "railway.json"), "utf8"));
+      expect(railwayJson.deploy.startCommand).toBe("node dist/index.js");
+      expect(railwayJson.deploy.healthcheckPath).toBe("/healthz");
+
+      const dockerfile = readFileSync(join(TMP_DIR, "Dockerfile"), "utf8");
+      expect(dockerfile).toContain('CMD ["node", "dist/index.js"]');
+      expect(dockerfile).toContain("CMD wget -qO- http://localhost:3000/healthz || exit 1");
+      expect(dockerfile).toContain("USER celsian");
+    });
+
+    it("rejects unsafe characters in nodeVersion, healthCheckPath, and serverEntry", async () => {
+      expect(() => railwayAdapter({ nodeVersion: "24\nRUN bad" })).toThrow(/Invalid nodeVersion/);
+      expect(() => railwayAdapter({ healthCheckPath: "/health; rm -rf /" })).toThrow(/Invalid healthCheckPath/);
+      await expect(
+        railwayAdapter({ dockerfile: true }).buildEnd({
+          serverEntry: "dist/index.js; evil",
+          clientDir: "dist/client",
+          staticDir: "public",
+          outDir: TMP_DIR,
+        }),
+      ).rejects.toThrow(/Invalid serverEntry/);
     });
   });
 });

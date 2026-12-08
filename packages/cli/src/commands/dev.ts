@@ -67,11 +67,13 @@ export async function devCommand(options: DevOptions = {}): Promise<number> {
     let watcher: FSWatcher | undefined;
     let child: ChildProcess | undefined;
     let forceStop: ReturnType<typeof setTimeout> | undefined;
+    let debounceTimer: ReturnType<typeof setTimeout> | undefined;
     let restarting = false;
     let signalExitCode: number | undefined;
 
     function dispose(): void {
       clearTimeout(forceStop);
+      clearTimeout(debounceTimer);
       watcher?.close();
       process.off("SIGINT", onInterrupt);
       process.off("SIGTERM", onTerminate);
@@ -147,9 +149,18 @@ export async function devCommand(options: DevOptions = {}): Promise<number> {
       watcher = watch(resolve(cwd, "src"), { recursive: true }, (_event, filename) => {
         if (signalExitCode !== undefined || restarting) return;
         if (filename && (filename.endsWith(".ts") || filename.endsWith(".js"))) {
-          restarting = true;
-          logger.dim("Restarting...");
-          stopChild();
+          clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => {
+            if (signalExitCode !== undefined || restarting) return;
+            restarting = true;
+            logger.dim("Restarting...");
+            if (child) {
+              stopChild();
+            } else {
+              restarting = false;
+              start();
+            }
+          }, 50);
         }
       });
       watcher.once("error", warnNoWatcher);

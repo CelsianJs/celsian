@@ -265,6 +265,14 @@ RUN \\
 COPY . .
 RUN npm run build
 
+FROM node:24-alpine AS deps
+WORKDIR /app
+COPY package.json package-lock.json* pnpm-lock.yaml* ./
+RUN \\
+  if [ -f pnpm-lock.yaml ]; then corepack enable && pnpm install --frozen-lockfile --prod; \\
+  elif [ -f package-lock.json ]; then npm ci --omit=dev; \\
+  else npm install --omit=dev; fi
+
 FROM node:24-alpine
 WORKDIR /app
 # serve() binds 127.0.0.1 unless NODE_ENV=production or HOST is set, and a
@@ -272,9 +280,9 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 RUN addgroup -g 1001 -S celsian && adduser -S celsian -u 1001
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/package.json ./
-COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder --chown=celsian:celsian /app/dist ./dist
+COPY --from=builder --chown=celsian:celsian /app/package.json ./
+COPY --from=deps --chown=celsian:celsian /app/node_modules ./node_modules
 USER celsian
 EXPOSE 3000
 CMD ["node", "dist/index.js"]

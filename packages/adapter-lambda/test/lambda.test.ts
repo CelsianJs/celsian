@@ -550,4 +550,31 @@ describe("@celsian/adapter-lambda (ALB)", () => {
     expect(setCookies?.[0]).toContain("a=1");
     expect(setCookies?.[1]).toContain("b=2");
   });
+
+  it("preserves empty-string header values and returns 400 for malformed hosts", async () => {
+    const app = createApp();
+    app.get("/hdr", (req) => ({
+      present: req.headers.has("x-empty"),
+      value: req.headers.get("x-empty"),
+    }));
+
+    const handler = createLambdaHandler(app);
+    const emptyHeaderRes = (await handler(
+      createALBEvent({
+        path: "/hdr",
+        headers: { host: "alb.example.com", "x-empty": "" },
+      }),
+    )) as APIGatewayProxyResultV1;
+    expect(emptyHeaderRes.statusCode).toBe(200);
+    expect(JSON.parse(emptyHeaderRes.body ?? "{}")).toEqual({ present: true, value: "" });
+
+    const malformedRes = (await handler(
+      createALBEvent({
+        path: "/hdr",
+        headers: { host: "[broken-host" },
+      }),
+    )) as APIGatewayProxyResultV1;
+    expect(malformedRes.statusCode).toBe(400);
+    expect(JSON.parse(malformedRes.body ?? "{}")).toMatchObject({ statusCode: 400, code: "BAD_REQUEST" });
+  });
 });

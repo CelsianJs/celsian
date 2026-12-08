@@ -21,7 +21,10 @@
     "prepublishOnly": "tsc -b"
   },
   "peerDependencies": {
-    "@celsian/core": "workspace:>=0.6.5 <1.0.0"
+    "@celsian/core": "workspace:^"
+  },
+  "devDependencies": {
+    "@celsian/core": "workspace:*"
   },
   "publishConfig": {
     "access": "public"

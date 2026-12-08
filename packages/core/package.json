@@ -45,6 +45,11 @@
       "import": "./dist/plugins/analytics.js",
       "default": "./dist/plugins/analytics.js"
     },
+    "./plugins/upload": {
+      "types": "./dist/plugins/upload.d.ts",
+      "import": "./dist/plugins/upload.js",
+      "default": "./dist/plugins/upload.js"
+    },
     "./package.json": "./package.json",
     "./fetch-representation": {
       "types": "./dist/fetch-representation.d.ts",
@@ -76,7 +81,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -b"
+    "build": "tsc -b",
+    "prepublishOnly": "tsc -b"
   },
   "dependencies": {
     "@celsian/schema": "workspace:*"
