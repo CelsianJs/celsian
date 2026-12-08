@@ -1,5 +1,40 @@
 # create-celsian
 
+## 0.8.0
+
+### Minor Changes
+
+- 7f6dadd: Generated projects ship an `AGENTS.md` for coding agents (commands, layout, and the API rules that are easy to get wrong), with a one-line `CLAUDE.md` that imports it. Its examples are compiled and run against the real packages in CI. The Node templates add `@celsian/cli` as a dev dependency, so `npx celsian routes --json`, `openapi` and `validate` work without a download.
+- 09538f3: `celsian create --json` reports why scaffolding failed: `INVALID_NAME`, `UNKNOWN_TEMPLATE` or `DIRECTORY_NOT_EMPTY`. All three used to share one code, `SCAFFOLD_FAILED`. `ScaffoldError` from `create-celsian` carries the same value as `code`.
+
+  Behaviour change: scripts that matched `SCAFFOLD_FAILED` from `celsian create --json` now see the specific code.
+
+- 31377d3: The `full` template keys rate limiting on `request.ip`, the address that opened the connection, with `createApp({ clientIp })` read from a new `CLIENT_IP_HEADER` variable (`fly-client-ip` on Fly.io). It used to require `TRUST_PROXY=true` with a hop count, which trusted `X-Forwarded-For` without checking who sent it, and it refused to boot in production without it. `TRUST_PROXY` and `TRUSTED_PROXY_HOPS` are gone from the template.
+
+### Patch Changes
+
+- 7f62aa2: In production (`NODE_ENV` or `CELSIAN_ENV` is `production`), `csrf()` throws when no `secret` (or an empty one) is configured. A random per-process secret made tokens fail across instances behind a load balancer and after every restart or serverless cold start. Pass `allowEphemeralSecret: true` to keep the per-process secret on a single long-running instance. The full template reads `CSRF_SECRET`, and its `.env.example` documents it.
+- 30b7e05: Runtime and tooling fixes:
+
+  - `@celsian/adapter-lambda`: return `400` on malformed host/URL headers, preserve empty-string header values, and add a default export.
+  - `@celsian/core`: export the `./plugins/upload` subpath, guard `process` access in `serve()` and `loadConfig()` for edge runtimes, and support RFC 9110 `If-None-Match` lists, wildcards, and weak comparisons in `withETag()`.
+  - `@celsian/ws-redis`: clear the pending subscribe promise on failure so transient Redis subscription failures can be retried.
+  - `@celsian/cache`: make `CacheError` extend `CelsianError`.
+  - `@celsian/adapter-bun`, `@celsian/adapter-deno`, and `@celsian/adapter-node`: tighten Bun WebSocket per-IP connection slot release, validate `PORT` env parsing against `NaN` and out-of-range values, and give `serveDeno()` a typed `DenoHttpServer` return handle.
+  - `@celsian/cli` and `create-celsian`: install production-only dependencies in generated Dockerfiles, debounce `celsian dev` restarts and keep watching after non-signal child exits, declare optional `esbuild` peerDependency, and align `AGENTS.md` error-hiding wording with `exposesErrorDetails()`.
+
+- 1f62a02: `app.inject({ body })` now sends the body, as another name for `payload` (Fastify's inject accepts it too). It used to be ignored, so the request went out empty and the route saw no body. Passing both `payload` and `body` throws. llms.txt, the scaffolded AGENTS.md and CLAUDE.md say so.
+- eb3cf86: Document which inspection commands execute project code. Mark MCP project inspection tools as capable of side effects and keep the documentation tools read-only.
+- 430f095: Generated Dockerfiles and the SAM template use Node 24 (`node:24-alpine`, `node:24-slim`, `nodejs24.x`), an LTS line. Node 20 reached end of life on 2026-04-30. `flyAdapter()` and `railwayAdapter()` default `nodeVersion` to `"24"` and `healthCheckPath` to `/health`, the route `app.health()` serves (it was `/api/health`, which no template serves). The Railway Dockerfile's `HEALTHCHECK` uses `healthCheckPath` instead of a fixed `/api/health`, and installs with `--omit=dev`.
+- 703eaf3: `register(plugin, { prefix, encapsulate: false })` now throws instead of silently registering the plugin's routes without the prefix. Drop `encapsulate: false` to mount the plugin under the prefix, or drop `prefix` to make it app-wide. The plugin scoping rule is now stated the same way in llms.txt, the scaffolded AGENTS.md, the READMEs, docs/plugins.md, docs/hooks.md and the `PluginOptions` JSDoc: only a prefix scopes a plugin, and an unprefixed plugin is app-wide with or without `encapsulate: true`.
+- 85559e4: Complete the REST starter's user CRUD routes with validated PUT and DELETE endpoints, and exercise both in the starter tests.
+- f963b56: Generate starter-specific validation examples and document the exit codes and JSON for schema rejections and command errors. Show each section heading once in MCP docs search.
+- 6b3d7e4: Newly generated full, basic, rest-api and rpc-api Node projects run `npm start` with host-provided settings. The default is production error handling and a `0.0.0.0` listener. Set `HOST` to override the address. The full Docker image uses the same startup command. The full starter requires deployment settings unless the host explicitly selects development.
+
+  For local development, `npm run dev` loads the generated `.env`, which sets `NODE_ENV=development` in all four templates. Existing projects must update their own startup scripts and configuration to adopt these changes.
+
+- af3da23: The rest-api and rpc-api templates answer `GET /health`, which the Fly and Railway configs from `celsian deploy` probe. Every template now has it.
+
 ## 0.7.0
 
 ### Minor Changes

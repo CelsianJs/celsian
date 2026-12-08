@@ -1,5 +1,22 @@
 # @celsian/compress
 
+## 0.8.0
+
+### Minor Changes
+
+- 9dd9c5a: Plugins and adapters declare `@celsian/core` as a peer dependency instead of pinning their own copy. On version skew npm installed two copies of core, and `instanceof HttpError` in the app's error handler failed for errors a plugin threw. Install `@celsian/core` (or `celsian`) next to them, as every template already does. npm 7+ and pnpm install a missing peer automatically.
+
+### Patch Changes
+
+- b998ce8: Built-in Content-Type checks compare the media-type essence (`type/subtype`, lowercased, parameters dropped) through `mediaTypeEssence()`, with `isJsonMediaType()` and `isFormMediaType()`. Body parsing, `upload()`, response-schema validation, `@celsian/rpc`, `@celsian/compress` and the Lambda adapter use these checks.
+
+  Behaviour changes:
+
+  - `text/plain; charset=application/json` is text, not JSON. A cross-origin page can send it without a CORS preflight, and core used to parse it as JSON.
+  - `Application/JSON` and `+json` types such as `application/merge-patch+json` are parsed as JSON. They used to be left unparsed and fail validation with `Required`.
+  - `addContentTypeParser()` matches the type/subtype case-insensitively. Registrations with matching parameter text take precedence over unqualified registrations. Parameter values retain their case, and a qualified prefix must end at a parameter boundary.
+  - `@celsian/rpc` now has `@celsian/core` as a peer dependency.
+
 ## 0.7.0
 
 ### Patch Changes

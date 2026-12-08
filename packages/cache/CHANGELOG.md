@@ -1,5 +1,27 @@
 # @celsian/cache
 
+## 0.8.0
+
+### Minor Changes
+
+- 9dd9c5a: Plugins and adapters declare `@celsian/core` as a peer dependency instead of pinning their own copy. On version skew npm installed two copies of core, and `instanceof HttpError` in the app's error handler failed for errors a plugin threw. Install `@celsian/core` (or `celsian`) next to them, as every template already does. npm 7+ and pnpm install a missing peer automatically.
+- 2c42135: A `SameSite=None` cookie is always `Secure`. `serializeCookie()`, `reply.cookie()` and the session store add `Secure` to it even over plain HTTP, where the default would leave it off, and throw on `{ sameSite: "none", secure: false }`. Browsers drop a `SameSite=None` cookie that is not `Secure`, so it used to be set and then silently never stored. The session store now parses and serializes its cookie with core's `parseCookies()` and `serializeCookie()` instead of its own copies, so its `Set-Cookie` attributes come in core's order.
+
+  A session still selects the first cookie with its configured name when multiple cookies share that name.
+
+### Patch Changes
+
+- 30b7e05: Runtime and tooling fixes:
+
+  - `@celsian/adapter-lambda`: return `400` on malformed host/URL headers, preserve empty-string header values, and add a default export.
+  - `@celsian/core`: export the `./plugins/upload` subpath, guard `process` access in `serve()` and `loadConfig()` for edge runtimes, and support RFC 9110 `If-None-Match` lists, wildcards, and weak comparisons in `withETag()`.
+  - `@celsian/ws-redis`: clear the pending subscribe promise on failure so transient Redis subscription failures can be retried.
+  - `@celsian/cache`: make `CacheError` extend `CelsianError`.
+  - `@celsian/adapter-bun`, `@celsian/adapter-deno`, and `@celsian/adapter-node`: tighten Bun WebSocket per-IP connection slot release, validate `PORT` env parsing against `NaN` and out-of-range values, and give `serveDeno()` a typed `DenoHttpServer` return handle.
+  - `@celsian/cli` and `create-celsian`: install production-only dependencies in generated Dockerfiles, debounce `celsian dev` restarts and keep watching after non-signal child exits, declare optional `esbuild` peerDependency, and align `AGENTS.md` error-hiding wording with `exposesErrorDetails()`.
+
+- 27480df: Core's cross-package helpers now live under `@celsian/core/internal/*`: `internal/node-request` (used by `@celsian/adapter-node`) and `internal/fetch-representation` (used by `@celsian/cache` and `@celsian/edge-router`). They are not public API. `@celsian/core/fetch-representation` stays as a deprecated alias for packages built against 0.7.0.
+
 ## 0.7.0
 
 ### Patch Changes

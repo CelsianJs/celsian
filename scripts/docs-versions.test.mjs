@@ -13,6 +13,16 @@ import { snapshotDocs } from "./docs-snapshot.mjs";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const tempDirs = [];
 
+const repoManifest = JSON.parse(readFileSync(join(root, "site/versions.json"), "utf8"));
+const currentExact = JSON.parse(readFileSync(join(root, "packages/celsian/package.json"), "utf8")).version;
+const [curMajor, curMinor, curPatch] = currentExact.split(".").map(Number);
+const currentMinor = `${curMajor}.${curMinor}`;
+const currentTag = `celsian@${currentExact}`;
+const nextPatchExact = `${curMajor}.${curMinor}.${curPatch + 1}`;
+const nextMinor = `${curMajor}.${curMinor + 1}`;
+const nextMinorExact = `${curMajor}.${curMinor + 1}.0`;
+const archivedIds = repoManifest.versions.filter((v) => v.status === "archived").map((v) => v.id);
+
 function createFixtureWorkspace() {
   const dir = mkdtempSync(join(tmpdir(), "celsian-docs-versions-"));
   tempDirs.push(dir);
@@ -45,8 +55,8 @@ describe("versioned docs site and snapshot automation", () => {
     const result = checkDocsVersions({ repoRoot: root, outDir });
     expect(result.failures).toEqual([]);
     expect(result.ok).toBe(true);
-    expect(result.stats.latest).toBe("0.7");
-    expect(result.stats.latestExact).toBe("0.7.0");
+    expect(result.stats.latest).toBe(currentMinor);
+    expect(result.stats.latestExact).toBe(currentExact);
   });
 
   it("refreshes latestExact and vercel redirects in place on a patch bump", () => {
@@ -54,18 +64,18 @@ describe("versioned docs site and snapshot automation", () => {
     for (const pkgRel of ["packages/celsian/package.json", "packages/core/package.json"]) {
       const p = join(dir, pkgRel);
       const data = JSON.parse(readFileSync(p, "utf8"));
-      data.version = "0.7.1";
+      data.version = nextPatchExact;
       writeFileSync(p, `${JSON.stringify(data, null, 2)}\n`, "utf8");
     }
 
     const snap = snapshotDocs({ repoRoot: dir, released: "2026-12-10" });
     expect(snap.action).toBe("patch-refresh");
-    expect(snap.current).toEqual({ minor: "0.7", exact: "0.7.1" });
+    expect(snap.current).toEqual({ minor: currentMinor, exact: nextPatchExact });
 
     const manifest = JSON.parse(readFileSync(join(dir, "site/versions.json"), "utf8"));
-    expect(manifest.latest).toBe("0.7");
-    expect(manifest.latestExact).toBe("0.7.1");
-    expect(manifest.versions).toHaveLength(2);
+    expect(manifest.latest).toBe(currentMinor);
+    expect(manifest.latestExact).toBe(nextPatchExact);
+    expect(manifest.versions).toHaveLength(repoManifest.versions.length);
 
     const check = checkDocsVersions({ repoRoot: dir });
     expect(check.failures).toEqual([]);
@@ -77,40 +87,43 @@ describe("versioned docs site and snapshot automation", () => {
     const readmePath = join(dir, "docs/README.md");
     const originalReadme = readFileSync(readmePath, "utf8");
 
-    // Initialize a git repository and tag the released 0.7.0 docs before editing for 0.8.0.
+    // Initialize a git repository and tag the released docs before editing for the next minor.
     execFileSync("git", ["init"], { cwd: dir, stdio: "pipe" });
     execFileSync("git", ["add", "."], { cwd: dir, stdio: "pipe" });
-    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "release 0.7.0"], {
-      cwd: dir,
-      stdio: "pipe",
-    });
-    execFileSync("git", ["tag", "celsian@0.7.0"], { cwd: dir, stdio: "pipe" });
+    execFileSync(
+      "git",
+      ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", `release ${currentExact}`],
+      { cwd: dir, stdio: "pipe" },
+    );
+    execFileSync("git", ["tag", currentTag], { cwd: dir, stdio: "pipe" });
 
-    // Simulate working-tree docs changes made for 0.8.0 that must NOT leak into the 0.7 archive.
-    writeFileSync(readmePath, `${originalReadme}\n\n<!-- v0.8-only-marker -->\n`, "utf8");
+    // Simulate working-tree docs changes made for the next minor that must NOT leak into the archive.
+    writeFileSync(readmePath, `${originalReadme}\n\n<!-- next-minor-only-marker -->\n`, "utf8");
 
     for (const pkgRel of ["packages/celsian/package.json", "packages/core/package.json"]) {
       const p = join(dir, pkgRel);
       const data = JSON.parse(readFileSync(p, "utf8"));
-      data.version = "0.8.0";
+      data.version = nextMinorExact;
       writeFileSync(p, `${JSON.stringify(data, null, 2)}\n`, "utf8");
     }
 
     const snap = snapshotDocs({ repoRoot: dir, released: "2026-12-20" });
     expect(snap.action).toBe("minor-snapshot");
-    expect(snap.fromTag).toBe("celsian@0.7.0");
+    expect(snap.fromTag).toBe(currentTag);
     expect(snap.frozenFiles).toBeGreaterThanOrEqual(10);
-    expect(existsSync(join(dir, "site/versions/0.7/README.md"))).toBe(true);
-    expect(existsSync(join(dir, "site/versions/0.7/hooks.md"))).toBe(true);
-    expect(readFileSync(join(dir, "site/versions/0.7/README.md"), "utf8")).not.toContain("v0.8-only-marker");
+    expect(existsSync(join(dir, `site/versions/${currentMinor}/README.md`))).toBe(true);
+    expect(existsSync(join(dir, `site/versions/${currentMinor}/hooks.md`))).toBe(true);
+    expect(readFileSync(join(dir, `site/versions/${currentMinor}/README.md`), "utf8")).not.toContain(
+      "next-minor-only-marker",
+    );
 
     const manifest = JSON.parse(readFileSync(join(dir, "site/versions.json"), "utf8"));
-    expect(manifest.latest).toBe("0.8");
-    expect(manifest.latestExact).toBe("0.8.0");
+    expect(manifest.latest).toBe(nextMinor);
+    expect(manifest.latestExact).toBe(nextMinorExact);
     expect(manifest.versions.map((v) => `${v.id}:${v.status}`)).toEqual([
-      "0.8:latest",
-      "0.7:archived",
-      "0.6:archived",
+      `${nextMinor}:latest`,
+      `${currentMinor}:archived`,
+      ...archivedIds.map((id) => `${id}:archived`),
     ]);
 
     const check = checkDocsVersions({ repoRoot: dir });
@@ -124,23 +137,26 @@ describe("versioned docs site and snapshot automation", () => {
     for (const pkgRel of ["packages/celsian/package.json", "packages/core/package.json"]) {
       const p = join(dir, pkgRel);
       const data = JSON.parse(readFileSync(p, "utf8"));
-      data.version = "0.8.0";
+      data.version = nextMinorExact;
       writeFileSync(p, `${JSON.stringify(data, null, 2)}\n`, "utf8");
     }
 
-    expect(() => snapshotDocs({ repoRoot: dir, released: "2026-12-20" })).toThrow(/celsian@0\.7\.0/);
-    expect(() => snapshotDocs({ repoRoot: dir, released: "2026-12-20", dryRun: true })).toThrow(/celsian@0\.7\.0/);
+    const escapedTag = currentTag.replaceAll(".", "\\.");
+    expect(() => snapshotDocs({ repoRoot: dir, released: "2026-12-20" })).toThrow(new RegExp(escapedTag));
+    expect(() => snapshotDocs({ repoRoot: dir, released: "2026-12-20", dryRun: true })).toThrow(new RegExp(escapedTag));
   });
 
   it("falls back to version root in the switcher when a slug exists only in latest", () => {
     const dir = createFixtureWorkspace();
-    writeFileSync(join(dir, "docs/new-guide.md"), "# New Guide\n\nIntroduced in 0.7.\n", "utf8");
+    writeFileSync(join(dir, "docs/new-guide.md"), "# New Guide\n\nIntroduced in latest.\n", "utf8");
     const outDir = join(dir, "site/dist");
     buildSite({ repoRoot: dir, outDir });
 
     const html = readFileSync(join(outDir, "docs/new-guide/index.html"), "utf8");
-    expect(html).toContain('<option value="/docs/new-guide/" selected>v0.7 (Latest)</option>');
-    expect(html).toContain('<option value="/v/0.6/">v0.6</option>');
+    expect(html).toContain(`<option value="/docs/new-guide/" selected>v${currentMinor} (Latest)</option>`);
+    for (const id of archivedIds) {
+      expect(html).toContain(`<option value="/v/${id}/">v${id}</option>`);
+    }
 
     const check = checkDocsVersions({ repoRoot: dir, outDir });
     expect(check.failures).toEqual([]);

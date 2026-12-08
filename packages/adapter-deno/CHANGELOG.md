@@ -1,5 +1,19 @@
 # @celsian/adapter-deno
 
+## 0.8.0
+
+### Patch Changes
+
+- f8af5be: Every built-in error body now carries a machine-readable `code`, as docs/errors.md promises. The JWT guard's 401s go through `reply.unauthorized()` (`UNAUTHORIZED`, plus `statusCode`). The CSRF 403s are `CSRF_ORIGIN_MISMATCH` or `CSRF_TOKEN_MISMATCH`, both listed in docs/errors.md. The rate-limit 429 is `TOO_MANY_REQUESTS`. The adapters' 500 fallbacks are `INTERNAL_SERVER_ERROR`, and the Vercel cron handler's 401 and 503 are `UNAUTHORIZED` and `SERVICE_UNAVAILABLE`. Fields were only added; none changed.
+- 30b7e05: Runtime and tooling fixes:
+
+  - `@celsian/adapter-lambda`: return `400` on malformed host/URL headers, preserve empty-string header values, and add a default export.
+  - `@celsian/core`: export the `./plugins/upload` subpath, guard `process` access in `serve()` and `loadConfig()` for edge runtimes, and support RFC 9110 `If-None-Match` lists, wildcards, and weak comparisons in `withETag()`.
+  - `@celsian/ws-redis`: clear the pending subscribe promise on failure so transient Redis subscription failures can be retried.
+  - `@celsian/cache`: make `CacheError` extend `CelsianError`.
+  - `@celsian/adapter-bun`, `@celsian/adapter-deno`, and `@celsian/adapter-node`: tighten Bun WebSocket per-IP connection slot release, validate `PORT` env parsing against `NaN` and out-of-range values, and give `serveDeno()` a typed `DenoHttpServer` return handle.
+  - `@celsian/cli` and `create-celsian`: install production-only dependencies in generated Dockerfiles, debounce `celsian dev` restarts and keep watching after non-signal child exits, declare optional `esbuild` peerDependency, and align `AGENTS.md` error-hiding wording with `exposesErrorDetails()`.
+
 ## 0.7.0
 
 ## 0.6.9

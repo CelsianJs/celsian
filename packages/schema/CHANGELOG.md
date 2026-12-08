@@ -1,5 +1,18 @@
 # @celsian/schema
 
+## 0.8.0
+
+### Minor Changes
+
+- 099020c: TypeBox query and path params are converted to the types the schema declares. A querystring schema with `Type.Number()` used to reject `?page=3` with 400 ("Expected number"), because query values are strings. `@celsian/core` now runs the new `coerceToSchema` from `@celsian/schema` on `schema.querystring` and `schema.params` before validating: numeric strings become numbers for `Type.Number()` and `Type.Integer()`, `true`/`false`/`1`/`0` become booleans for `Type.Boolean()`, and arrays of those convert each value. A value that does not convert still fails with 400. Zod and Valibot schemas are unchanged (use `z.coerce.number()`).
+
+### Patch Changes
+
+- ab088c0: Fewer allocations per request, with no change in behaviour. Query strings made only of ASCII characters are parsed without `URLSearchParams`, with the same result; anything else still goes through `URLSearchParams`. Cookies and the headers an `onSend` hook adds reach a fast response without intermediate `Headers` copies. `reply.header()` settles a valid value with one check. Request and reply decorations are applied without an array per entry. The TypeBox adapter no longer casts input to an Object schema that it has just checked, since the cast returns it unchanged.
+- cbdef8d: The TypeBox adapter checks input with `Value.Check` and builds the error list only when the check fails, instead of walking `Value.Errors` on every input. Results, issues and unknown-key stripping are unchanged; valid input is validated faster.
+- 9dffcc2: `fromTypeBox()` and `fromValibot()` take `unknown` instead of `any`, and the RPC client, the analytics plugin and `serve()` no longer use `any` internally. Any schema value is still accepted. No behaviour change.
+- 923e8d0: Internal: replaced `as unknown as` casts with typed reads (`Reflect.get`, typed intersections) or removed them where the types already matched. No behaviour change.
+
 ## 0.7.0
 
 ## 0.6.9

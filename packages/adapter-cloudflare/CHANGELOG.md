@@ -1,5 +1,18 @@
 # @celsian/adapter-cloudflare
 
+## 0.8.0
+
+### Minor Changes
+
+- 9dd9c5a: Plugins and adapters declare `@celsian/core` as a peer dependency instead of pinning their own copy. On version skew npm installed two copies of core, and `instanceof HttpError` in the app's error handler failed for errors a plugin threw. Install `@celsian/core` (or `celsian`) next to them, as every template already does. npm 7+ and pnpm install a missing peer automatically.
+- 2db7030: A cron trigger whose schedule no `app.cron()` job has now runs nothing and logs a warning naming the registered schedules. It used to run every job, so a `*/5 * * * *` trigger ran a daily job every five minutes. To keep the old fallback, pass `createCloudflareHandler(app, { runAllCronJobsOnUnmatchedTrigger: true })` or `createVercelCronHandler(app, secret, { runAllOnUnmatched: true })`. A Vercel handler with no `schedule` still runs every job.
+
+### Patch Changes
+
+- f8af5be: Every built-in error body now carries a machine-readable `code`, as docs/errors.md promises. The JWT guard's 401s go through `reply.unauthorized()` (`UNAUTHORIZED`, plus `statusCode`). The CSRF 403s are `CSRF_ORIGIN_MISMATCH` or `CSRF_TOKEN_MISMATCH`, both listed in docs/errors.md. The rate-limit 429 is `TOO_MANY_REQUESTS`. The adapters' 500 fallbacks are `INTERNAL_SERVER_ERROR`, and the Vercel cron handler's 401 and 503 are `UNAUTHORIZED` and `SERVICE_UNAVAILABLE`. Fields were only added; none changed.
+- 8df648e: The cron-job selection and runner that adapter-cloudflare and adapter-vercel each carried, and the constant-time comparisons in `csrf()` and adapter-vercel, now live once in core under the internal subpath `@celsian/core/internal/platform`. No behaviour change.
+- 923e8d0: Internal: replaced `as unknown as` casts with typed reads (`Reflect.get`, typed intersections) or removed them where the types already matched. No behaviour change.
+
 ## 0.7.0
 
 ### Patch Changes

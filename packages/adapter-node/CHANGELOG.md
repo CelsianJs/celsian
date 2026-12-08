@@ -1,5 +1,37 @@
 # @celsian/adapter-node
 
+## 0.8.0
+
+### Minor Changes
+
+- 42ff79b: `serve()` from `@celsian/adapter-node` returns the listening `http.Server`, so the caller can close it. It used to return nothing, leaving no way to shut the server down. The README and JSDoc now describe it as the minimal Node runner, with a shutdown example, and point production processes at `serve()` from `@celsian/core`.
+- 9dd9c5a: Plugins and adapters declare `@celsian/core` as a peer dependency instead of pinning their own copy. On version skew npm installed two copies of core, and `instanceof HttpError` in the app's error handler failed for errors a plugin threw. Install `@celsian/core` (or `celsian`) next to them, as every template already does. npm 7+ and pnpm install a missing peer automatically.
+
+### Patch Changes
+
+- 30b7e05: Runtime and tooling fixes:
+
+  - `@celsian/adapter-lambda`: return `400` on malformed host/URL headers, preserve empty-string header values, and add a default export.
+  - `@celsian/core`: export the `./plugins/upload` subpath, guard `process` access in `serve()` and `loadConfig()` for edge runtimes, and support RFC 9110 `If-None-Match` lists, wildcards, and weak comparisons in `withETag()`.
+  - `@celsian/ws-redis`: clear the pending subscribe promise on failure so transient Redis subscription failures can be retried.
+  - `@celsian/cache`: make `CacheError` extend `CelsianError`.
+  - `@celsian/adapter-bun`, `@celsian/adapter-deno`, and `@celsian/adapter-node`: tighten Bun WebSocket per-IP connection slot release, validate `PORT` env parsing against `NaN` and out-of-range values, and give `serveDeno()` a typed `DenoHttpServer` return handle.
+  - `@celsian/cli` and `create-celsian`: install production-only dependencies in generated Dockerfiles, debounce `celsian dev` restarts and keep watching after non-signal child exits, declare optional `esbuild` peerDependency, and align `AGENTS.md` error-hiding wording with `exposesErrorDetails()`.
+
+- 27480df: Core's cross-package helpers now live under `@celsian/core/internal/*`: `internal/node-request` (used by `@celsian/adapter-node`) and `internal/fetch-representation` (used by `@celsian/cache` and `@celsian/edge-router`). They are not public API. `@celsian/core/fetch-representation` stays as a deprecated alias for packages built against 0.7.0.
+- 474603b: Faster request handling under `serve()` on Node, with no API change. The Node adapter now builds the Web `Request`, its body stream and its abort signal only when a handler or hook uses them, instead of on every request. `request.url`, `request.method` and `request.headers` come straight from the Node request. Everything a handler could do with the request before still works, including reading the body or the signal late. A request body the app never reads no longer holds up the next request on a keep-alive connection: Node discards it after the response, as it does for any Node server.
+
+  `serve()` from `@celsian/adapter-node` now hands the app the same lazy request, so it gets the same gain. Its options, its 400 answers for malformed targets and the URL and `Host` it reports are unchanged.
+
+  JSON and text request bodies are now read straight from the Node request instead of through a Web stream. The body limit, the 413 response, what a handler sees when it reads the body again, and the keep-alive behaviour after an oversized body are unchanged.
+
+  Server-Sent Events from `createSSEStream()` and `createSSEHub()` are written straight to the Node response instead of through a Web stream. Headers, event framing, heartbeats, `onClose` when the client leaves and `channel.response` are unchanged, and the response body still works as a Web stream wherever something reads it (`inject()`, Bun, Deno, Workers, a plugin that wraps the body).
+
+  A `reply.json()`, `reply.send()` or `reply.html()` response that an `onSend` hook adds headers or cookies to is still written in one piece on Node, now with a `Content-Length` header instead of chunked transfer encoding.
+
+- 4eb943c: `serve()` and `@celsian/adapter-node` now share one copy of the static-file handler, the fallback error writer and request-target parsing, through the new internal subpath `@celsian/core/internal/node-http`. No behaviour change.
+- e69129c: Files served from `staticDir` (core's `serve()` and `@celsian/adapter-node`) get the same content type as `reply.sendFile()` gives them. Text types now name `charset=utf-8` (`text/html; charset=utf-8` instead of `text/html`), the extension is matched in any case, and `.jpeg`, `.gif`, `.webp`, `.pdf`, `.zip`, `.csv`, `.xml`, `.txt` and `.mp4` get their real type instead of `application/octet-stream`.
+
 ## 0.7.0
 
 ### Patch Changes

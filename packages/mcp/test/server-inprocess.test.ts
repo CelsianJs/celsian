@@ -68,7 +68,7 @@ describe("createCelsianMcpServer in-process", () => {
       // read_doc hit (with version comment) & AGENTS.md (without version)
       const coreDoc = await client.callTool({ name: "read_doc", arguments: { name: "core" } });
       expect(coreDoc.isError).toBeFalsy();
-      expect(JSON.stringify(coreDoc.content)).toContain("@celsian/core@0.7.0");
+      expect(JSON.stringify(coreDoc.content)).toMatch(/@celsian\/core@\d+\.\d+\.\d+/);
 
       const agentsDoc = await client.callTool({ name: "read_doc", arguments: { name: "AGENTS.md" } });
       expect(agentsDoc.isError).toBeFalsy();

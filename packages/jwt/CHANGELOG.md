@@ -1,5 +1,28 @@
 # @celsian/jwt
 
+## 0.8.0
+
+### Minor Changes
+
+- 9dd9c5a: Plugins and adapters declare `@celsian/core` as a peer dependency instead of pinning their own copy. On version skew npm installed two copies of core, and `instanceof HttpError` in the app's error handler failed for errors a plugin threw. Install `@celsian/core` (or `celsian`) next to them, as every template already does. npm 7+ and pnpm install a missing peer automatically.
+- 30b7e05: Security and runtime behavior hardening for 0.8.0:
+
+  - `@celsian/rpc`: disable `/_rpc/openapi.json` and `/_rpc/manifest.json` introspection by default unless `NODE_ENV`/`CELSIAN_ENV` is `development` or `test` (matching `exposesErrorDetails()`), or explicitly opted in via `introspection: true`.
+  - `@celsian/adapter-vercel`: default `createVercelHandler` to `trustProxy: false` and require both `trustProxy: true` and an explicit `trustedHosts` allowlist before accepting `x-forwarded-host` (matching `@celsian/core`), returning `400` on malformed authorities or request targets.
+  - `@celsian/core`: use RFC 6265 first-value-wins precedence in `parseCookies()`; roll back `transactionLifecycle()` on any `>= 400` response (not only thrown errors) with `onResponse` safety cleanup; reject `Origin: null` in `csrf()`; run `onSend` hooks on early hook short-circuits and always merge reply headers on early returns; default static HTML responses to `Cache-Control: no-cache`.
+  - `@celsian/jwt`: reject empty HMAC secrets in `jwt()`.
+  - `@celsian/adapter-fly` and `@celsian/adapter-railway`: honor `buildEnd({ serverEntry })` (defaulting to `dist/index.js`), copy `package.json` and root or nested server entries, validate interpolated config/Dockerfile values, and run Railway Docker images as non-root `celsian`.
+
+- 2a460e8: In production (`NODE_ENV` or `CELSIAN_ENV` is `production`), `jwt()` and `createJWTGuard()` throw for an HS\* secret shorter than 32 bytes, which can be brute-forced offline from a captured token. Pass `allowWeakSecret: true` to accept one. Outside production a short secret still only warns.
+
+### Patch Changes
+
+- d5e6e1c: The docs register authentication guards as `onRequest` hooks, and explain why: schema validation runs before `preHandler`, so a `preHandler` guard let an anonymous request with a bad body get a 400 listing the schema's fields instead of a 401. The jwt README, its JSDoc, `docs/hooks.md` (new "Authentication" section), the quickstart, the plugin and Fastify migration guides, the root README and CLAUDE.md all changed.
+- f8af5be: Every built-in error body now carries a machine-readable `code`, as docs/errors.md promises. The JWT guard's 401s go through `reply.unauthorized()` (`UNAUTHORIZED`, plus `statusCode`). The CSRF 403s are `CSRF_ORIGIN_MISMATCH` or `CSRF_TOKEN_MISMATCH`, both listed in docs/errors.md. The rate-limit 429 is `TOO_MANY_REQUESTS`. The adapters' 500 fallbacks are `INTERNAL_SERVER_ERROR`, and the Vercel cron handler's 401 and 503 are `UNAUTHORIZED` and `SERVICE_UNAVAILABLE`. Fields were only added; none changed.
+- 57205ca: The JWT guard accepts the `Bearer` scheme in any letter case. `Authorization: bearer <token>` was rejected with 401 even though auth schemes are case-insensitive (RFC 9110). More than one space between the scheme and the token is accepted too.
+- ecf737d: `jwt.sign()` keeps a caller's `exp` claim. It used to replace it with now plus the default lifetime, so a payload with a past `exp` came back as a token that verifies. Passing both `payload.exp` and `expiresIn` throws.
+- 923e8d0: Internal: replaced `as unknown as` casts with typed reads (`Reflect.get`, typed intersections) or removed them where the types already matched. No behaviour change.
+
 ## 0.7.0
 
 ### Patch Changes

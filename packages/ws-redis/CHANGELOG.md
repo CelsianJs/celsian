@@ -1,5 +1,24 @@
 # @celsian/ws-redis
 
+## 0.8.0
+
+### Minor Changes
+
+- 9dd9c5a: Plugins and adapters declare `@celsian/core` as a peer dependency instead of pinning their own copy. On version skew npm installed two copies of core, and `instanceof HttpError` in the app's error handler failed for errors a plugin threw. Install `@celsian/core` (or `celsian`) next to them, as every template already does. npm 7+ and pnpm install a missing peer automatically.
+
+### Patch Changes
+
+- 30b7e05: Runtime and tooling fixes:
+
+  - `@celsian/adapter-lambda`: return `400` on malformed host/URL headers, preserve empty-string header values, and add a default export.
+  - `@celsian/core`: export the `./plugins/upload` subpath, guard `process` access in `serve()` and `loadConfig()` for edge runtimes, and support RFC 9110 `If-None-Match` lists, wildcards, and weak comparisons in `withETag()`.
+  - `@celsian/ws-redis`: clear the pending subscribe promise on failure so transient Redis subscription failures can be retried.
+  - `@celsian/cache`: make `CacheError` extend `CelsianError`.
+  - `@celsian/adapter-bun`, `@celsian/adapter-deno`, and `@celsian/adapter-node`: tighten Bun WebSocket per-IP connection slot release, validate `PORT` env parsing against `NaN` and out-of-range values, and give `serveDeno()` a typed `DenoHttpServer` return handle.
+  - `@celsian/cli` and `create-celsian`: install production-only dependencies in generated Dockerfiles, debounce `celsian dev` restarts and keep watching after non-signal child exits, declare optional `esbuild` peerDependency, and align `AGENTS.md` error-hiding wording with `exposesErrorDetails()`.
+
+- ada1a39: Failures that cannot reach the client are no longer silent. A throwing `onSend` or `onResponse` hook, `onError` hook or custom error handler is logged through the app's logger with the request id, or on stderr with the request line when the app has no logger. With the default `createApp()` an `onResponse` hook error and an `onSend` hook error used to go to the silent no-op logger and vanish. `@celsian/ws-redis` reports a message from Redis it could not parse or deliver and a rejected fan-out subscription to `onError` (they were ignored), and `@celsian/queue-redis` reports an unparseable entry it deletes while re-driving dead letters or reclaiming an expired lease.
+
 ## 0.7.0
 
 ### Patch Changes
