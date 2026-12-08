@@ -1,6 +1,6 @@
 // @celsian/rpc, Router + handler execution
 
-import { exposesErrorDetails, isFormMediaType, isJsonMediaType, isProduction, mediaTypeEssence } from "@celsian/core";
+import { exposesErrorDetails, isFormMediaType, isJsonMediaType, mediaTypeEssence } from "@celsian/core";
 import { generateOpenAPI } from "./openapi.js";
 import type {
   ContextFactory,
@@ -40,7 +40,7 @@ export interface RPCLogger {
 /**
  * When to serve `/_rpc/openapi.json` and `/_rpc/manifest.json`.
  *
- * - `"development"` (default), served unless `NODE_ENV`/`CELSIAN_ENV` is `production`
+ * - `"development"` (default), served only when `NODE_ENV`/`CELSIAN_ENV` is `"development"` or `"test"` (and neither is `"production"`); hidden when unset or on edge runtimes without `process`
  * - `true`, always served (pair with `introspectionMiddlewares`)
  * - `false`, never served
  */
@@ -223,7 +223,7 @@ export class RPCHandler {
 
   /** Whether the introspection endpoints may be served in this process. */
   private introspectionEnabled(): boolean {
-    if (this.introspection === "development") return !isProduction();
+    if (this.introspection === "development") return exposesErrorDetails();
     return this.introspection;
   }
 
@@ -399,8 +399,8 @@ export class RPCHandler {
     }
 
     if (this.introspectionMiddlewares.length > 0) {
-      const ctx = await this.contextFactory(request);
       try {
+        const ctx = await this.contextFactory(request);
         await this.runChain(this.introspectionMiddlewares, ctx, async () => undefined);
       } catch (error) {
         return this.handleError(error, rpcPath);

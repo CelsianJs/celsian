@@ -26,8 +26,10 @@ export function createRPCClient<TRouter>(options: RPCClientOptions = {}): RPCCli
 
   function createProxy(path: string[] = []): unknown {
     return new Proxy(() => {}, {
-      get(_target, prop: string) {
-        if (prop === "then") return undefined;
+      get(_target, prop: string | symbol) {
+        if (typeof prop === "symbol" || prop === "then" || prop === "toJSON") return undefined;
+        if (prop === "toString") return () => (path.length ? `[RPCClient ${path.join(".")}]` : "[RPCClient]");
+        if (prop === "valueOf") return () => undefined;
 
         if (prop === "query") {
           return async (input?: unknown) => {

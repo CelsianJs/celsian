@@ -75,7 +75,9 @@ function buildDefaultConfig(): CelsianConfig {
   };
 }
 
-export async function loadConfig(root: string = process.cwd()): Promise<CelsianConfig> {
+export async function loadConfig(
+  root: string = typeof process !== "undefined" && typeof process.cwd === "function" ? process.cwd() : ".",
+): Promise<CelsianConfig> {
   const configFiles = ["celsian.config.ts", "celsian.config.js", "celsian.config.mjs"];
   const defaults = buildDefaultConfig();
 

@@ -427,6 +427,70 @@ describe("M-12: introspection endpoints must be gated", () => {
     }
   });
 
+  it("hides introspection by default when NODE_ENV and CELSIAN_ENV are unset (fail-closed)", async () => {
+    const savedNodeEnv = process.env.NODE_ENV;
+    const savedCelsianEnv = process.env.CELSIAN_ENV;
+    delete process.env.NODE_ENV;
+    delete process.env.CELSIAN_ENV;
+    try {
+      const handler = new RPCHandler(routes);
+      for (const path of ["manifest.json", "openapi.json"]) {
+        const res = await handler.handle(new Request(`http://localhost/_rpc/${path}`));
+        expect(res.status).toBe(404);
+        expect((await json<RpcError>(res)).error.code).toBe("NOT_FOUND");
+      }
+    } finally {
+      if (savedNodeEnv !== undefined) process.env.NODE_ENV = savedNodeEnv;
+      if (savedCelsianEnv !== undefined) process.env.CELSIAN_ENV = savedCelsianEnv;
+    }
+  });
+
+  it("hides introspection and masks 5xx errors on edge runtimes without process", async () => {
+    const failing = router({
+      boom: procedure.query(async () => {
+        throw new Error("postgres://admin:supersecret@db.internal/prod");
+      }),
+    });
+    const handler = new RPCHandler(failing, { logger: { error() {} } });
+
+    const introspectionStatuses: number[] = [];
+    let errStatus = 0;
+    let errBody: RpcError | undefined;
+    vi.stubGlobal("process", undefined);
+    try {
+      for (const path of ["manifest.json", "openapi.json"]) {
+        const res = await handler.handle(new Request(`http://localhost/_rpc/${path}`));
+        introspectionStatuses.push(res.status);
+      }
+
+      const errRes = await handler.handle(new Request("http://localhost/_rpc/boom"));
+      errStatus = errRes.status;
+      errBody = await json<RpcError>(errRes);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(introspectionStatuses).toEqual([404, 404]);
+    expect(errStatus).toBe(500);
+    expect(errBody?.error.message).toBe("Internal error");
+    expect(errBody?.error.code).toBe("INTERNAL_ERROR");
+    expect(JSON.stringify(errBody)).not.toContain("supersecret");
+  });
+
+  it("maps a throwing contextFactory inside serveIntrospection to a response", async () => {
+    const handler = new RPCHandler(routes, {
+      introspection: true,
+      contextFactory: () => {
+        throw new HttpError(401, "missing session");
+      },
+      introspectionMiddlewares: [async ({ next }) => next()],
+    });
+
+    const res = await handler.handle(new Request("http://localhost/_rpc/manifest.json"));
+    expect(res.status).toBe(401);
+    expect((await json<RpcError>(res)).error.code).toBe("UNAUTHORIZED");
+  });
+
   it("can be disabled outright with introspection: false", async () => {
     const handler = new RPCHandler(routes, { introspection: false });
     const res = await handler.handle(new Request("http://localhost/_rpc/manifest.json"));

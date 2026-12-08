@@ -59,6 +59,16 @@ interface RuntimeGlobals {
 const runtimeGlobals = globalThis as typeof globalThis & RuntimeGlobals;
 const DEFAULT_SHUTDOWN_TIMEOUT = 10_000;
 
+function readEnv(name: string): string | undefined {
+  return typeof process !== "undefined" ? process.env?.[name] : undefined;
+}
+
+function parsePort(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw === "") return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isNaN(parsed) || parsed < 0 || parsed > 65535 ? fallback : parsed;
+}
+
 /** Options for `serve()` -- port, host, static files, graceful shutdown. */
 export interface ServeOptions {
   port?: number;
@@ -130,25 +140,28 @@ export async function serve(app: CelsianApp, options: ServeOptions = {}): Promis
   // Same default policy as loadConfig's defaultHost(): HOST env, then 0.0.0.0 in
   // production / the 127.0.0.1 loopback ADDRESS in dev. See defaultHost() for why
   // it is not the name "localhost".
-  let configHost = process.env.HOST || (isProduction() ? "0.0.0.0" : "127.0.0.1");
-  try {
-    const { loadConfig } = await import("./config.js");
-    const config = await loadConfig();
-    configPort = config.server?.port ?? configPort;
-    configHost = config.server?.host ?? configHost;
-  } catch (err) {
-    // A genuinely broken celsian.config.* (syntax/runtime error, or a missing
-    // import it depends on) must surface, silently binding defaults hides the
-    // user's settings. loadConfig only throws ConfigLoadError for real failures;
-    // an absent config file returns defaults without throwing.
-    const { ConfigLoadError } = await import("./config.js");
-    if (err instanceof ConfigLoadError) throw err;
-    // Any other unexpected failure (e.g. importing config.js itself): keep defaults.
+  const envHost = readEnv("HOST");
+  let configHost = envHost || (isProduction() ? "0.0.0.0" : "127.0.0.1");
+  if (typeof process !== "undefined") {
+    try {
+      const { loadConfig } = await import("./config.js");
+      const config = await loadConfig();
+      configPort = config.server?.port ?? configPort;
+      configHost = config.server?.host ?? configHost;
+    } catch (err) {
+      // A genuinely broken celsian.config.* (syntax/runtime error, or a missing
+      // import it depends on) must surface, silently binding defaults hides the
+      // user's settings. loadConfig only throws ConfigLoadError for real failures;
+      // an absent config file returns defaults without throwing.
+      const { ConfigLoadError } = await import("./config.js");
+      if (err instanceof ConfigLoadError) throw err;
+      // Any other unexpected failure (e.g. importing config.js itself): keep defaults.
+    }
   }
 
   // Precedence (matches PORT): explicit option > env var > config file/default
-  const port = options.port ?? parseInt(process.env.PORT || String(configPort), 10);
-  const host = options.host ?? (process.env.HOST || configHost);
+  const port = options.port ?? parsePort(readEnv("PORT"), configPort);
+  const host = options.host ?? (envHost || configHost);
 
   // Bun runtime detection
   const { Bun, Deno } = runtimeGlobals;
@@ -294,6 +307,7 @@ function installFatalErrorHandlers(app: CelsianApp, options: ServeOptions, shutd
 
 /** Register SIGTERM/SIGINT shutdown listeners; returns a disposer that detaches them. */
 function installSignalHandlers(handleShutdown: () => void): () => void {
+  if (typeof process === "undefined" || typeof process.on !== "function") return () => {};
   const onSignal = () => handleShutdown();
   process.on("SIGTERM", onSignal);
   process.on("SIGINT", onSignal);
@@ -358,7 +372,7 @@ async function activateServer(
   const onSignal = () => {
     void close().catch((error) => {
       console.error("[celsian] error during shutdown:", error);
-      process.exitCode = 1;
+      if (typeof process !== "undefined") process.exitCode = 1;
     });
   };
   const detachSignals = installSignals(onSignal);

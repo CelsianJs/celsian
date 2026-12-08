@@ -162,3 +162,19 @@ describe("RPCError", () => {
     expect(err.issues).toEqual([{ message: "Required" }]);
   });
 });
+
+describe("createRPCClient symbol safety", () => {
+  it("returns safe values for symbol/coercion access without invoking fetch", () => {
+    let calls = 0;
+    const client = createRPCClient<Record<string, unknown>>({
+      fetch: (async () => {
+        calls++;
+        return new Response("{}");
+      }) as typeof globalThis.fetch,
+    }) as Record<string | symbol, unknown>;
+    expect(client[Symbol.toStringTag]).toBeUndefined();
+    expect(client[Symbol.for("nodejs.util.inspect.custom")]).toBeUndefined();
+    expect(String(client)).toBe("[RPCClient]");
+    expect(calls).toBe(0);
+  });
+});
