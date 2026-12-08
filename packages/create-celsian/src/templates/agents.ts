@@ -168,7 +168,7 @@ export function agentsMd(template: AgentsTemplate): string {
   const isBun = template === "bun";
   return `# Working on {{name}}
 
-{{name}} is a [CelsianJS](https://github.com/CelsianJs/celsian) 0.7 API: a TypeScript web framework built on the Web \`Request\`/\`Response\` APIs, with a Fastify-style hook lifecycle and plugins. This file is for coding agents and the people working with them.
+{{name}} is a [CelsianJS](https://github.com/CelsianJs/celsian) 0.8 API: a TypeScript web framework built on the Web \`Request\`/\`Response\` APIs, with a Fastify-style hook lifecycle and plugins. This file is for coding agents and the people working with them.
 
 ## Commands
 
