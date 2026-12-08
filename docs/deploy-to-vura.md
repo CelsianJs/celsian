@@ -28,7 +28,7 @@ A zero-config deploy like this one runs on Vura's default service size, clamped 
     "build": "tsc",
     "start": "node dist/server.js"
   },
-  "dependencies": { "@celsian/core": "^0.6.5" }
+  "dependencies": { "@celsian/core": "^0.7.0" }
 }
 ```
 

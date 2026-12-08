@@ -112,7 +112,7 @@ Use conventional-style messages:
 
 ## Code of Conduct
 
-Be respectful, constructive, and inclusive. We follow the [Contributor Covenant](https://www.contributor-covenant.org/).
+Be respectful, constructive, and inclusive. Participation in this project is governed by our [Code of Conduct](CODE_OF_CONDUCT.md) (based on the [Contributor Covenant](https://www.contributor-covenant.org/)).
 
 ## Questions?
 

@@ -39,7 +39,7 @@ describe('site/llms.txt', () => {
     }
     for (const dir of readdirSync(join(root, 'packages'))) {
       const pkg = JSON.parse(readFileSync(join(root, 'packages', dir, 'package.json'), 'utf8'));
-      if (pkg.private || dir === 'platform') continue;
+      if (pkg.private) continue;
       expect(linked.has(`packages/${dir}/README.md`), pkg.name).toBe(true);
     }
   });

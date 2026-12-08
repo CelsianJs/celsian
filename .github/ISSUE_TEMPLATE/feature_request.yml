@@ -1,0 +1,35 @@
+name: Feature Request
+description: Propose a new feature or enhancement for CelsianJS
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: package
+    attributes:
+      label: Target package(s)
+      description: Which package(s) would this change affect?
+      placeholder: "@celsian/core, @celsian/cli"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What problem or use case are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the API or behavior you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Have you considered workarounds or alternative designs?

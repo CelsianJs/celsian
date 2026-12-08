@@ -362,6 +362,7 @@ curl -X POST http://localhost:3000/login \
 | `@celsian/rate-limit` | Fixed-window rate limiter with pluggable store |
 | `@celsian/compress` | Response compression (gzip/deflate via CompressionStream) |
 | `@celsian/queue-redis` | Redis-backed task queue for production |
+| `@celsian/ws-redis` | Redis Pub/Sub WebSocket broadcast adapter for multi-instance deployments |
 
 ### Deployment Adapters
 

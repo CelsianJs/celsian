@@ -235,7 +235,7 @@ app.addHook('onRequest', async (req, reply) => {
 });
 ```
 
-A short-circuited response skips `onSend`. `onResponse` still runs for it, with `reply.statusCode` set to its status.
+A short-circuited response still runs `onSend` (so response-level plugins like `cors()` and `security()` apply headers consistently to 401, 403, and 429 responses) and `onResponse` (with `reply.statusCode` set to its status).
 
 ## Execution Order with Plugins
 
