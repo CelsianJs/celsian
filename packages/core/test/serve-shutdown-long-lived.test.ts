@@ -178,16 +178,27 @@ describe("serve() graceful shutdown, long-lived connections", () => {
 
   it("lets ordinary in-flight HTTP responses finish inside the grace period", async () => {
     const app = createApp({ logger: false });
+    let markEntered!: () => void;
+    const handlerEntered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
+    let releaseHandler!: () => void;
+    const holdHandler = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
+    });
     app.get("/slow", async () => {
-      await delay(50);
+      markEntered();
+      await holdHandler;
       return { ok: true };
     });
     const { port, close } = await start(app, 500);
 
     const responsePromise = fetch(`http://127.0.0.1:${port}/slow`);
-    await delay(10);
-    await timeout(close(), 1000, "server close");
+    await timeout(handlerEntered, 1000, "slow handler entered");
+    const closePromise = timeout(close(), 1000, "server close");
     servers.pop();
+    releaseHandler();
+    await closePromise;
 
     const response = await timeout(responsePromise, 1000, "in-flight response");
     expect(response.status).toBe(200);

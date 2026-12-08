@@ -4,12 +4,9 @@ import { describe, expect, it } from "vitest";
 import { type ZodType, z as zod4 } from "zod";
 // Zod 3 and Zod 4 have COMPLETELY different internals (`_def.typeName` vs
 // `_zod.def.type`), and the peer range still promises both, so both have to be
-// covered by real packages rather than fixtures. `zod` resolves to 4.x inside
-// this package (and in the examples, since the 4.6.6 advisory fix); the repo
-// root's devDependency is the 3.x build, reached here by explicit path because
-// there is no other way to hold two majors of one package in a single test
-// file.
-import { z as zod3 } from "../../../node_modules/zod/index.js";
+// covered by real packages rather than fixtures. `zod@4.6.7` ships both the
+// v4 root entrypoint and the full v3 compatibility build at `zod/v3`.
+import { z as zod3 } from "zod/v3";
 import { fromSchema } from "../src/detect.js";
 import { valibotToJsonSchema, zodToJsonSchema } from "../src/json-schema.js";
 

@@ -1,12 +1,12 @@
 // @celsian/core -- serve() tests: listen race, real bound port, WS + loopback warnings (CORE-01/07/08)
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { serve } from "../src/serve.js";
 
 describe("serve (Node)", () => {
-  let logSpy: ReturnType<typeof vi.spyOn>;
-  let warnSpy: ReturnType<typeof vi.spyOn>;
+  let logSpy: MockInstance<typeof console.log>;
+  let warnSpy: MockInstance<typeof console.warn>;
 
   beforeEach(() => {
     logSpy = vi.spyOn(console, "log").mockImplementation(() => {});

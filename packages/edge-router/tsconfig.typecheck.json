@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "..",
+    "paths": {
+      "@celsian/core": ["../core/src/index.ts"],
+      "@celsian/core/fetch-representation": ["../core/src/fetch-representation.ts"],
+      "@celsian/core/internal/*": ["../core/src/*.ts"]
+    }
+  }
+}
