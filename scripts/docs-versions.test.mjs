@@ -1,5 +1,6 @@
 // scripts/docs-versions.test.mjs -- Verify versioned docs build, snapshot automation, and checker.
 
+import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -71,8 +72,23 @@ describe("versioned docs site and snapshot automation", () => {
     expect(check.ok).toBe(true);
   });
 
-  it("freezes the outgoing minor line into site/versions/0.7/ on a minor bump", () => {
+  it("freezes the outgoing minor line from its git tag in site/versions.json on a minor bump", () => {
     const dir = createFixtureWorkspace();
+    const readmePath = join(dir, "docs/README.md");
+    const originalReadme = readFileSync(readmePath, "utf8");
+
+    // Initialize a git repository and tag the released 0.7.0 docs before editing for 0.8.0.
+    execFileSync("git", ["init"], { cwd: dir, stdio: "pipe" });
+    execFileSync("git", ["add", "."], { cwd: dir, stdio: "pipe" });
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "release 0.7.0"], {
+      cwd: dir,
+      stdio: "pipe",
+    });
+    execFileSync("git", ["tag", "celsian@0.7.0"], { cwd: dir, stdio: "pipe" });
+
+    // Simulate working-tree docs changes made for 0.8.0 that must NOT leak into the 0.7 archive.
+    writeFileSync(readmePath, `${originalReadme}\n\n<!-- v0.8-only-marker -->\n`, "utf8");
+
     for (const pkgRel of ["packages/celsian/package.json", "packages/core/package.json"]) {
       const p = join(dir, pkgRel);
       const data = JSON.parse(readFileSync(p, "utf8"));
@@ -82,9 +98,11 @@ describe("versioned docs site and snapshot automation", () => {
 
     const snap = snapshotDocs({ repoRoot: dir, released: "2026-12-20" });
     expect(snap.action).toBe("minor-snapshot");
+    expect(snap.fromTag).toBe("celsian@0.7.0");
     expect(snap.frozenFiles).toBeGreaterThanOrEqual(10);
     expect(existsSync(join(dir, "site/versions/0.7/README.md"))).toBe(true);
     expect(existsSync(join(dir, "site/versions/0.7/hooks.md"))).toBe(true);
+    expect(readFileSync(join(dir, "site/versions/0.7/README.md"), "utf8")).not.toContain("v0.8-only-marker");
 
     const manifest = JSON.parse(readFileSync(join(dir, "site/versions.json"), "utf8"));
     expect(manifest.latest).toBe("0.8");
@@ -98,6 +116,20 @@ describe("versioned docs site and snapshot automation", () => {
     const check = checkDocsVersions({ repoRoot: dir });
     expect(check.failures).toEqual([]);
     expect(check.ok).toBe(true);
+  });
+
+  it("throws on a minor bump when the outgoing release git tag is missing", () => {
+    const dir = createFixtureWorkspace();
+    execFileSync("git", ["init"], { cwd: dir, stdio: "pipe" });
+    for (const pkgRel of ["packages/celsian/package.json", "packages/core/package.json"]) {
+      const p = join(dir, pkgRel);
+      const data = JSON.parse(readFileSync(p, "utf8"));
+      data.version = "0.8.0";
+      writeFileSync(p, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+    }
+
+    expect(() => snapshotDocs({ repoRoot: dir, released: "2026-12-20" })).toThrow(/celsian@0\.7\.0/);
+    expect(() => snapshotDocs({ repoRoot: dir, released: "2026-12-20", dryRun: true })).toThrow(/celsian@0\.7\.0/);
   });
 
   it("falls back to version root in the switcher when a slug exists only in latest", () => {

@@ -92,7 +92,17 @@ export default defineConfig({
       // default include swept in `examples/` and `benchmarks/`, which diluted
       // the percentage and made the 55% gate meaningless.
       include: ["packages/*/src/**/*.ts"],
-      exclude: ["packages/*/src/**/*.d.ts", "packages/create-celsian/src/templates/**"],
+      exclude: [
+        "packages/*/src/**/*.d.ts",
+        "packages/create-celsian/src/templates/**",
+        // Vitest 4 counts unexecuted files in coverage totals. These four files
+        // are CLI/process entrypoints that tests exercise only by spawning a
+        // child Node process, which in-process v8 coverage cannot observe.
+        "packages/cli/src/index.ts",
+        "packages/create-celsian/src/index.ts",
+        "packages/mcp/src/index.ts",
+        "packages/cli/src/probe/loader.ts",
+      ],
       reporter: ["text", "json-summary"],
     },
   },

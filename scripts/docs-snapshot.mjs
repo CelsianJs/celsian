@@ -47,6 +47,20 @@ export function buildVercelConfig(manifest, existing = {}) {
   };
 }
 
+function assertGitRefExists(repoRoot, ref) {
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+      cwd: repoRoot,
+      stdio: "pipe",
+    });
+  } catch {
+    throw new Error(
+      `Git tag/ref "${ref}" was not found in ${repoRoot}. ` +
+        `Fetch release tags (git fetch --tags) or pass --from-tag <git-ref> so the outgoing minor docs are frozen from the released revision.`,
+    );
+  }
+}
+
 function copyMarkdownSnapshot({ repoRoot, docsDir, targetDir, fromTag }) {
   mkdirSync(targetDir, { recursive: true });
   if (fromTag) {
@@ -106,6 +120,7 @@ export function snapshotDocs(options = {}) {
 
   let action;
   let frozenFiles = 0;
+  let resolvedFromTag;
 
   if (targetMinor === prevMinor) {
     action = targetExact === prevExact ? "unchanged" : "patch-refresh";
@@ -122,10 +137,15 @@ export function snapshotDocs(options = {}) {
     }
   } else {
     action = "minor-snapshot";
+    const prevEntry = manifest.versions.find((v) => v.id === prevMinor);
+    resolvedFromTag = fromTag ?? prevEntry?.tag ?? `celsian@${prevExact}`;
     const archiveDir = join(siteDir, "versions", prevMinor);
-    if (!dryRun && !existsSync(archiveDir)) {
-      frozenFiles = copyMarkdownSnapshot({ repoRoot, docsDir, targetDir: archiveDir, fromTag });
-    } else if (existsSync(archiveDir)) {
+    if (!existsSync(archiveDir)) {
+      assertGitRefExists(repoRoot, resolvedFromTag);
+      if (!dryRun) {
+        frozenFiles = copyMarkdownSnapshot({ repoRoot, docsDir, targetDir: archiveDir, fromTag: resolvedFromTag });
+      }
+    } else {
       frozenFiles = readdirSync(archiveDir).filter((f) => f.endsWith(".md")).length;
     }
 
@@ -163,6 +183,7 @@ export function snapshotDocs(options = {}) {
     action,
     previous: { minor: prevMinor, exact: prevExact },
     current: { minor: targetMinor, exact: targetExact },
+    ...(resolvedFromTag ? { fromTag: resolvedFromTag } : {}),
     frozenFiles,
     dryRun,
   };

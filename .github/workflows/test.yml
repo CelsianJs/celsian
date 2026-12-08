@@ -81,10 +81,12 @@ jobs:
 
       - name: Check coverage threshold
         if: matrix.node-version == 22
-        # Thresholds sit just under the measured values so a real regression
-        # trips the gate while ordinary churn does not flap it. Measured on
-        # 2026-07-26 against `packages/*/src` (see the `coverage` block in
-        # vitest.config.ts): lines 80.24%, branches 87.95%, functions 92.26%.
+        # Thresholds sit under the measured values so a real regression trips
+        # the gate while ordinary churn does not flap it. Measured on
+        # 2026-12-08 under Vitest 4.1.12 on Node 22.23.5 against `packages/*/src`
+        # (excluding spawned-only CLI/process entrypoints; see `coverage` in
+        # vitest.config.ts): lines 92.25%, branches 85.41%, functions 92.75%
+        # (higher in CI with Redis integration tests enabled).
         #
         # The old gate was lines >= 55 against an UNSCOPED denominator that
         # swept in examples/ and benchmarks/, so it could not have caught
@@ -164,6 +166,11 @@ jobs:
         # broken the release once: action v2 hard-refuses CLI v2, and v2 also
         # renamed every input the step passes, which Actions ignores silently.
         run: pnpm check:changesets-compat
+
+      - name: Verify Changesets release plan has no unintended major bumps
+        # Prevents 0.x workspace:^ peerDependencies from silently escalating a
+        # minor release to 1.0.0 across the fixed release group.
+        run: pnpm check:changeset-plan
 
       - name: Verify versioned documentation site and snapshots
         run: pnpm run check:docs-versions

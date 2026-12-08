@@ -28,8 +28,8 @@ const workflowPath = join(repoRoot, '.github/workflows/release.yml');
 
 /** Action major -> the CLI major it supports and the input names it accepts. */
 const CONTRACTS = {
-  1: { cliMajor: 2, inputs: ['publish', 'title', 'commit'] },
-  2: { cliMajor: 3, inputs: ['publish-script', 'pr-title', 'commit-message'] },
+  1: { cliMajor: 2, inputs: ['version', 'publish', 'title', 'commit'] },
+  2: { cliMajor: 3, inputs: ['version-script', 'publish-script', 'pr-title', 'commit-message'] },
 };
 
 const problems = [];

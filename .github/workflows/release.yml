@@ -109,13 +109,15 @@ jobs:
       # `changesets/action@v1` is a BRANCH ref upstream, not a tag, so this pins
       # the commit that upstream tagged v1.9.0.
       #
-      # Input names below are the v1 spelling. v2 renamed all three
-      # (`publish` -> `publish-script`, `title` -> `pr-title`,
-      # `commit` -> `commit-message`), and an unknown input is not an error in
-      # Actions, so the names must move together with the major.
+      # Input names below are the v1 spelling. v2 renamed all four
+      # (`version` -> `version-script`, `publish` -> `publish-script`,
+      # `title` -> `pr-title`, `commit` -> `commit-message`), and an unknown
+      # input is not an error in Actions, so the names must move together with
+      # the major.
       - uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
         id: changesets
         with:
+          version: pnpm version-packages
           publish: pnpm release
           title: "chore: version packages"
           commit: "chore: version packages"

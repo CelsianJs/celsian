@@ -1,9 +1,15 @@
 // @celsian/cli, Deploy command tests
 
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type DeployTarget, getFilesForTarget } from "../src/commands/deploy.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type DeployTarget,
+  deployCommand,
+  dockerImageName,
+  getFilesForTarget,
+  renderAppImport,
+} from "../src/commands/deploy.js";
 
 const TMP_DIR = join(import.meta.dirname, ".tmp-deploy-test");
 
@@ -200,5 +206,112 @@ describe("deployCommand file generation", () => {
     const dockerDockerfile = getFilesForTarget("docker").find(([p]) => p === "Dockerfile")?.[1];
     expect(flyDockerfile).toBe(railwayDockerfile);
     expect(railwayDockerfile).toBe(dockerDockerfile);
+  });
+
+  it("renders default and named app imports", () => {
+    expect(renderAppImport({ specifier: "../src/index.js", exportName: "default" })).toBe(
+      'import app from "../src/index.js";',
+    );
+    expect(renderAppImport({ specifier: "./src/app.js", exportName: "app" })).toBe(
+      'import { app } from "./src/app.js";',
+    );
+  });
+
+  it("derives sanitized dockerImageName from package.json, directory name, or fallback", () => {
+    const pkgDir = join(TMP_DIR, "Scoped_Dir");
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: "@MyOrg/API Service!" }), "utf8");
+    expect(dockerImageName(pkgDir)).toBe("myorg-api-service");
+
+    const noPkgDir = join(TMP_DIR, "My App 2026");
+    mkdirSync(noPkgDir, { recursive: true });
+    expect(dockerImageName(noPkgDir)).toBe("my-app-2026");
+
+    const symbolsOnly = join(TMP_DIR, "___");
+    mkdirSync(symbolsOnly, { recursive: true });
+    writeFileSync(join(symbolsOnly, "package.json"), JSON.stringify({ name: "@@@" }), "utf8");
+    expect(dockerImageName(symbolsOnly)).toBe("app");
+  });
+
+  it("validates CLI option errors, auto-detects platforms, writes files, skips existing ones, and emits --json", async () => {
+    const origCwd = process.cwd();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const stdoutChunks: string[] = [];
+    const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => {
+      stdoutChunks.push(String(chunk));
+      return true;
+    });
+    const readLastJson = () => {
+      const parsed = JSON.parse(stdoutChunks.join(""));
+      stdoutChunks.length = 0;
+      return parsed;
+    };
+
+    try {
+      process.chdir(TMP_DIR);
+
+      // --json + --deploy cannot be combined
+      await expect(deployCommand("docker", { json: true, deploy: true })).rejects.toMatchObject({ code: "USAGE" });
+
+      // No target and no config files -> NO_PLATFORM
+      await expect(deployCommand(null)).rejects.toMatchObject({ code: "NO_PLATFORM" });
+
+      // Unknown target -> UNKNOWN_TARGET
+      await expect(deployCommand("heroku")).rejects.toMatchObject({ code: "UNKNOWN_TARGET" });
+
+      // Generate docker files in human mode, then rerun to hit skipped branch
+      await deployCommand("docker");
+      expect(existsSync(join(TMP_DIR, "Dockerfile"))).toBe(true);
+      expect(existsSync(join(TMP_DIR, ".dockerignore"))).toBe(true);
+
+      stdoutChunks.length = 0;
+      await deployCommand("docker", { json: true });
+      const dockerJson = readLastJson();
+      expect(dockerJson).toMatchObject({
+        ok: true,
+        target: "docker",
+        generated: [],
+        skipped: ["Dockerfile", ".dockerignore"],
+        adapterPackage: null,
+      });
+
+      // Auto-detection from fly.toml
+      writeFileSync(join(TMP_DIR, "fly.toml"), 'app = "demo"\n', "utf8");
+      await deployCommand(null, { json: true });
+      const flyJson = readLastJson();
+      expect(flyJson.target).toBe("fly");
+      expect(flyJson.skipped).toContain("fly.toml");
+
+      // Serverless target with missing entry -> warns and uses fallback import, plus warns on top-level serve()
+      const svDir = join(TMP_DIR, "serverless-app");
+      mkdirSync(join(svDir, "src"), { recursive: true });
+      process.chdir(svDir);
+
+      await deployCommand("vercel", { json: true });
+      const missingEntryJson = readLastJson();
+      expect(missingEntryJson.target).toBe("vercel");
+      expect(missingEntryJson.adapterPackage).toBe("@celsian/adapter-vercel");
+      expect(missingEntryJson.warnings.some((w: string) => w.includes("Could not find an app entry"))).toBe(true);
+      expect(readFileSync(join(svDir, "api/index.ts"), "utf8")).toContain('import { app } from "../src/index.js"');
+
+      // Entry that fails to load + calls serve() at top level -> load warning + serve() warning
+      writeFileSync(join(svDir, "src/index.ts"), 'throw new Error("broken");\nserve(app);\n', "utf8");
+      await deployCommand("lambda", { json: true });
+      const lambdaJson = readLastJson();
+      expect(lambdaJson.target).toBe("lambda");
+      expect(lambdaJson.warnings.some((w: string) => w.includes("Could not load"))).toBe(true);
+      expect(lambdaJson.warnings.some((w: string) => w.includes("calls serve() at module scope"))).toBe(true);
+
+      // Human output for cloudflare target (hits adapter install hint & note logging)
+      await deployCommand("cloudflare");
+      expect(existsSync(join(svDir, "worker.ts"))).toBe(true);
+      expect(existsSync(join(svDir, "wrangler.toml"))).toBe(true);
+    } finally {
+      process.chdir(origCwd);
+      stdoutSpy.mockRestore();
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
   });
 });

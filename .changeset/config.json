@@ -14,7 +14,6 @@
       "@celsian/cache",
       "@celsian/compress",
       "@celsian/jwt",
-      "@celsian/mcp",
       "@celsian/queue-redis",
       "@celsian/rate-limit",
       "@celsian/ws-redis",

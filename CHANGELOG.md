@@ -16,15 +16,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Planned as 0.7.1, a patch release.
+Planned as 0.8.0, a minor release.
+
+### Security & Breaking Behavior Changes
+
+- **Vercel proxy trust (`@celsian/adapter-vercel`)**: `createVercelHandler` now defaults to `trustProxy: false` and matches `@celsian/core` by requiring both `trustProxy: true` and an explicit `trustedHosts` allowlist before honoring `x-forwarded-host`. Malformed authorities or request targets containing `#` or `\` now return `400 BAD_REQUEST`.
+- **RPC introspection fail-closed (`@celsian/rpc`)**: `/_rpc/openapi.json` and `/_rpc/manifest.json` now follow `exposesErrorDetails()` and stay disabled by default when `NODE_ENV`/`CELSIAN_ENV` is unset, set to `production`, or `process` is absent on edge runtimes.
+- **Database transaction rollback on error responses (`@celsian/core`)**: `transactionLifecycle()` now rolls back whenever the response status is `>= 400`, not only when a handler throws, and cleans up safely on commit errors or `onResponse`.
+- **Cookie duplicate precedence (`@celsian/core`)**: `parseCookies()` now applies RFC 6265 first-value-wins precedence instead of letting a later duplicate cookie overwrite an earlier one.
+- **CSRF `Origin: null` rejection (`@celsian/core`)**: `csrf()` explicitly rejects requests carrying `Origin: null`.
+- **Early hook `onSend` execution (`@celsian/core`)**: `onSend` hooks now run on early hook short-circuits (such as CSRF 403 and rate-limit 429) so `security()` and `cors()` headers are preserved, and reply headers are merged on early returns even without `onSend` hooks.
+- **Static HTML caching (`@celsian/core`)**: static HTML files now default to `Cache-Control: no-cache` instead of `immutable`.
+- **JWT secret validation (`@celsian/jwt`)**: `jwt()` rejects empty HMAC secrets.
+- **Deploy adapters (`@celsian/adapter-fly`, `@celsian/adapter-railway`)**: `buildEnd()` now honors `serverEntry` (defaulting to `dist/index.js`), copies `package.json` and root or nested server entries into generated Dockerfiles, validates interpolated fields, and runs Railway containers as the non-root `celsian` user.
 
 ### Fixed
 
 - Projects generated from the `full`, `basic`, `rest-api` and `rpc-api` starters no longer exit on `npm start` when the project has no `.env` file. A deploy from Git never has one, because the starters ignore `.env`, and Node refuses to start when `--env-file` names a missing file. `npm start` now runs `node --require ./start-mode.cjs dist/index.js` and reads its settings from the host environment. It defaults to production error handling and listens on `0.0.0.0`. Set `HOST` and `PORT` to change the address.
 - The `full` starter applies its deployment checks unless `NODE_ENV=development` is set explicitly. Before this release a host that left `NODE_ENV` unset skipped the signing secret and proxy checks and registered the demo `GET /auth/token` route.
 - The `full` starter's Docker image starts with the same command as `npm start`.
+- `@celsian/adapter-lambda` returns `400` on malformed host/URL headers, preserves empty-string headers, and exports a default handler.
+- `@celsian/core` exports `./plugins/upload`, guards `process` reads in `serve()` and `loadConfig()` for edge runtimes, and supports RFC 9110 `If-None-Match` lists, wildcards, and weak comparisons in `withETag()`.
+- `@celsian/ws-redis` resets the pending subscribe promise on failure so transient subscription errors can be retried; `@celsian/cache` makes `CacheError` extend `CelsianError`.
+- `@celsian/adapter-bun`, `@celsian/adapter-deno`, and `@celsian/adapter-node` validate `PORT` env parsing against `NaN` and out-of-range values; `adapter-bun` tightens per-IP WebSocket slot release; `serveDeno()` returns a typed `DenoHttpServer` handle.
+- `@celsian/cli` installs production-only dependencies in generated Dockerfiles, debounces `celsian dev` reloads, and keeps watching after non-signal child exits when a `src/` watcher is active.
 
 ### Migration for existing apps
+
+#### 0.7.x -> 0.8.0 behavior changes
+
+- **Vercel `trustProxy`**: if your Vercel deployment relies on `x-forwarded-proto` or `x-forwarded-host`, opt in explicitly and allowlist your production hosts: `createVercelHandler(app, { trustProxy: true, trustedHosts: ['api.example.com'] })`. Without `trustedHosts`, `x-forwarded-host` is ignored in favor of `Host`.
+- **RPC introspection**: if you intentionally expose `/_rpc/openapi.json` or `/_rpc/manifest.json` outside `development`/`test`, pass `{ introspection: true }` when creating `RPCHandler`.
+- **Transaction rollback on `>= 400`**: routes wrapped with `transactionLifecycle()` that previously returned `4xx`/`5xx` responses expecting their writes to commit will now roll back. Return a `2xx`/`3xx` status when changes should commit, or handle non-transactional writes outside the request transaction.
+- **Duplicate cookies**: `parseCookies()` now keeps the first occurrence of a duplicate cookie name (RFC 6265). If your app relied on the last duplicate winning, remove duplicate cookie writes or inspect the raw `Cookie` header directly.
+
+#### Scaffolded starter scripts (0.7.0 or earlier)
 
 `create-celsian` only writes new projects. An app generated with 0.7.0 or earlier keeps its old scripts after a dependency update, so apply these steps by hand:
 

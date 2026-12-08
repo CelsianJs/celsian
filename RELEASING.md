@@ -8,7 +8,7 @@ dirty worktree.
 1. Feature PRs include a Changeset for every affected public package.
 2. PR CI must pass: build, tests, typecheck, lint/release-surface checks, and package smoke.
 3. Merging to `main` lets the Changesets action create or update the version PR.
-4. Review the version PR, synchronize root `CHANGELOG.md`, and run `pnpm run docs:snapshot` to freeze any outgoing minor docs line into `site/versions/` and refresh `site/versions.json` and `site/vercel.json`. Verify with `pnpm run check:docs-versions` before merging.
+4. Review the version PR, synchronize root `CHANGELOG.md`, and run `pnpm run docs:snapshot` to freeze any outgoing minor docs line into `site/versions/` and refresh `site/versions.json` and `site/vercel.json`. On minor bumps, `docs:snapshot` defaults `--from-tag` to the outgoing version's `tag` in `site/versions.json` (run `git fetch --tags` if needed, or pass `--from-tag <ref>` to override) and fails if that git tag is missing. Verify with `pnpm run check:docs-versions` before merging.
 5. `.github/workflows/release.yml` publishes via `pnpm release` with npm provenance enabled.
 6. When packages are published, the workflow runs `pnpm verify:registry` and uploads
    `artifacts/registry-smoke.json`.

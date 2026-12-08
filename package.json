@@ -13,6 +13,8 @@
     "typecheck:bench": "tsc -p benchmarks/tsconfig.json",
     "typecheck:src": "tsc -p tsconfig.typecheck.src.json",
     "changeset": "changeset",
+    "version-packages": "node scripts/version-packages.mjs",
+    "check:changeset-plan": "node scripts/version-packages.mjs --check",
     "release": "changeset publish",
     "bench": "pnpm --filter celsian-benchmarks exec tsx run.ts",
     "test:bench": "CELSIAN_INCLUDE_BENCH=1 vitest run packages/cache/test/bench.test.ts",
