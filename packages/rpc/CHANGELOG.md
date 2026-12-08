@@ -1,5 +1,44 @@
 # @celsian/rpc
 
+## 0.8.0
+
+### Minor Changes
+
+- 30b7e05: Security and runtime behavior hardening for 0.8.0:
+
+  - `@celsian/rpc`: disable `/_rpc/openapi.json` and `/_rpc/manifest.json` introspection by default unless `NODE_ENV`/`CELSIAN_ENV` is `development` or `test` (matching `exposesErrorDetails()`), or explicitly opted in via `introspection: true`.
+  - `@celsian/adapter-vercel`: default `createVercelHandler` to `trustProxy: false` and require both `trustProxy: true` and an explicit `trustedHosts` allowlist before accepting `x-forwarded-host` (matching `@celsian/core`), returning `400` on malformed authorities or request targets.
+  - `@celsian/core`: use RFC 6265 first-value-wins precedence in `parseCookies()`; roll back `transactionLifecycle()` on any `>= 400` response (not only thrown errors) with `onResponse` safety cleanup; reject `Origin: null` in `csrf()`; run `onSend` hooks on early hook short-circuits and always merge reply headers on early returns; default static HTML responses to `Cache-Control: no-cache`.
+  - `@celsian/jwt`: reject empty HMAC secrets in `jwt()`.
+  - `@celsian/adapter-fly` and `@celsian/adapter-railway`: honor `buildEnd({ serverEntry })` (defaulting to `dist/index.js`), copy `package.json` and root or nested server entries, validate interpolated config/Dockerfile values, and run Railway Docker images as non-root `celsian`.
+
+- b998ce8: Built-in Content-Type checks compare the media-type essence (`type/subtype`, lowercased, parameters dropped) through `mediaTypeEssence()`, with `isJsonMediaType()` and `isFormMediaType()`. Body parsing, `upload()`, response-schema validation, `@celsian/rpc`, `@celsian/compress` and the Lambda adapter use these checks.
+
+  Behaviour changes:
+
+  - `text/plain; charset=application/json` is text, not JSON. A cross-origin page can send it without a CORS preflight, and core used to parse it as JSON.
+  - `Application/JSON` and `+json` types such as `application/merge-patch+json` are parsed as JSON. They used to be left unparsed and fail validation with `Required`.
+  - `addContentTypeParser()` matches the type/subtype case-insensitively. Registrations with matching parameter text take precedence over unqualified registrations. Parameter values retain their case, and a qualified prefix must end at a parameter boundary.
+  - `@celsian/rpc` now has `@celsian/core` as a peer dependency.
+
+- 55b1800: One environment rule everywhere, exported from core as `isProduction()` and `exposesErrorDetails()`.
+
+  - Production is `NODE_ENV` or `CELSIAN_ENV` equal to `production`. `CELSIAN_ENV=production` now also makes `serve()` bind `0.0.0.0` by default, as `docs/deployment.md` already said.
+  - 5xx error bodies carry the error's own message and stack only when `NODE_ENV` or `CELSIAN_ENV` is `development` or `test`. With neither set they are sanitized to `Internal Server Error`. This covers thrown errors, `HttpError`, `reply.internalServerError()` and `reply.serviceUnavailable()`, and `@celsian/rpc` procedure errors. Before, a thrown `Error` sent its message and stack whenever `NODE_ENV` was not `production`. To see details locally, set `NODE_ENV=development`.
+
+- e6baba1: The RPC client checks the response before trusting it. A response that is not an RPC result (a 404 from a wrong `baseUrl`, a proxy's 502, an HTML login page) rejects with an `RPCError` whose `code` is `HTTP_ERROR` or `INVALID_RESPONSE` and whose message names the HTTP status. It used to give an `RPCError` with an empty message and no code, or a JSON parse error. `RPCError` gains a `status` property.
+
+### Patch Changes
+
+- 9dffcc2: `fromTypeBox()` and `fromValibot()` take `unknown` instead of `any`, and the RPC client, the analytics plugin and `serve()` no longer use `any` internally. Any schema value is still accepted. No behaviour change.
+- 923e8d0: Internal: replaced `as unknown as` casts with typed reads (`Reflect.get`, typed intersections) or removed them where the types already matched. No behaviour change.
+- Updated dependencies [ab088c0]
+- Updated dependencies [cbdef8d]
+- Updated dependencies [099020c]
+- Updated dependencies [9dffcc2]
+- Updated dependencies [923e8d0]
+  - @celsian/schema@0.8.0
+
 ## 0.7.0
 
 ### Patch Changes

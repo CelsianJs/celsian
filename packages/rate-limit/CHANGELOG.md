@@ -1,5 +1,18 @@
 # @celsian/rate-limit
 
+## 0.8.0
+
+### Minor Changes
+
+- 9dd9c5a: Plugins and adapters declare `@celsian/core` as a peer dependency instead of pinning their own copy. On version skew npm installed two copies of core, and `instanceof HttpError` in the app's error handler failed for errors a plugin threw. Install `@celsian/core` (or `celsian`) next to them, as every template already does. npm 7+ and pnpm install a missing peer automatically.
+- a318970: `trustedProxies` starts at the transport peer, independently of `createApp({ clientIp })`. It reads forwarding headers only when that peer is a declared proxy. A connection with no usable peer address shares the unidentified bucket. Core exports `getRemoteAddress(request)` for plugins that need the transport address.
+
+  List every trusted proxy hop. For runtimes without a transport address, use a `keyGenerator` based on application identity or on a `clientIp` configuration backed by trusted infrastructure.
+
+### Patch Changes
+
+- f8af5be: Every built-in error body now carries a machine-readable `code`, as docs/errors.md promises. The JWT guard's 401s go through `reply.unauthorized()` (`UNAUTHORIZED`, plus `statusCode`). The CSRF 403s are `CSRF_ORIGIN_MISMATCH` or `CSRF_TOKEN_MISMATCH`, both listed in docs/errors.md. The rate-limit 429 is `TOO_MANY_REQUESTS`. The adapters' 500 fallbacks are `INTERNAL_SERVER_ERROR`, and the Vercel cron handler's 401 and 503 are `UNAUTHORIZED` and `SERVICE_UNAVAILABLE`. Fields were only added; none changed.
+
 ## 0.7.0
 
 ### Patch Changes

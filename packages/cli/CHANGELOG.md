@@ -1,5 +1,106 @@
 # @celsian/cli
 
+## 0.8.0
+
+### Minor Changes
+
+- 371c9f1: `celsian build --json` prints one JSON document: the entry, the options used, each output file with its size, esbuild's warnings, the count of elided side-effect-only imports and the duration. A failure prints `{ ok: false, error }` with the new codes `ESBUILD_NOT_INSTALLED` or `BUILD_FAILED`, and exits 1. Output without `--json` is unchanged.
+- 8184afe: `celsian deploy --json` prints one document: `{ ok, target, generated, skipped, adapterPackage, nextStep, warnings }`, and failures report `NO_PLATFORM`, `UNKNOWN_TARGET`, `PLATFORM_CLI_NOT_FOUND`, `BUILD_FAILED` or `DEPLOY_FAILED`. `--json` cannot be combined with `--deploy`, because the platform CLI writes to the same stdout. The docker next-step hint names the image after the project's package.json name (or its directory) instead of `my-api`.
+- 07b48d0: `celsian dev -h` prints help, like `-h` on every other command. The short form of `--host` is now `-H`.
+
+  Behaviour change: `celsian dev -h 0.0.0.0` used to set the host. Use `-H 0.0.0.0` or `--host 0.0.0.0`.
+
+- dc62b62: Make the CLI dependable for scripts and coding agents. Every command now has its own `--help` that prints its flags and does nothing else (`celsian dev --help` used to start the dev server and `celsian build --help` ran a build). Unknown flags are errors instead of being ignored, and every failure exits 1: a missing entry for `routes` or `dev`, an app that fails to load, or a file `generate` will not overwrite all used to exit 0. New commands: `celsian openapi` prints the app's OpenAPI document (the served one when the app registers `openapi()`, generated otherwise) and `celsian validate <method> <path>` checks a request against its route's schemas without running hooks or handlers. `routes`, `openapi`, `validate`, `generate` and `create` take `--json`, and colors respect `NO_COLOR`, `FORCE_COLOR` and non-terminal output. `celsian generate` turns `user-profile` into the identifier `userProfile` (it used to write a file that did not parse) and rejects names that are not a safe file name. `@celsian/core` exports `generateOpenAPISpec(routes, options)`, the generator behind the `openapi()` plugin.
+- 09538f3: `celsian create --json` reports why scaffolding failed: `INVALID_NAME`, `UNKNOWN_TEMPLATE` or `DIRECTORY_NOT_EMPTY`. All three used to share one code, `SCAFFOLD_FAILED`. `ScaffoldError` from `create-celsian` carries the same value as `code`.
+
+  Behaviour change: scripts that matched `SCAFFOLD_FAILED` from `celsian create --json` now see the specific code.
+
+### Patch Changes
+
+- 8726f8a: `celsian build --format cjs` and `--format iife` now stop before bundling with a usage error that says why: Celsian packages are ESM and `@celsian/schema` loads TypeBox with a top-level await, which a cjs or iife bundle cannot contain. Both formats used to fail every time with `BUILD_FAILED` after a full esbuild run. `esm` stays the default and the only format.
+- 029a05a: Run the dev app directly with the project's TypeScript loader. Close the watcher when the app exits, preserve its exit status, and wait for it to stop on reload, SIGINT, or SIGTERM.
+- 545ddc8: Run app inspection with the project's installed TypeScript loader. The probe flushes its answer before exiting, so large route tables and app startup output no longer truncate results.
+- bd4e5df: `celsian deploy` output runs the app in production and reachable. The generated Dockerfile (docker, fly, railway) sets `NODE_ENV=production` and `HOST=0.0.0.0`; before, the container listened on 127.0.0.1 only, which `docker run -p` cannot reach, and sent error stacks. The Lambda `template.yaml` and Cloudflare `wrangler.toml` set `NODE_ENV=production`. Railway now builds the generated Dockerfile instead of Nixpacks, and its Procfile sets the same variables.
+- 23c8ece: `celsian generate route` and `generate rpc` import `PluginFunction` from `celsian` in a project that depends on the umbrella package and not on `@celsian/core`, as the basic, rest-api and rpc-api scaffolds do. The generated file used to import `@celsian/core`, which those projects do not install, so it did not type-check.
+- 3e4f51b: `celsian generate route` and `generate rpc` say how to register the generated plugin, in the file and on stdout. The `@celsian/mcp` usage text names `npx celsian-mcp`, as its README does.
+- 30b7e05: Runtime and tooling fixes:
+
+  - `@celsian/adapter-lambda`: return `400` on malformed host/URL headers, preserve empty-string header values, and add a default export.
+  - `@celsian/core`: export the `./plugins/upload` subpath, guard `process` access in `serve()` and `loadConfig()` for edge runtimes, and support RFC 9110 `If-None-Match` lists, wildcards, and weak comparisons in `withETag()`.
+  - `@celsian/ws-redis`: clear the pending subscribe promise on failure so transient Redis subscription failures can be retried.
+  - `@celsian/cache`: make `CacheError` extend `CelsianError`.
+  - `@celsian/adapter-bun`, `@celsian/adapter-deno`, and `@celsian/adapter-node`: tighten Bun WebSocket per-IP connection slot release, validate `PORT` env parsing against `NaN` and out-of-range values, and give `serveDeno()` a typed `DenoHttpServer` return handle.
+  - `@celsian/cli` and `create-celsian`: install production-only dependencies in generated Dockerfiles, debounce `celsian dev` restarts and keep watching after non-signal child exits, declare optional `esbuild` peerDependency, and align `AGENTS.md` error-hiding wording with `exposesErrorDetails()`.
+
+- ae88fa6: Use the application's live router and TypeBox URL input coercion when validating requests with the CLI.
+- eb3cf86: Document which inspection commands execute project code. Mark MCP project inspection tools as capable of side effects and keep the documentation tools read-only.
+- 430f095: Generated Dockerfiles and the SAM template use Node 24 (`node:24-alpine`, `node:24-slim`, `nodejs24.x`), an LTS line. Node 20 reached end of life on 2026-04-30. `flyAdapter()` and `railwayAdapter()` default `nodeVersion` to `"24"` and `healthCheckPath` to `/health`, the route `app.health()` serves (it was `/api/health`, which no template serves). The Railway Dockerfile's `HEALTHCHECK` uses `healthCheckPath` instead of a fixed `/api/health`, and installs with `--omit=dev`.
+- a3e2443: Discover the OpenAPI plugin's registered document endpoint, including custom paths and prefixes, and check the served JSON shape before returning it from the CLI.
+- 7c2137f: Check for an installed RPC dependency before generating an RPC route. If it is missing, the CLI prints setup instructions using the project's installed Celsian core version when available and exits before writing a file.
+- f963b56: Generate starter-specific validation examples and document the exit codes and JSON for schema rejections and command errors. Show each section heading once in MCP docs search.
+- c16b3cc: `celsian validate` (and the MCP `validate_request` tool, which runs it) matches the path with core's own `Router`, loaded from the project's `@celsian/core`, instead of a copy of its rules. It now agrees with the app on every path: `//users/me` and `/users//12` are no route (the copy matched them while the app answers 404), `/users/./me` is `/users/me` as in a real request, and the "it accepts ..." list is the `Allow` header core sends, so it names `HEAD` wherever `GET` is registered.
+- Updated dependencies [7f6dadd]
+- Updated dependencies [99ea00f]
+- Updated dependencies [a711cf3]
+- Updated dependencies [840d890]
+- Updated dependencies [dc62b62]
+- Updated dependencies [26c2491]
+- Updated dependencies [09538f3]
+- Updated dependencies [6176c2d]
+- Updated dependencies [7f62aa2]
+- Updated dependencies [f8af5be]
+- Updated dependencies [c6d4fc5]
+- Updated dependencies [2413453]
+- Updated dependencies [31377d3]
+- Updated dependencies [30b7e05]
+- Updated dependencies [30b7e05]
+- Updated dependencies [ada1a39]
+- Updated dependencies [1f62a02]
+- Updated dependencies [d8c92e6]
+- Updated dependencies [27480df]
+- Updated dependencies [8cfb363]
+- Updated dependencies [ae88fa6]
+- Updated dependencies [eb3cf86]
+- Updated dependencies [b998ce8]
+- Updated dependencies [430f095]
+- Updated dependencies [474603b]
+- Updated dependencies [4eb943c]
+- Updated dependencies [55b1800]
+- Updated dependencies [26b5813]
+- Updated dependencies [a3e2443]
+- Updated dependencies [4a46df7]
+- Updated dependencies [703eaf3]
+- Updated dependencies [a318970]
+- Updated dependencies [6e9f9cc]
+- Updated dependencies [79c114d]
+- Updated dependencies [24c3de9]
+- Updated dependencies [b237431]
+- Updated dependencies [ab088c0]
+- Updated dependencies [85559e4]
+- Updated dependencies [3fbadea]
+- Updated dependencies [2c42135]
+- Updated dependencies [f963b56]
+- Updated dependencies [09bb4ec]
+- Updated dependencies [d039228]
+- Updated dependencies [8df648e]
+- Updated dependencies [0507dde]
+- Updated dependencies [dc09a7f]
+- Updated dependencies [423608f]
+- Updated dependencies [6b3d7e4]
+- Updated dependencies [e69129c]
+- Updated dependencies [77c368c]
+- Updated dependencies [af3da23]
+- Updated dependencies [cbdef8d]
+- Updated dependencies [099020c]
+- Updated dependencies [9dffcc2]
+- Updated dependencies [923e8d0]
+- Updated dependencies [26b43af]
+- Updated dependencies [df9e476]
+- Updated dependencies [4c7f0e6]
+  - create-celsian@0.8.0
+  - @celsian/core@0.8.0
+  - @celsian/schema@0.8.0
+
 ## 0.7.0
 
 ### Minor Changes

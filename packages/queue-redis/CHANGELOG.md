@@ -1,5 +1,18 @@
 # @celsian/queue-redis
 
+## 0.8.0
+
+### Minor Changes
+
+- 9dd9c5a: Plugins and adapters declare `@celsian/core` as a peer dependency instead of pinning their own copy. On version skew npm installed two copies of core, and `instanceof HttpError` in the app's error handler failed for errors a plugin threw. Install `@celsian/core` (or `celsian`) next to them, as every template already does. npm 7+ and pnpm install a missing peer automatically.
+
+### Patch Changes
+
+- ada1a39: Failures that cannot reach the client are no longer silent. A throwing `onSend` or `onResponse` hook, `onError` hook or custom error handler is logged through the app's logger with the request id, or on stderr with the request line when the app has no logger. With the default `createApp()` an `onResponse` hook error and an `onSend` hook error used to go to the silent no-op logger and vanish. `@celsian/ws-redis` reports a message from Redis it could not parse or deliver and a rejected fan-out subscription to `onError` (they were ignored), and `@celsian/queue-redis` reports an unparseable entry it deletes while re-driving dead letters or reclaiming an expired lease.
+- 4d130d4: `nack()` releases the delivery and re-queues it in one Lua script. Before, a Redis failure between the release and the re-queue lost the job: it was neither in flight, pending, delayed nor dead-lettered. Now a failed `nack()` leaves the delivery in flight and the reaper redelivers it when its lease expires. `redriveDeadLetter()` and `redriveDeadLetters()` move each entry in one script too, so a failed write leaves the entry dead-lettered instead of dropping it (and `redriveDeadLetters()` no longer reports a Redis failure as an "unparseable" entry).
+- 1f12c1d: Keep jobs recoverable when Redis rejects a destination write or source cleanup during lease acquisition, retry, delayed promotion, lease reclamation, dead-lettering, or redrive. Trim reclaimed dead letters in the same move. Tokened nacks verify the exact lease without copying the whole processing list into Lua.
+- 4c7f0e6: Return an empty list from `listDeadLetters(0)` on both queue backends. Limit positive results to the newest dead letters first.
+
 ## 0.7.0
 
 ### Patch Changes
