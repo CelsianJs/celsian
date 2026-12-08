@@ -63,4 +63,13 @@ describe("staticDir content types", () => {
     await html.arrayBuffer();
     await gif.arrayBuffer();
   });
+
+  it("does not mark HTML files immutable while keeping immutable cache-control on non-HTML assets", async () => {
+    const html = await fetch(`http://127.0.0.1:${port}/index.html`);
+    const js = await fetch(`http://127.0.0.1:${port}/app.js`);
+    expect(html.headers.get("cache-control")).toBe("no-cache");
+    expect(js.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    await html.arrayBuffer();
+    await js.arrayBuffer();
+  });
 });

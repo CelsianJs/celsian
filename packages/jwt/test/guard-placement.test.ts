@@ -5,7 +5,7 @@
 // schema's issues: a description of the API, handed to a caller with no token.
 
 import { readFileSync } from "node:fs";
-import { createApp } from "@celsian/core";
+import { cors, createApp, security } from "@celsian/core";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createJWTGuard, jwt } from "../src/index.js";
@@ -50,6 +50,30 @@ describe("JWT guard placement", () => {
       payload: { sku: "a", qty: 1 },
     });
     expect(res.status).toBe(200);
+  });
+
+  it("preserves security() and cors() headers on 401 JWT rejections", async () => {
+    const app = createApp({ logger: false });
+    await app.register(security(), { encapsulate: false });
+    await app.register(cors({ origin: "https://app.example.com", credentials: true }), { encapsulate: false });
+    await app.register(jwt({ secret: SECRET }), { encapsulate: false });
+    app.route({
+      method: "GET",
+      url: "/me",
+      onRequest: [createJWTGuard()],
+      handler: () => ({ ok: true }),
+    });
+
+    const res = await app.inject({
+      url: "/me",
+      headers: { origin: "https://app.example.com" },
+    });
+
+    expect(res.status).toBe(401);
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    expect(res.headers.get("access-control-allow-origin")).toBe("https://app.example.com");
+    expect(res.headers.get("access-control-allow-credentials")).toBe("true");
   });
 
   it.each([

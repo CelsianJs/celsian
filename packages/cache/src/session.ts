@@ -1,10 +1,10 @@
 // @celsian/cache, Session middleware
 
-import { parseCookies, serializeCookie } from "@celsian/core";
+import { CelsianError, parseCookies, serializeCookie } from "@celsian/core";
 import type { KVStore } from "./store.js";
 
 /** Structured error for the cache package, matching the framework convention. */
-export class CacheError extends Error {
+export class CacheError extends CelsianError {
   override readonly name = "CacheError";
   readonly code = "CACHE_ERROR";
 }

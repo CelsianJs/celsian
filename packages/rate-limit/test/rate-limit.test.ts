@@ -1,4 +1,4 @@
-import { CelsianError, createApp } from "@celsian/core";
+import { CelsianError, cors, createApp, security } from "@celsian/core";
 import { describe, expect, it, vi } from "vitest";
 import { json } from "../../core/test/helpers/json.js";
 import { MemoryRateLimitStore, rateLimit } from "../src/index.js";
@@ -496,5 +496,31 @@ describe("rate-limit XFF key generation", () => {
 
     const res = await app.inject({ url: "/api" });
     expect(res.status).toBe(200);
+  });
+
+  it("preserves security() and cors() headers on 429 rate-limit rejections", async () => {
+    const app = createApp();
+    await app.register(security(), { encapsulate: false });
+    await app.register(cors({ origin: "https://app.example.com", credentials: true }), { encapsulate: false });
+    await app.register(
+      rateLimit({
+        max: 1,
+        window: 60_000,
+        keyGenerator: () => "rl-key",
+      }),
+      { encapsulate: false },
+    );
+    app.get("/api", () => ({ ok: true }));
+
+    const first = await app.inject({ url: "/api", headers: { origin: "https://app.example.com" } });
+    expect(first.status).toBe(200);
+
+    const limited = await app.inject({ url: "/api", headers: { origin: "https://app.example.com" } });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBeTruthy();
+    expect(limited.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(limited.headers.get("x-frame-options")).toBe("DENY");
+    expect(limited.headers.get("access-control-allow-origin")).toBe("https://app.example.com");
+    expect(limited.headers.get("access-control-allow-credentials")).toBe("true");
   });
 });

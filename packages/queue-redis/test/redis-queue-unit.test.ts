@@ -102,4 +102,49 @@ describe("RedisQueue: entries it deletes are reported", () => {
       "queue-redis dropped an unparseable dead-letter entry: {not json",
     );
   });
+
+  it("executes nack() and redriveDeadLetters() via atomic Lua eval rather than separate remove + push calls", async () => {
+    const rawMsg = JSON.stringify({
+      id: "job-1",
+      taskName: "send-email",
+      payload: { to: "a@example.com" },
+      attempt: 1,
+      maxRetries: 3,
+      createdAt: 1000,
+      availableAt: 1000,
+    });
+    const leased = `lease-tok-1|${rawMsg}`;
+    const deadEntry = JSON.stringify({
+      message: JSON.parse(rawMsg),
+      error: "boom",
+      failedAt: 2000,
+    });
+    let deadRemaining: string | null = deadEntry;
+    const external = {
+      on: vi.fn(),
+      status: "ready",
+      lrange: vi.fn(async () => [leased]),
+      lindex: vi.fn(async () => deadRemaining),
+      lrem: vi.fn(),
+      lpush: vi.fn(),
+      zadd: vi.fn(),
+      eval: vi.fn(async (_script: string, _numKeys: number, key1: string) => {
+        if (key1 === "atomic:q:dead") deadRemaining = null;
+        return 1;
+      }),
+    };
+    const queue = new RedisQueue({ client: external as never, prefix: "atomic:q" });
+
+    await queue.nack("job-1", 0, "lease-tok-1");
+    expect(external.eval).toHaveBeenCalledTimes(1);
+    expect(external.lrem).not.toHaveBeenCalled();
+    expect(external.lpush).not.toHaveBeenCalled();
+    expect(external.zadd).not.toHaveBeenCalled();
+
+    const moved = await queue.redriveDeadLetters();
+    expect(moved).toBe(1);
+    expect(external.eval).toHaveBeenCalledTimes(2);
+    expect(external.lrem).not.toHaveBeenCalled();
+    expect(external.lpush).not.toHaveBeenCalled();
+  });
 });

@@ -114,6 +114,17 @@ describe("RedisWSAdapter", () => {
     expect(chatSubs).toHaveLength(1);
   });
 
+  it("allows retrying subscribePath after a transient subscribe rejection", async () => {
+    sub.instance.subscribe.mockRejectedValueOnce(new Error("connection reset"));
+
+    await expect(adapter.subscribePath("/retry-room")).rejects.toThrow("connection reset");
+
+    // A retry MUST actually call sub.subscribe again rather than thinking it is subscribed.
+    await adapter.subscribePath("/retry-room");
+    const retrySubs = sub.instance.subscribe.mock.calls.filter((c) => c[0] === "ws:/retry-room");
+    expect(retrySubs).toHaveLength(2);
+  });
+
   it("should receive and forward messages from Redis subscription", async () => {
     registry.register("/chat", {});
     const conn = createMockWSConnection("ws-1");

@@ -127,8 +127,8 @@ export class RedisWSAdapter {
   async subscribePath(path: string): Promise<void> {
     const channel = CHANNEL_PREFIX + path;
     if (this.subscribedChannels.has(channel)) return;
-    this.subscribedChannels.add(channel);
     await this.sub.subscribe(channel);
+    this.subscribedChannels.add(channel);
   }
 
   /**

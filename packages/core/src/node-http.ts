@@ -79,8 +79,13 @@ export async function serveStaticFile(
   if (!file.ok) return false;
   // The extension comes from the requested path, not the realpath()-resolved
   // one, so the content type does not change under the client's feet.
-  res.setHeader("content-type", fileContentType(extname(filePath)));
-  res.setHeader("cache-control", "public, max-age=31536000, immutable");
+  const ext = extname(filePath).toLowerCase();
+  res.setHeader("content-type", fileContentType(ext));
+  // Never mark HTML entrypoints immutable for a year; force revalidation so deployments take effect immediately.
+  res.setHeader(
+    "cache-control",
+    ext === ".html" || ext === ".htm" ? "no-cache" : "public, max-age=31536000, immutable",
+  );
   res.end(file.data);
   return true;
 }

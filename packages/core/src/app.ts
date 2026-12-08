@@ -909,7 +909,10 @@ export class CelsianApp {
         allowed.length > 0 ? this.routeScopeHooks(pathname, allowed) : this.onRequestHooksForPath(pathname);
       const earlyResponse = await runHooks(missHooks, missContext.request, missContext.reply);
       if (earlyResponse)
-        return this.finishMiss(mergeReplyIntoResponse(earlyResponse, missContext.reply, null), missContext);
+        return this.finishMiss(
+          await this.applyOnSend(earlyResponse, missContext.request, missContext.reply, this.rootScope.onSend),
+          missContext,
+        );
 
       if (isMethodMismatch) {
         const r405 = new Response(CelsianApp.METHOD_NOT_ALLOWED_BODY, {
@@ -934,7 +937,10 @@ export class CelsianApp {
             );
           }
           const empty = new Response(null, { status: missContext.reply.sent ? missContext.reply.statusCode : 404 });
-          return this.finishMiss(mergeReplyIntoResponse(empty, missContext.reply, null), missContext);
+          return this.finishMiss(
+            await this.applyOnSend(empty, missContext.request, missContext.reply, this.rootScope.onSend),
+            missContext,
+          );
         } catch (error) {
           if (this.hasLogger) {
             this.log.error("notFound handler error", {
@@ -1189,12 +1195,12 @@ export class CelsianApp {
     // 1. onRequest hooks
     early = hookPhase(scope.onRequest, request, reply);
     if (early !== null && !(early instanceof Response)) early = await early;
-    if (early !== null) return early;
+    if (early !== null) return this.finishOnSend(early, request, reply, scope.onSend);
 
     // 2. preParsing hooks
     early = hookPhase(scope.preParsing, request, reply);
     if (early !== null && !(early instanceof Response)) early = await early;
-    if (early !== null) return early;
+    if (early !== null) return this.finishOnSend(early, request, reply, scope.onSend);
 
     // 3. Body parsing. parseBody() reads nothing for GET and HEAD, so they
     // skip the call and the promise it costs.
@@ -1203,7 +1209,7 @@ export class CelsianApp {
     // 4. preValidation hooks
     early = hookPhase(scope.preValidation, request, reply);
     if (early !== null && !(early instanceof Response)) early = await early;
-    if (early !== null) return early;
+    if (early !== null) return this.finishOnSend(early, request, reply, scope.onSend);
 
     // 5. Schema validation
     if (route.schema) {
@@ -1213,7 +1219,7 @@ export class CelsianApp {
     // 6. preHandler hooks
     early = hookPhase(scope.preHandler, request, reply);
     if (early !== null && !(early instanceof Response)) early = await early;
-    if (early !== null) return early;
+    if (early !== null) return this.finishOnSend(early, request, reply, scope.onSend);
 
     // 7. Handler
     // A handler that answers synchronously is not awaited, which would wrap its
@@ -1270,19 +1276,27 @@ export class CelsianApp {
 
     // 10. onSend hooks, the resolved chain already runs root → plugin → route.
     // They are shown the status that will actually be sent.
-    reply.statusCode = response.status;
     // A hook that throws fails the request like any other lifecycle error:
     // handle() sends the error response, through onSend once more.
-    if (scope.onSend.length > 0) {
-      const shown = { ...reply.headers };
-      const pending = runOnSendHooksSyncFirst(scope.onSend, request, reply);
-      if (pending !== undefined) await pending;
-      response = mergeReplyIntoResponse(response, reply, shown);
-    }
+    return this.finishOnSend(response, request, reply, scope.onSend);
+  }
 
-    // onResponse runs in `handle()`, once the final response is known, so it
-    // also covers early returns, errors and timeouts.
-    return response;
+  /**
+   * Run the route's onSend chain against a lifecycle response (normal or early
+   * hook short-circuit). Stays synchronous when hooks are empty or synchronous.
+   */
+  private finishOnSend(
+    response: Response,
+    request: CelsianRequest,
+    reply: CelsianReply,
+    onSend: HookHandler[],
+  ): Response | Promise<Response> {
+    reply.statusCode = response.status;
+    if (onSend.length === 0) return response;
+    const shown = { ...reply.headers };
+    const pending = runOnSendHooksSyncFirst(onSend, request, reply);
+    if (pending === undefined) return mergeReplyIntoResponse(response, reply, shown);
+    return pending.then(() => mergeReplyIntoResponse(response, reply, shown));
   }
 
   private async createMissContext(
