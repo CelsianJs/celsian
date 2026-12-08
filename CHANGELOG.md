@@ -14,9 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > notices. `pnpm check:root-changelog` now fails CI when this file's newest entry is
 > behind `packages/core/package.json`, so the third time cannot happen quietly.
 
-## [Unreleased]
-
-Planned as 0.8.0, a minor release.
+## [0.8.0] - 2026-12-08
 
 ### Security & Breaking Behavior Changes
 

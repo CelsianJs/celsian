@@ -1,12 +1,19 @@
 {
-  "latest": "0.7",
-  "latestExact": "0.7.0",
+  "latest": "0.8",
+  "latestExact": "0.8.0",
   "versions": [
+    {
+      "id": "0.8",
+      "exact": "0.8.0",
+      "tag": "celsian@0.8.0",
+      "status": "latest",
+      "released": "2026-12-08"
+    },
     {
       "id": "0.7",
       "exact": "0.7.0",
       "tag": "celsian@0.7.0",
-      "status": "latest",
+      "status": "archived",
       "released": "2026-12-04"
     },
     {
