@@ -1,25 +1,84 @@
 # Deploy to Vura
 
-Vura runs a CelsianJS app with no configuration: connect the repo, and Vura starts it as one web service with your package manager's `start` script.
+Vura runs a CelsianJS app as one scale-to-zero Function, a Cloudflare Worker, with no configuration. Connect the repo, or run `vura-platform deploy`, and every route goes to that one Function.
 
-## 1. Let `serve()` pick the port and host
+An always-on web service is the exception. Vura uses one only when the app needs a server that stays up (WebSockets or Server-Sent Events) or when you ask for one. An always-on service is hot compute and needs approval.
+
+## 1. Export the app
+
+Vura bundles the file that exports your app. Export it as `app`, or as the default export:
 
 ```typescript
-import { createApp, serve } from '@celsian/core';
+// src/app.ts
+import { createApp } from '@celsian/core';
 
-const app = createApp({ clientIp: { header: 'x-vura-client-ip' } });
+export const app = createApp({ clientIp: { header: 'x-vura-client-ip' } });
+
 app.get('/', (req, reply) => reply.json({ ip: req.ip }));
-
-serve(app); // reads PORT and HOST from the environment
 ```
 
-Vura sets `PORT=3001` and `HOST=127.0.0.1`. Its supervisor is the only thing listening publicly, and it forwards only signed requests from the Vura edge. If you hard-code a port, the deploy fails with "The app did not listen on $PORT (3001). Pass no port to serve(), or read process.env.PORT." Because the bind is loopback and `NODE_ENV=production`, `serve()` logs a warning that a production server is bound to loopback and unreachable from outside the container. On Vura this is expected: the supervisor, not the outside world, is what connects to that loopback address.
+Vura uses the first of these files that exports the app: `src/index`, `src/app`, `src/server`, then `index`, each as `.ts`, `.js` or `.mjs`.
 
-A services deploy needs an active paid plan on your Vura team, so a free plan cannot run one. Without a paid plan the deploy fails with "Hot server placement requires an active paid plan."
+Never call `serve()` in the file Vura imports. A Function answers requests through the exported app, and a server started on import has nothing to listen on. Keep `serve()` in its own file for local runs:
 
-A zero-config deploy like this one runs on Vura's default service size, clamped down to the largest size your plan allows. A plan with a small cap shrinks that default to fit: on starter, which caps service size at 256 MB (`nano`), a zero-config deploy runs as `nano` automatically, with nothing to configure. This only applies to a size Vura picked for you; a size you set explicitly in `vura.json` that is still over your plan's cap fails the deploy with 422 `SERVICE_SIZE_NOT_ALLOWED`.
+```typescript
+// src/server.ts
+import { serve } from '@celsian/core';
+import { app } from './app.js';
 
-## 2. Add a `start` script
+serve(app);
+```
+
+If no file exports the app, the build stops and names the files it looked at.
+
+## 2. Client IP
+
+`clientIp: { header: 'x-vura-client-ip' }` makes `request.ip` the caller's real address. The Vura edge sets that header from Cloudflare's verified connecting IP, and deletes any copy the client sent, before the request reaches your app. It also sets `x-forwarded-for` to the same address. `x-vura-client-ip` is the header to configure.
+
+## 3. Cron jobs and tasks
+
+A Function runs only while it answers a request, so Celsian's own cron scheduler and task worker never start there. Vura runs them on its own scheduler instead:
+
+```typescript
+app.cron('daily-cleanup', '0 3 * * *', async () => {
+  await deleteExpiredSessions();
+});
+
+app.task({
+  name: 'send-welcome-email',
+  handler: async (input: { email: string }) => {
+    await sendEmail(input.email);
+  },
+});
+
+app.post('/signup', async (req, reply) => {
+  const body = req.parsedBody as { email: string };
+  await app.enqueue('send-welcome-email', { email: body.email });
+  return reply.status(202).json({ ok: true });
+});
+```
+
+- `app.cron()` runs on its schedule, for production deployments.
+- `app.task()` runs when the app calls `app.enqueue()`. Vura queues the call and runs the task in the same Function.
+- You can also run a job by hand from the dashboard. Runs and their errors show in the task history.
+
+Vura finds jobs when it builds, by reading your source. So the job's name, and a cron job's schedule, must be string literals in the call, as above. A name may use letters, digits, `_`, `-` and `.`. A call it cannot read, such as `app.cron(name, schedule, handler)`, gets a build warning and does not run.
+
+Each run calls the handler once, within the Function's time limits. Celsian's `retries` and `timeout` task options apply only where Celsian's own task worker runs. For long jobs, use an always-on service.
+
+## 4. WebSockets, SSE and always-on services
+
+A Function cannot keep a connection open. If your app uses `app.ws()`, `createSSEStream()`, `createSSEHub()` or a `text/event-stream` response, Vura runs it as an always-on web service instead, started with your `start` script. The build log says why.
+
+You can also ask for an always-on service yourself by declaring services in `vura.json`. See the [Vura services guide](https://vura.io/platform/services/).
+
+An always-on service is hot compute:
+
+- It needs approval. Until the project is approved, the deploy stops with "Hot compute needs approval. Request it here."
+- It needs an active paid plan on your Vura team.
+- It needs a `start` script. Without one, the build stops and says so.
+
+In the service, `serve()` reads `PORT` and `HOST` from the environment. Do not hard-code a port. Celsian's own cron scheduler and task worker run inside it, as they do anywhere `serve()` runs.
 
 ```json
 {
@@ -28,15 +87,11 @@ A zero-config deploy like this one runs on Vura's default service size, clamped 
     "build": "tsc",
     "start": "node dist/server.js"
   },
-  "dependencies": { "@celsian/core": "^0.7.0" }
+  "dependencies": { "@celsian/core": "^0.8.0" }
 }
 ```
 
-Without a `start` script the build fails with "This Celsian app has no start script. Add one to package.json or declare services in vura.json." Vura runs `build` when it exists. The package manager (npm, pnpm or yarn) comes from your lockfile.
-
-## 3. Client IP
-
-`clientIp: { header: 'x-vura-client-ip' }` makes `request.ip` the caller's real address. The Vura edge always overwrites that header from Cloudflare's verified connecting IP before your request reaches your service, so it is the one you can trust. Vura also keeps `fly-client-ip`, `x-forwarded-for` and `x-real-ip` in sync with the same value for compatibility with generic middleware, but `x-vura-client-ip` is the canonical header to configure.
+To keep a Function for an app that uses WebSockets or SSE, add `"services": {}` to `vura.json`. Those connections will not work there, and the build says so.
 
 ## More than one process
 
