@@ -148,7 +148,9 @@ describe("a body over the limit", () => {
       ],
       (t) => t.endsWith("next"),
     );
-    expect(text).toMatchInlineSnapshot(`
+    // Node 26.15 hands over both chunks before the 413, Node 26.13 only the first.
+    const counted = text.replace(/received at least (?:1100|4107) bytes/, "received at least <count> bytes");
+    expect(counted).toMatchInlineSnapshot(`
       "HTTP/1.1 413 Payload Too Large
       content-type: application/json; charset=utf-8
       Connection: keep-alive
@@ -156,7 +158,7 @@ describe("a body over the limit", () => {
       Transfer-Encoding: chunked
 
       <chunk>
-      {"error":"Payload Too Large: request body exceeds the 1024 byte limit (received at least 1100 bytes). Raise it with createApp({ bodyLimit: <bytes> }) or lower the payload size.","statusCode":413,"code":"PAYLOAD_TOO_LARGE"}
+      {"error":"Payload Too Large: request body exceeds the 1024 byte limit (received at least <count> bytes). Raise it with createApp({ bodyLimit: <bytes> }) or lower the payload size.","statusCode":413,"code":"PAYLOAD_TOO_LARGE"}
       0
 
       HTTP/1.1 200 OK
