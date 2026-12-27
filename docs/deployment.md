@@ -455,6 +455,7 @@ When deploying to serverless platforms (Vercel, AWS Lambda, Cloudflare Workers),
 - For multi-instance WebSocket fan-out, `@celsian/ws-redis` records channel subscriptions only after `subscribe()` resolves so transient Redis failures can be retried cleanly.
 - Use platform-native queues: AWS SQS + Lambda triggers, Vercel Serverless Functions with queues.
 - Keep the task definitions in your app, but run `app.startWorker()` only in your worker deployment.
+- On Vura, the platform runs `app.task()` jobs for you when `app.enqueue()` is called. See [Deploy to Vura](deploy-to-vura.md#3-cron-jobs-and-tasks).
 
 ### Cron Jobs
 
@@ -464,6 +465,7 @@ When deploying to serverless platforms (Vercel, AWS Lambda, Cloudflare Workers),
 - Use platform-native cron: Vercel Cron Jobs, AWS EventBridge, Cloudflare Cron Triggers
 - Map your `app.cron()` schedules to platform cron config
 - CelsianJS will warn at runtime if cron jobs are registered but the scheduler isn't started
+- On Vura, the platform scheduler runs `app.cron()` jobs for you. See [Deploy to Vura](deploy-to-vura.md#3-cron-jobs-and-tasks).
 
 ### Route Tagging for Split Deployment
 
