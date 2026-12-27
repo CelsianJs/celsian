@@ -1,0 +1,50 @@
+name: Deploy site
+
+# Builds celsianjs.com (site/, no dependencies) and uploads it to Vura.
+# The Vercel project deploys it too until the domain's DNS points at Vura.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "docs/**"
+      - "packages/*/package.json"
+      - "scripts/deploy-site.mjs"
+      - ".github/workflows/deploy-site.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-site-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Holds VURA_TOKEN and only accepts jobs from main.
+    environment: vura-sites
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+
+      - name: Build
+        run: node site/build.mjs
+
+      - name: Install the Vura CLI
+        run: npx --yes vura-platform@0.6.5 --version
+
+      - name: Deploy
+        env:
+          VURA_TOKEN: ${{ secrets.VURA_TOKEN }}
+        run: node scripts/deploy-site.mjs
