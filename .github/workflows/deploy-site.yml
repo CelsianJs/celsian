@@ -1,7 +1,6 @@
 name: Deploy site
 
 # Builds celsianjs.com (site/, no dependencies) and uploads it to Vura.
-# The Vercel project deploys it too until the domain's DNS points at Vura.
 
 on:
   push:

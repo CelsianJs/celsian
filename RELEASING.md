@@ -14,9 +14,9 @@ dirty worktree.
    `artifacts/registry-smoke.json`.
 
 `.github/workflows/deploy-site.yml` uploads celsianjs.com to Vura (project `celsianjs-site`) when
-the site, the docs or a package manifest changes on `main`. Vercel deploys it too until the
-domain's DNS points at Vura. The token is `VURA_TOKEN` in the GitHub environment `vura-sites`,
-which only accepts jobs from `main`. Vura tokens last at most a year.
+the site, the docs or a package manifest changes on `main`. Nothing else deploys it. The
+domain's DNS is still managed on Vercel. The token is `VURA_TOKEN` in the GitHub environment
+`vura-sites`, which only accepts jobs from `main`. Vura tokens last at most a year.
 
 If repository settings prevent the Changesets bot from opening a pull request,
 the action can still generate and push `changeset-release/main`. A maintainer
